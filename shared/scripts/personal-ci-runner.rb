@@ -14,8 +14,8 @@
 # 使い方: personal-ci-runner check | once <owner/repo> | cleanup | serve
 # - check: 設定を検査し、repo ごとに公開範囲 (private / public / unknown) を 1 行ずつ出す。runner は作らない。
 # - once: 1 job の runner を 1 つ動かし、container が終わるまで待つ。終わったら、残った登録を消す。
-# - cleanup: state に記録した runner のうち、container が動いていないものの登録を消し、記録を外す (途中で止まった once の
-#   後片付けと、ふつうに終わった once が残した記録の片付けを兼ねる)。
+# - cleanup: state に記録した runner のうち、記録を書いた once が終わり (記録の lock を取れる)、container が動いていないものの
+#   登録を消し、記録を外す (途中で止まった once の後片付けと、ふつうに終わった once が残した記録の片付けを兼ねる)。
 # - serve: 常駐の loop。repo ごとに once の子を 1 つ保ち、cleanup の子を定期的に起こす。記録と登録には触れない。
 # exit: 0 = 成功 / 1 = private でない・判定できない・起動や後片付けの失敗 / 2 = 使い方・設定の誤り / 3 = 同じ repo の once か、
 #       同じ state の serve が動いている
@@ -277,7 +277,9 @@ module CiRunner
 
     name = RUNNER_PREFIX + SecureRandom.hex(8)
     record = { "repo" => repo, "name" => name, "container" => name, "created_at" => Time.now.to_i }
-    unless write_record(state, record)
+    # 記録の lock は、この once が終わるまで持つ (記録を書いた once が動いている印。cleanup はこれを見る)
+    owner = write_record(state, record)
+    unless owner
       out.puts "once: #{repo}: state に記録できないので runner を作りません"
       return EXIT_NOT_OK
     end
@@ -305,6 +307,8 @@ module CiRunner
       EXIT_NOT_OK
     ensure
       reap_children
+      # 記録の lock は最後に外す (記録を外すのは、この前の後片付け)
+      close_quietly(owner)
     end
   end
 
@@ -607,26 +611,27 @@ module CiRunner
 
   # ---- cleanup ---------------------------------------------------------------------------------------------------
 
+  # 記録ごとに、その記録の lock を取れたものだけを扱う (記録を書いた once が終わった後だけ。docs の「cleanup」)。repo の
+  # lock は取らない (serve の下では、同じ repo の次の once がいつも持つため)。
   def cleanup(config, out)
     state = state_dir
     ok = true
-    records(state).each do |path, record|
-      if record.nil?
+    record_paths(state).each do |path|
+      result, record = with_record(path) do |held|
+        container_running?(config, held) ? :running : settle(held, state)
+      end
+      next if result == :gone
+
+      if result == :unreadable
         out.puts "cleanup: 読めない記録があります (#{File.basename(path)})"
         ok = false
         next
       end
-      result = with_lock(state, record["repo"]) do |locked|
-        case locked
-        when true then container_running?(config, record) ? :running : settle(record, state)
-        when false then :busy
-        else :kept_failed
-        end
-      end
       label = "cleanup: #{record['repo']}: #{record['name']}"
       case result
       when :removed then out.puts "#{label} の後片付けを済ませました"
-      when :running, :busy then out.puts "#{label} は動いているので残します"
+      when :busy then out.puts "#{label} は once か別の cleanup が扱っているので残します"
+      when :running then out.puts "#{label} は container が動いているので残します"
       when :kept_pending then out.puts "#{label} は名前で見つからないので、作ってから 10 分たつまで残します"
       else
         out.puts "#{label} の後片付けができませんでした"
@@ -634,6 +639,51 @@ module CiRunner
       end
     end
     ok ? EXIT_OK : EXIT_NOT_OK
+  end
+
+  # 記録を 1 回だけ開き (symlink は開かない)、その descriptor で中身を読んで、lock を待たずに試す。lock を取れたら、path が
+  # まだ同じ file を指すかを確かめてから block を呼ぶ (記録は置いた後に書き換えないので、読んだ中身はその file のもの)。
+  # 戻り値: [結果, 記録]。結果は :gone (開く前に無くなった・別の file に替わった) / :unreadable (開けない・形の違う記録) /
+  # :busy (持ち主の once か別の cleanup が lock を持つ) / :kept_failed (lock を確かめられない) / block の値。
+  def with_record(path)
+    file = begin
+      File.open(path, File::RDONLY | File::NOFOLLOW)
+    rescue Errno::ENOENT
+      return [:gone, nil]
+    rescue SystemCallError
+      return [:unreadable, nil]
+    end
+    begin
+      record = parse_record(file, path)
+      return [:unreadable, nil] if record.nil?
+
+      locked = begin
+        file.flock(File::LOCK_EX | File::LOCK_NB)
+      rescue SystemCallError
+        return [:kept_failed, record]
+      end
+      return [:busy, record] unless locked
+
+      same = begin
+        same_file?(file, path)
+      rescue SystemCallError
+        return [:kept_failed, record]
+      end
+      return [:gone, record] unless same
+
+      [yield(record), record]
+    ensure
+      close_quietly(file)
+    end
+  end
+
+  # 開いた file と、path が今指す file が同じか (dev と inode)。path が無ければ false。
+  def same_file?(file, path)
+    opened = file.stat
+    now_at = File.lstat(path)
+    opened.dev == now_at.dev && opened.ino == now_at.ino
+  rescue Errno::ENOENT
+    false
   end
 
   def container_running?(config, record)
@@ -826,20 +876,45 @@ module CiRunner
     File.join(state, "#{record['name']}.json")
   end
 
-  # 記録を一時 file に書いて rename で置く (途中で止まっても、書きかけの記録を置かない)。書けなければ false。
+  # 記録を置き、その file の lock (flock の排他) を持った descriptor を返す。置けなければ nil。
+  # 一時 file を作り、lock を取ってから書き、link で記録の名前を付けて、一時 file の名前を外す。記録は、lock が付いてから
+  # 見える (書きかけの記録も見えない)。link は同じ名前の記録を上書きしない (rename は上書きし、上書きされた記録の持ち主の
+  # lock が新しい path から外れる)。一時 file は、自分で作れたときだけ消す。descriptor は close-on-exec なので、子が exec
+  # した後は子に残らない。
   def write_record(state, record)
     path = record_path(state, record)
     tmp = "#{path}.tmp-#{Process.pid}"
-    File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(JSON.generate(record)) }
-    File.rename(tmp, path)
-    true
-  rescue SystemCallError
-    begin
-      File.delete(tmp) if tmp
+    file = begin
+      File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600)
     rescue SystemCallError
-      nil
+      return nil
     end
-    false
+    begin
+      raise IOError, "lock" unless file.flock(File::LOCK_EX | File::LOCK_NB)
+
+      file.write(JSON.generate(record))
+      file.flush
+      File.link(tmp, path)
+    rescue SystemCallError, IOError
+      close_quietly(file)
+      unlink_quietly(tmp)
+      return nil
+    end
+    # 外せなくても、記録は置けている (一時 file の名前は record_paths の対象の外で、同じ file を指す)
+    unlink_quietly(tmp)
+    file
+  end
+
+  def unlink_quietly(path)
+    File.delete(path)
+  rescue SystemCallError
+    nil
+  end
+
+  def close_quietly(file)
+    file&.close
+  rescue IOError, SystemCallError
+    nil
   end
 
   # 記録を消す。消せた (もう無かった) ら true、消せなければ false。
@@ -852,28 +927,28 @@ module CiRunner
     false
   end
 
-  # 記録の一覧: [[path, record か nil]]。形の違う記録は nil (読めない記録として知らせる)。
-  def records(state)
-    Dir.children(state).sort.select { |n| n.match?(/\Aagent-tools-ci-[0-9a-f]{16}\.json\z/) }.map do |n|
-      path = File.join(state, n)
-      [path, read_record(path)]
-    end
+  # 記録の path の一覧 (一時 file は名前の形で外れる)。
+  def record_paths(state)
+    Dir.children(state).sort.select { |n| n.match?(/\Aagent-tools-ci-[0-9a-f]{16}\.json\z/) }.map { |n| File.join(state, n) }
   end
 
-  def read_record(path)
-    data = File.open(path, File::RDONLY | File::NOFOLLOW) { |f| f.stat.file? ? JSON.parse(f.read) : nil }
+  # 開いた記録の中身を読む。regular file でない、形の違う記録は nil (読めない記録として知らせる)。
+  def parse_record(file, path)
+    return nil unless file.stat.file?
+
+    data = JSON.parse(file.read)
     return nil unless data.is_a?(Hash) && data.keys.sort == RECORD_KEYS.sort && valid_repo?(data["repo"]) &&
                       data["name"].is_a?(String) && data["name"].match?(RUNNER_NAME_RE) &&
                       data["container"] == data["name"] && data["created_at"].is_a?(Integer)
     return nil unless File.basename(path) == "#{data['name']}.json"
 
     data
-  rescue JSON::ParserError, SystemCallError
+  rescue JSON::ParserError, SystemCallError, IOError
     nil
   end
 
-  # repo ごとの lock。取れれば true、ほかの process が持っていれば false、lock の file を用意できなければ :unavailable を
-  # block に渡す。
+  # repo ごとの lock (once だけが取る。同じ repo の once を 2 つ動かさない)。取れれば true、ほかの process が持っていれば
+  # false、lock の file を用意できなければ :unavailable を block に渡す。
   def with_lock(state, repo, &block)
     with_lock_file(File.join(state, "lock-#{Digest::SHA256.hexdigest(repo.downcase)[0, 16]}"), &block)
   end
