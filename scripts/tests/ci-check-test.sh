@@ -284,12 +284,12 @@ check("E23 matrix value with self-hosted",
 check("E23 matrix value as a nested list",
       sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [[self-hosted, linux], [ubuntu-latest]]\n")) == UNGATED)
 check("E24 ordinary matrix", sh_topics(sh_wf('"ubuntu-${{ matrix.version }}"', "    strategy:\n      matrix:\n        version: [\"24.04\"]\n        arch: [arm64]\n")).empty?)
-check("E24 matrix key not referenced by runs-on",
-      sh_topics(sh_wf('"${{ matrix.os }}"', "    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        runner: [self-hosted]\n")).empty?)
+check("E24 a matrix key not referenced by runs-on still has the word (基準どおり出る)",
+      sh_topics(sh_wf('"${{ matrix.os }}"', "    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        runner: [self-hosted]\n")) == UNGATED)
 check("E25 include with self-hosted for the referenced key",
       sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [ubuntu-latest]\n        include:\n          - runner: self-hosted\n")) == UNGATED)
-check("E25 exclude is not read",
-      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [ubuntu-latest]\n        exclude:\n          - runner: self-hosted\n")).empty?)
+check("E25 exclude also has the word (基準どおり出る)",
+      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [ubuntu-latest]\n        exclude:\n          - runner: self-hosted\n")) == UNGATED)
 check("E26 value from vars", sh_topics(sh_wf('"${{ vars.runner }}"')).empty?)
 # review の round 1 (must 1): fromJSON が mapping (labels を持つ object) を返す式も、要素を見る
 check("R1 fromJSON object with labels",
@@ -297,33 +297,46 @@ check("R1 fromJSON object with labels",
 check("R1 fromJSON nested object",
       sh_topics(sh_wf(%q{"${{ fromJSON('{\"x\":{\"labels\":[[\"self-hosted\"]]}}') }}"})) == UNGATED)
 # review の round 1 (must 2): 単引用の文字列の中の matrix.<key> は参照ではない。index の形 (matrix['key']) は参照
-check("R1 matrix.<key> inside a string literal is not a reference",
+check("R1 matrix.<key> inside a string literal: strategy has the word (基準どおり出る)",
       sh_topics(sh_wf(%q{"${{ contains('matrix.runner', 'runner') && 'ubuntu-latest' || 'windows-latest' }}"},
-                      "    strategy:\n      matrix:\n        runner: [self-hosted]\n")).empty?)
+                      "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
 check("R1 matrix index form is a reference",
       sh_topics(sh_wf(%q{"${{ matrix['runner'] }}"}, "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
 # review の round 2: 式は 1 回だけ字句に分け、その字句から label の文字列と matrix の参照を決める
-check("R2 a matrix word in another context is not a matrix reference",
+check("R2 a matrix word in another context: strategy has the word (基準どおり出る)",
       sh_topics(sh_wf(%q{"${{ github.event.client_payload.matrix.runner || 'ubuntu-latest' }}"},
-                      "    strategy:\n      matrix:\n        runner: [self-hosted]\n")).empty?)
-check("R2 the index key is not a label",
-      sh_topics(sh_wf(%q{"${{ matrix['self-hosted'] }}"}, "    strategy:\n      matrix:\n        self-hosted: [ubuntu-latest]\n")).empty?)
+                      "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
+check("R2 the index key has the word (基準どおり出る)",
+      sh_topics(sh_wf(%q{"${{ matrix['self-hosted'] }}"}, "    strategy:\n      matrix:\n        self-hosted: [ubuntu-latest]\n")) == UNGATED)
 check("R2 }} inside a string literal does not end the expression",
       sh_topics(sh_wf(%q("${{ contains('}}', 'x') && matrix.runner || 'ubuntu-latest' }}"),
                       "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
 check("R2 an unreadable expression with self-hosted", sh_topics(sh_wf(%q{"${{ inputs.x @ 'self-hosted' }}"})) == UNGATED)
 check("R2 an unreadable expression without self-hosted", sh_topics(sh_wf(%q{"${{ inputs.x @ 'ubuntu-latest' }}"})).empty?)
-check("R2 a property after a call is readable (a substring literal is not read as self-hosted)",
-      sh_topics(sh_wf(%q{"${{ fromJSON(inputs.cfg).runner || 'my-self-hosted-x' }}"})).empty?)
+check("R2 a substring literal has the word (基準どおり出る)",
+      sh_topics(sh_wf(%q{"${{ fromJSON(inputs.cfg).runner || 'my-self-hosted-x' }}"})) == UNGATED)
 check("R2 a bare matrix reference reads every key",
       sh_topics(sh_wf(%q{"${{ fromJSON(toJSON(matrix)).r }}"}, "    strategy:\n      matrix:\n        r: [self-hosted]\n")) == UNGATED)
 check("R2 an unclosed expression is unreadable", sh_topics(sh_wf(%q("${{ 'self-hosted'"))) == UNGATED)
-check("R1 matrix reference outside the expression is not a reference",
-      sh_topics(sh_wf(%q{"matrix.runner ${{ inputs.x }}"}, "    strategy:\n      matrix:\n        runner: [self-hosted]\n")).empty?)
+check("R1 matrix reference outside the expression: strategy has the word (基準どおり出る)",
+      sh_topics(sh_wf(%q{"matrix.runner ${{ inputs.x }}"}, "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
 check("E26 substring is not the self-hosted element", sh_topics(sh_wf("my-self-hosted-runner")).empty? && sh_topics(sh_wf("self-hosted2")).empty?)
-check("E26 substring in a matrix value",
-      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [my-self-hosted-runner]\n")).empty?)
-check("E26 substring in an expression literal", sh_topics(sh_wf(%q{"${{ inputs.big && 'my-self-hosted' || 'ubuntu-latest' }}"})).empty?)
+check("E26 a substring in a matrix value has the word (基準どおり出る)",
+      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [my-self-hosted-runner]\n")) == UNGATED)
+check("E26 a substring in an expression literal has the word (基準どおり出る)", sh_topics(sh_wf(%q{"${{ inputs.big && 'my-self-hosted' || 'ubuntu-latest' }}"})) == UNGATED)
+# review の round 3 の 2 件と、語の基準で出る形
+check("R3 a fixed string outside the expression", sh_topics(sh_wf(%q{"self-hosted${{ '' }}"})) == UNGATED)
+check("R3 a dynamic index key has the word (基準どおり出る)",
+      sh_topics(sh_wf(%q{"${{ matrix[format('self-hosted')] }}"}, "    strategy:\n      matrix:\n        x: [ubuntu-latest]\n")) == UNGATED)
+check("R3 a compared value has the word (基準どおり出る)",
+      sh_topics(sh_wf(%q{"${{ matrix.os == 'self-hosted' && 'ubuntu-latest' || 'macos-latest' }}"})) == UNGATED)
+check("R3 an expression without the word anywhere", sh_topics(sh_wf(%q{"${{ matrix.os }}"}, "    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n")).empty?)
+check("R3 the word in upper case", sh_topics(sh_wf(%q{"${{ inputs.x && 'SELF-HOSTED' || 'ubuntu-latest' }}"})) == UNGATED)
+check("R3 a matrix key name has the word (基準どおり出る)",
+      sh_topics(sh_wf('"${{ matrix.r }}"', "    strategy:\n      matrix:\n        r: [ubuntu-latest]\n        self-hosted-note: [x]\n")) == UNGATED)
+f = check_wf(sh_wf(%q{"${{ matrix.os == 'self-hosted' && 'ubuntu-latest' || 'macos-latest' }}"}))[:findings].first
+check("self-hosted-ungated: proposal / medium / 有力 with a decision",
+      [f["kind"], f["severity"], f["confidence"], f["needs_decision"]] == ["proposal", "medium", "有力", true] && !f["decision_reason"].empty?)
 # E27: reusable workflow を呼ぶ job は見ない (not_problems は残す)
 r = check_wf("on: push\njobs:\n  call:\n    uses: ./.github/workflows/r.yml\n    runs-on: self-hosted\n")
 check("E27 reusable caller is not checked", r[:findings].empty? && r[:not_problems].size == 1)

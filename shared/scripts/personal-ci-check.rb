@@ -19,9 +19,10 @@
 # - self-hosted-fixed (debt / medium、#803): job の `runs-on` が式を含まず、self-hosted の runner を選ぶ (`self-hosted` の
 #   label を含むか、personal-ci-runner の runner の label (self-hosted・linux・arm64) の部分集合)。public に切り替えると、
 #   他人の PR の job が手元の runner で動きうる。
-# - self-hosted-ungated (debt / medium、#803): job の `runs-on` が式を含み、公開範囲で選ぶ決まった形 (private なら
-#   fromJSON の self-hosted の label の配列、そうでなければ GitHub の runner の label) でなく、runs-on か参照する matrix の
-#   値に `self-hosted` の要素がある。runs-on の値 (label や式) は出力に載せない。
+# - self-hosted-ungated (proposal / medium、判断が要る、#803): job の `runs-on` が式を含み、公開範囲で選ぶ決まった形
+#   (private なら fromJSON の self-hosted の label の配列、そうでなければ GitHub の runner の label) でなく、その job の
+#   runs-on の値か strategy に `self-hosted` の語 (大文字小文字を区別しない部分一致) がある。式の中身は読まない (読まずに
+#   当てると変わった書き方で必ず反例が出るため)。self-hosted を選ぶかは人が確かめる。runs-on の値は出力に載せない。
 #
 # 出力に載せる file の名前と job の名前は、規則の形 (SAFE_FILE_RE / JOB_ID_RE) に合うものだけ。repo の中の他の
 # 文字列 (`uses:` の値など) は出さない (所見は public な Issue の材料になる)。
@@ -997,7 +998,7 @@ module CiCheck
     labels = labels.map(&:strip)
     if labels.any? { |label| label.include?("${{") }
       return nil if labels.length == 1 && gated_expression?(labels.first)
-      return :ungated if labels.any? { |label| self_hosted_in?(label) } || matrix_self_hosted?(job, labels)
+      return :ungated if self_hosted_word?(labels) || self_hosted_word?(job["strategy"])
 
       return nil
     end
@@ -1032,8 +1033,17 @@ module CiCheck
     end
   end
 
-  # ---- 式の読み方 (式は 1 回だけ字句に分け、その字句から、決まった形か・label になりうる文字列・参照する matrix の key を
-  # 決める。正規表現で式の中を拾わない) ----
+  # 値 (文字列・配列・mapping の key と値) のどこかに `self-hosted` の語 (大文字小文字を区別しない部分一致) があるか。
+  def self_hosted_word?(value)
+    case value
+    when String then value.downcase.include?(SELF_HOSTED)
+    when Array then value.any? { |item| self_hosted_word?(item) }
+    when Hash then value.any? { |key, item| self_hosted_word?(key) || self_hosted_word?(item) }
+    else false
+    end
+  end
+
+  # ---- 決まった形の照合のための字句分け ----
 
   # 文字列の中の式 (`${{ … }}`) を字句に分ける。{ exprs: [式ごとの字句の配列], outside: 式の外の文字, readable: 読めたか }。
   # 単引用の文字列の中の `}}` は文字列の一部。知らない文字があれば readable は false。
@@ -1062,8 +1072,8 @@ module CiCheck
     { exprs: exprs, outside: outside, readable: true }
   end
 
-  # GitHub の式の字句: 単引用の文字列 (`''` は `'` 1 つ)、演算子と括弧、数、名前と property の path (`a.b.c`・`a.*`)、
-  # 呼び出しの後の property (`.name`)。ほかは nil。
+  # GitHub の式の字句: 単引用の文字列 (`''` は `'` 1 つ)、演算子と括弧、数、名前と property の path、呼び出しの後の
+  # property。ほかは nil。
   def next_token(scanner)
     if scanner.scan(/'((?:[^']|'')*)'/)
       [:str, scanner[1].gsub("''", "'")]
@@ -1075,102 +1085,6 @@ module CiCheck
       [:word, scanner.matched]
     elsif scanner.scan(/\.(?:[A-Za-z_][A-Za-z0-9_-]*|\*)/)
       [:prop, scanner.matched]
-    end
-  end
-
-  # 式の中の、label になりうる文字列 (単引用の文字列のうち、index の `[ ]` の中の key を除いたもの)。
-  def expression_strings(tokens)
-    tokens.each_with_index.map do |token, i|
-      next nil unless token[0] == :str
-      next nil if i.positive? && tokens[i - 1] == [:op, "["] && tokens[i + 1] == [:op, "]"]
-
-      token[1]
-    end.compact
-  end
-
-  # 式が参照する matrix の key。名前の字句が `matrix.<key>` で始まるもの、`matrix` の後の `[ '<key>' ]`。key を決められない
-  # 参照 (`matrix` だけ、`matrix.*`、`matrix[` の後が文字列でない) は :all。
-  def expression_matrix_keys(tokens)
-    tokens.each_with_index.flat_map do |token, i|
-      next [] unless token[0] == :word
-
-      word = token[1]
-      if word == "matrix"
-        index = tokens[i + 1] == [:op, "["] && tokens[i + 2]&.first == :str && tokens[i + 3] == [:op, "]"]
-        next [index ? tokens[i + 2][1] : :all]
-      end
-      next [] unless word.start_with?("matrix.")
-
-      key = word.split(".")[1]
-      [key == "*" ? :all : key]
-    end
-  end
-
-  # 文字列に self-hosted の要素があるか。式を含まなければ文字列全体、含めば式の中の label になりうる文字列と、その文字列を
-  # JSON として読んだ文字列の葉を、完全一致 (大文字小文字を区別しない) で比べる。字句に分けられない式は、`self-hosted` の
-  # 語を含めば、あるとみなす (読めない式で見逃さないため)。
-  def self_hosted_in?(text)
-    return text.strip.casecmp?(SELF_HOSTED) unless text.include?("${{")
-
-    read = read_expressions(text)
-    return text.downcase.include?(SELF_HOSTED) unless read[:readable]
-
-    read[:exprs].flat_map { |tokens| expression_strings(tokens) }.any? do |literal|
-      literal.strip.casecmp?(SELF_HOSTED) || json_strings(literal).any? { |label| label.strip.casecmp?(SELF_HOSTED) }
-    end
-  end
-
-  # JSON の文字列の葉を全部集める (配列と object の値を辿る。`{"labels": [...]}` の mapping を返す式も見る)。
-  def json_strings(text)
-    json_leaves(JSON.parse(text))
-  rescue JSON::ParserError
-    # 壊れた JSON (GitHub は run を失敗にする) でも、二重引用の文字列は要素として見る (見逃さないため)
-    text.scan(/"((?:[^"\\]|\\.)*)"/).flatten
-  end
-
-  def json_leaves(value)
-    case value
-    when String then [value]
-    when Array then value.flat_map { |item| json_leaves(item) }
-    when Hash then value.values.flat_map { |item| json_leaves(item) }
-    else []
-    end
-  end
-
-  # runs-on の式が参照する matrix の key。字句に分けられない式が `matrix` の語を含めば :all。
-  def matrix_keys(labels)
-    labels.flat_map do |label|
-      read = read_expressions(label)
-      if read[:readable]
-        read[:exprs].flat_map { |tokens| expression_matrix_keys(tokens) }
-      else
-        label.include?("matrix") ? [:all] : []
-      end
-    end.uniq
-  end
-
-  # runs-on の式が参照する matrix の key の値 (include の各項目の、その key の値を含む。exclude は見ない) に、
-  # self-hosted の要素があるか。式で組む matrix (mapping でないもの) は見ない。:all は exclude 以外の全部の key。
-  def matrix_self_hosted?(job, labels)
-    keys = matrix_keys(labels)
-    return false if keys.empty?
-
-    strategy = job["strategy"]
-    matrix = strategy.is_a?(Hash) ? strategy["matrix"] : nil
-    return false unless matrix.is_a?(Hash)
-
-    keys = (matrix.keys - %w[include exclude]) | matrix["include"].to_a.flat_map { |e| e.is_a?(Hash) ? e.keys : [] } if keys.include?(:all)
-    includes = matrix["include"].is_a?(Array) ? matrix["include"].select { |entry| entry.is_a?(Hash) } : []
-    values = keys.flat_map { |key| [matrix[key]] + includes.map { |entry| entry[key] } }
-    values.any? { |value| value_self_hosted?(value) }
-  end
-
-  def value_self_hosted?(value)
-    case value
-    when String then self_hosted_in?(value)
-    when Array then value.any? { |item| value_self_hosted?(item) }
-    when Hash then value.values.any? { |item| value_self_hosted?(item) }
-    else false
     end
   end
 
@@ -1204,21 +1118,21 @@ module CiCheck
     {
       "fingerprint" => "#{path}@#{id}##{name}",
       "dimension" => "ci",
-      "kind" => "debt",
+      "kind" => fixed ? "debt" : "proposal",
       "severity" => "medium",
-      "confidence" => "確証",
+      "confidence" => fixed ? "確証" : "有力",
       "locations" => [location],
       "claim" => fixed ? "job `#{id}` が、公開範囲によらず self-hosted の runner を選ぶ。" :
                          "job `#{id}` の runs-on の式が、公開範囲で選ぶ決まった形でなく、self-hosted の runner を選びうる。",
       "evidence" => if fixed
                       "#{path} の jobs.#{id}.runs-on が式を含まず、self-hosted の label を含むか、personal-ci-runner の runner の label (self-hosted・linux・arm64) の部分集合になる。"
                     else
-                      "#{path} の jobs.#{id}.runs-on が式を含み、公開範囲で選ぶ決まった形でなく、runs-on か参照する matrix の値に self-hosted の要素がある。"
+                      "#{path} の jobs.#{id}.runs-on が式を含み、公開範囲で選ぶ決まった形でなく、その job の runs-on の値か strategy に self-hosted の語がある (式の中身は評価していない)。"
                     end,
       "impact" => "repo を public に切り替えると、他人の PR の job が手元の machine の self-hosted の runner で動きうる。private の間も、公開の前に書き換えを忘れると同じになる。",
       "recommendation" => "jobs.#{id}.runs-on を、公開範囲で選ぶ決まった形の式にする (docs/ci-runner.md の「workflow の書き方」。private なら fromJSON の self-hosted の label の配列、そうでなければ GitHub の runner の label)。",
-      "needs_decision" => false,
-      "decision_reason" => "",
+      "needs_decision" => !fixed,
+      "decision_reason" => fixed ? "" : "式の中身は評価していないので、public のときに self-hosted の runner を選ぶかは、式を読んで確かめる (比べる値や参照しない matrix の値に self-hosted の語があるだけのこともある)。",
     }
   end
 

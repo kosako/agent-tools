@@ -61,7 +61,7 @@ option を 2 回、形の違う時刻は usage の誤り (exit 2) です。
 | `timeout-missing` | debt / medium | job に `timeout-minutes` が無い (値が空のときも無いとみなす) | 値がある (式 `${{ … }}` を含む)。reusable workflow を呼ぶ job (`uses:`) |
 | `concurrency-missing` | proposal / low (判断が要る) | `on` に `pull_request` があり、workflow の top level にも、すべての job にも `concurrency` が無い | top level にある、またはすべての job にある。`pull_request` で起動しない |
 | `self-hosted-fixed` | debt / medium | job の `runs-on` が式を含まず、self-hosted の runner を選ぶ (`self-hosted` の label を含むか、`personal-ci-runner` の runner の label の部分集合) | GitHub の runner の label。`group` だけの mapping。空の組。reusable workflow を呼ぶ job |
-| `self-hosted-ungated` | debt / medium | job の `runs-on` が式を含み、公開範囲で選ぶ決まった形でなく、`runs-on` か参照する matrix の値に `self-hosted` の要素がある | 決まった形。`self-hosted` の要素がどこにも無い |
+| `self-hosted-ungated` | proposal / medium (判断が要る) | job の `runs-on` が式を含み、公開範囲で選ぶ決まった形でなく、その job の `runs-on` の値か `strategy` に `self-hosted` の語 (大文字小文字を区別しない部分一致) がある | 決まった形。`self-hosted` の語がどこにも無い |
 
 - **timeout-missing**: GitHub の job の timeout の既定は 360 分なので、止まらなくなった job が 6 時間 runner を使い続け
   ます。reusable workflow を呼ぶ job には `timeout-minutes` を書けない (書ける keyword は `name`・`uses`・`with`・
@@ -85,17 +85,15 @@ option を 2 回、形の違う時刻は usage の誤り (exit 2) です。
     字句 (単引用の文字列・`&&`・`||`・括弧・名前) に分けて並びを照合し、字句の間の空白は問いません。関数名は大文字小文字を
     区別しません。配列は空でない文字列の配列で、`||` の後は `ubuntu-`・`windows-`・`macos-` で始まる label です。
     `!`・`==`・括弧・余計な項があれば、決まった形になりません。
-  - 式の読み方: 式 (`${{ … }}`) は、決まった形の照合と同じ字句 (単引用の文字列・演算子と括弧・数・名前と property の
-    path) に 1 回だけ分け、その字句から、決まった形か、label になりうる文字列、参照する matrix の key を決めます。単引用の
-    文字列の中の `}}` は文字列の一部です。
-  - 式と matrix: 部分集合の規則は当てず、`self-hosted` の要素だけを見ます。見るのは、式の中の単引用の文字列 (index の
-    `[ ]` の中の key を除く)、その文字列を JSON として読んだ文字列の葉 (配列と object の値を辿る)、`runs-on` の式が参照する
-    matrix の key の値と `include` の各項目のその key の値です。参照は、名前の字句が `matrix.<key>` で始まるものと、`matrix`
-    の後の `[ '<key>' ]` です (`github.event.client_payload.matrix.runner` は参照でない)。key を決められない参照 (`matrix`
-    だけ・`matrix.*`) は、`exclude` 以外の全部の key を見ます。要素の完全一致なので、`my-self-hosted-runner` は当たりません。
-    `arch: [arm64]` のような matrix は見ません。
-  - 字句に分けられない式 (知らない文字がある、閉じていない) は、`self-hosted` の語を含めば所見にし、`matrix` の語を含めば
-    全部の key を見ます (読めない式で見逃さないため)。
+  - 式を含む `runs-on` (`self-hosted-ungated`): 式の中身は読みません (評価しません)。決まった形でなく、その job の `runs-on`
+    の値か `strategy` (matrix の key と値、`include` と `exclude` を含む) に `self-hosted` の語があれば所見です。式を評価せずに
+    「self-hosted を選ぶか」を当てようとすると、変わった書き方の式で必ず反例が出る (#820 の review の round 1〜3) ので、
+    基準を語の有無にしています。そのため、self-hosted を選ばない式でも所見になる形があります。比べる値に書いた
+    `self-hosted` (`matrix.os == 'self-hosted' && …`)、`self-hosted` を含む別の名前 (`my-self-hosted-runner`)、`runs-on` が参照
+    しない matrix の値、index の key の名前、`exclude` の値です。所見は判断が要るものとして `decisions` にも出し、人が式を
+    読んで確かめます。意図した形なら、sweep が起票した Issue を not planned で close します。
+  - 決まった形の照合では、式を字句 (単引用の文字列・演算子と括弧・数・名前と property の path) に分けます。単引用の文字列の
+    中の `}}` は文字列の一部です。
   - `runs-on` の形が違う (label が文字列でない、入れ子の配列、`labels` が文字列でも配列でもない、知らない key の mapping、
     値が null) file は、確かめられない file です。
   - 出力に `runs-on` の値 (label や式) は載せません。
@@ -162,14 +160,15 @@ attempt の記録を読み、次を所見にします (#541)。窓は「終わ�
 stdout に `findings.schema.json` に適合する JSON を 1 つ出します。
 
 - `findings[]`: 所見。`id` は深刻度順 (同じ深刻度なら fingerprint 順) に `F01`, `F02`, … と振ります。`dimension` は
-  `ci`、`confidence` は `確証` (決まった規則で file から確かめたもの)。
+  `ci`、`confidence` は `確証` (決まった規則で file から確かめたもの)。`self-hosted-ungated` だけは `有力` です (式を評価せず、
+  語の有無で決めるため)。
 - `fingerprint`: `timeout-missing` は `<path>@<job>#timeout-missing` (例 `.github/workflows/test.yml@self-tests#timeout-missing`)、
   `concurrency-missing` は `<path>#concurrency-missing`、`self-hosted-fixed` と `self-hosted-ungated` は
   `<path>@<job>#self-hosted-fixed` と `<path>@<job>#self-hosted-ungated`。job ごとに分けるので、1 つの job だけを not planned で close
   できます。
 - `locations[]`: `timeout-missing` と `self-hosted-*` は job の key の行 (`<path>:<line>`)、`concurrency-missing` は file (`<path>`)。
 - `not_problems[]`: reusable workflow を呼ぶ job。
-- `decisions[]`: 判断が要る所見 (`concurrency-missing`) ごとに 1 つ。
+- `decisions[]`: 判断が要る所見 (`concurrency-missing`・`self-hosted-ungated`) ごとに 1 つ。
 - `scope`: `seen` は確かめた file、`not_seen` は確かめられない file と理由。`partial` は空、`uncommitted` は `なし`
   (未 commit の変更を読まないため)、`prescan` は未実施。
 
@@ -228,9 +227,9 @@ stdout に `findings.schema.json` に適合する JSON を 1 つ出します。
 
 - 読むのは HEAD の commit だけです。default branch の最新と違う commit を checkout していれば、その commit の workflow を
   見ます (sweep は default branch の clean な checkout を前提にしている)。
-- self-hosted の規則は、式が repo の外の値 (`vars`・`inputs`・`needs` の出力) から label を組む形、式で組む matrix
-  (`fromJSON(needs...)`)、`exclude`、group の中身を見ません。式の中で `self-hosted` の無い部分集合の組 (`fromJSON('["linux"]')`
-  など) を選ぶ式も見ません (式の中の `'linux'` は比べる値にも使うので、部分集合を当てると誤りの所見が増えるため)。
+- `self-hosted-ungated` は、`self-hosted` の語を組み立てる式 (`format('{0}-hosted', 'self')` など) と、repo の外の値
+  (`vars`・`inputs`・`needs` の出力) から label を組む形を見逃します。式の中で `self-hosted` の無い label の組
+  (`fromJSON('["linux"]')` など、手元の runner が取りうる組) を選ぶ式も見ません。group の中身も見ません。
 - 規則は key の有無だけを見ます。`timeout-minutes` の値の大きさ、`concurrency` の group が何を同じ run とみなすかは
   確かめません。
 - run の記録の点検は、実行時間や待ち時間の傾向を比べません (#541 で保留)。deprecation の判定は語の一致なので、移行の
