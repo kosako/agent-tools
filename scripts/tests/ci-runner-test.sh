@@ -34,10 +34,10 @@ image="ghcr.io/actions/actions-runner@sha256:$(printf '%064d' 0 | tr 0 a)"
 #   mode-delete の hang-once: 1 回だけ返らない。入った目印に delete-hung を置く (test は時間でなく目印を待つ)
 #   vis-seq: 呼び出しごとの公開範囲 (private / public / mixed / garbage / fail / hang)。最後の行を繰り返す
 #   chmod-state-on-post: POST の後に state の dir を書けなくする (記録を消せない形)
-# 入った分岐を、時刻つきで events.log に書く (VIS <結果>・VIS-HANG・POST・POST-MODE <形>・POST-BODY <形>・LIST <形>・LIST-HANG・
-# LIST-DELAY・LIST-LAG・DELETE <id>・DELETE-DELAY・DELETE-MODE <形>・IGNORE-TERM)。返らない分岐の印 (VIS-HANG・LIST-HANG) は、
-# その分岐の中で、待ちに入る直前に書く。test は、障害を仕掛けた case が、その障害を実際に
-# 通ったことを、この記録で確かめる (reached)。
+# 入った分岐を、時刻つきで events.log に書く (VIS <結果>・VIS-HANG・POST・POST-MODE <形>・POST-RESPONSE <返す返事の形>・LIST <形>・LIST-HANG・
+# LIST-DELAY・LIST-LAG・DELETE <id>・DELETE-DELAY・DELETE-MODE <形>・DELETE-FAILED-ONCE・IGNORE-TERM・VIS-NAME <返事の full_name>)。
+# 返らない分岐の印 (VIS-HANG・LIST-HANG) と、1 回だけ失敗する分岐の印 (DELETE-FAILED-ONCE) は、その分岐の中で、待ちに入る・
+# 失敗を返す直前に書く。test は、障害を仕掛けた case が、その障害を実際に通ったことを、この記録で確かめる (reached)。
 cat > "$tmp/fake/gh" <<EOF
 #!$real_ruby
 require "json"
@@ -75,6 +75,7 @@ if method == "GET" && path.match?(%r{\Arepos/[^/]+/[^/]+\z})
   k = kind[[n, kind.length - 1].min]
   event.call("VIS #{k}")
   full = File.exist?(File.join(dir, "full-name")) ? File.read(File.join(dir, "full-name")).strip : path.sub("repos/", "")
+  event.call("VIS-NAME #{full}") # 返事に入れる full_name (差し替えた名前を実際に使ったことを、test が確かめる)
   case k
   when "private" then puts JSON.generate("full_name" => full, "private" => true, "visibility" => "private")
   when "public" then puts JSON.generate("full_name" => full, "private" => false, "visibility" => "public")
@@ -118,7 +119,6 @@ elsif method == "POST" && path.match?(%r{/actions/runners/generate-jitconfig\z})
   File.write(File.join(runners, "4242"), name)
   File.chmod(0o500, state) if File.exist?(File.join(dir, "chmod-state-on-post"))
   body = { "runner" => { "id" => 4242, "name" => name }, "encoded_jit_config" => $(shq "$canary") }
-  event.call("POST-BODY #{mode.call("post-body")}")
   case mode.call("post-body")
   when "noid" then body["runner"].delete("id")
   when "runnerstring" then body["runner"] = "oops"
@@ -128,6 +128,10 @@ elsif method == "POST" && path.match?(%r{/actions/runners/generate-jitconfig\z})
     File.write(File.join(runners, "5555"), "someone-else")
     body["runner"]["id"] = 5555
   end
+  # 返す返事の形を、変えた後の実物から記録する (test は、仕掛けた形の返事が実際に返ったことを、これで確かめる)
+  runner = body["runner"]
+  event.call("POST-RESPONSE runner=#{runner.class.name.downcase} id=#{runner.is_a?(Hash) ? runner["id"].inspect : "none"} " \
+             "cfg=#{body["encoded_jit_config"].length} end")
   puts JSON.generate(body)
 elsif method == "DELETE" && (m = path.match(%r{/actions/runners/(\d+)\z}))
   event.call("DELETE #{m[1]}")
@@ -141,6 +145,7 @@ elsif method == "DELETE" && (m = path.match(%r{/actions/runners/(\d+)\z}))
   when "fail" then http_error(500, "Server Error")
   when "fail-once"
     File.write(File.join(dir, "mode-delete"), "ok")
+    event.call("DELETE-FAILED-ONCE") # 1 回目の失敗を返す分岐に入った印 (失敗を返す直前に書く)
     http_error(500, "Server Error")
   when "hang-once"
     File.write(File.join(dir, "mode-delete"), "ok")
@@ -186,7 +191,8 @@ EOF
 # ---- 偽の docker ------------------------------------------------------------------------------------------------
 # run は stdin と state の写しを残し、run-seconds の間 (stop が来るまで) 動く。run-exit が 125 なら起動できない形。
 # stop と kill は stop-fail の回数だけ失敗し、stop-hang があれば返らない。auto-remove があれば、終わったときに
-# runner の登録を消す (job を終えた JIT の runner)。run の終わりの時刻を events.log に書く。動いている container の印は
+# runner の登録を消す (job を終えた JIT の runner)。run の終わりの時刻と exit code (EXIT <code>)、client だけが終わる分岐
+# (CLIENT-DROP)、返らない stop・kill の分岐 (STOP-HANG) を、その分岐の中で events.log に書く。動いている container の印は
 # running-<名前> で、run が終わるときと stop・kill が成功したときに消える。run の client だけが終わると (KILL、client-drop)、
 # 印は残る (container は動き続けている形)。
 cat > "$tmp/fake/docker" <<EOF
@@ -194,6 +200,7 @@ cat > "$tmp/fake/docker" <<EOF
 require "json"
 require "fileutils"
 dir = $(shq "$tmp/docker")
+event = ->(text) { File.open(File.join(dir, "events.log"), "a") { |f| f.puts("#{Time.now.to_f} #{text}") } }
 File.open(File.join(dir, "argv.log"), "a") { |f| f.puts(JSON.generate(ARGV)) }
 args = ARGV.dup
 abort "fake docker: expected --context" unless args.shift == "--context"
@@ -216,18 +223,25 @@ when "run"
   drop = File.join(dir, "client-drop")
   drop_at = File.exist?(drop) ? Time.now + File.read(drop).to_f : nil
   sleep 0.05 until Time.now >= deadline || File.exist?(stop) || (drop_at && Time.now >= drop_at)
-  exit 125 if drop_at && Time.now >= drop_at && !File.exist?(stop)
+  if drop_at && Time.now >= drop_at && !File.exist?(stop)
+    event.call("CLIENT-DROP") # client だけが終わる分岐に入った印 (終わる直前に書く)
+    exit 125
+  end
   File.delete(running) if File.exist?(running)
-  File.open(File.join(dir, "events.log"), "a") { |f| f.puts("#{Time.now.to_f} EXIT") }
+  final = File.exist?(stop) ? 143 : code
+  event.call("EXIT #{final}") # 終わりの時刻と、返す exit code
   Dir.glob(File.join($(shq "$tmp/gh/runners"), "*")).each { |f| File.delete(f) } if File.exist?(File.join(dir, "auto-remove"))
-  exit(File.exist?(stop) ? 143 : code)
+  exit(final)
 when "ps"
   exit 1 if File.exist?(File.join(dir, "ps-fail"))
   filter = args[args.index("--filter") + 1]
   name = filter.sub("name=^/?", "").sub(/\\\$\z/, "")
   puts "c0ffee" if File.exist?(File.join(dir, "running-#{name}"))
 when "stop", "kill"
-  sleep 30 if File.exist?(File.join(dir, "stop-hang"))
+  if File.exist?(File.join(dir, "stop-hang"))
+    event.call("STOP-HANG") # 返らない分岐に入った印 (待ちに入る直前に書く)
+    sleep 30
+  end
   fail_file = File.join(dir, "stop-fail")
   left = File.exist?(fail_file) ? File.read(fail_file).to_i : 0
   if left.positive?
@@ -277,8 +291,11 @@ gh_event() { # $1=偽の gh の記録 (events.log) にあるはずの語
 docker_called() { # $1=偽の docker の subcommand
   [ -f "$tmp/docker/argv.log" ] && grep -F -e "\"$1\"" "$tmp/docker/argv.log" >/dev/null
 }
+docker_event() { # $1=偽の docker の記録 (events.log) にあるはずの語
+  [ -f "$tmp/docker/events.log" ] && grep -F -e " $1" "$tmp/docker/events.log" >/dev/null
+}
 # 障害を仕掛けた case が、その障害を実際に通ったことを確かめる (通っていなければ、検査が空振りで通ったことになる)。
-# $1=case  残り=gh:<偽の gh の記録の語> か docker:<偽の docker の subcommand>
+# $1=case  残り=gh:<偽の gh の記録の語>・docker:<偽の docker の subcommand>・dockerlog:<偽の docker の記録の語>
 reached() {
   reached_case=$1
   shift
@@ -286,6 +303,7 @@ reached() {
     case $item in
       gh:*) gh_event "${item#gh:}" || fail "$reached_case: the case did not reach its target state (no '${item#gh:}' in the fake gh events)" ;;
       docker:*) docker_called "${item#docker:}" || fail "$reached_case: the case did not reach its target state (docker ${item#docker:} was not called)" ;;
+      dockerlog:*) docker_event "${item#dockerlog:}" || fail "$reached_case: the case did not reach its target state (no '${item#dockerlog:}' in the fake docker events)" ;;
       *) fail "$reached_case: bad reached item: $item" ;;
     esac
   done
@@ -419,6 +437,7 @@ reset
 printf 'Kosako/Prism\n' > "$tmp/gh/full-name"
 run check
 expect_rc 0 "E15 case"
+reached "E15 case" "gh:VIS-NAME Kosako/Prism"
 
 # ---- 通常の once (E17・E19・E21・E23・E24) -------------------------------------------------------------------------
 reset
@@ -465,7 +484,7 @@ run once kosako/prism
 expect_rc 1 "bad jit"
 ! docker_ran || fail "bad jit: no container may start"
 [ ! -e "$tmp/gh/runners/4242" ] || fail "bad jit: the registration must be deleted"
-reached "bad jit" "gh:POST-BODY badcfg" "gh:DELETE 4242"
+reached "bad jit" "gh:POST-RESPONSE runner=hash id=4242 cfg=7 end" "gh:DELETE 4242"
 
 # E30: 同じ repo の once を 2 つ
 # 検知の期限を 10 秒、あきらめを 4 秒にして once を流す (load して定数を替える。時間の case 用)
@@ -482,6 +501,7 @@ start_once() {
   shift
   env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
     AGENT_TOOLS_CI_RUNNER_POLL_SECONDS="${poll:-40}" GH_REPO= GH_HOST= TEST_MARKER="${test_marker:-}" \
+    RAISE_MARKER="$tmp/gh/raised" \
     "$real_ruby" "$@" once kosako/prism > "$tmp/out" 2> "$tmp/err" < /dev/null &
   bg=$!
   set -- "$wait_for"
@@ -640,7 +660,12 @@ for b in noid runnerstring otherid; do
     [ "$(cat "$tmp/gh/runners/5555")" = someone-else ] || fail "M07 otherid: another runner must be left alone"
     rm -f "$tmp/gh/runners/5555"
   fi
-  reached "M07 $b" "gh:POST-BODY $b" "gh:DELETE 4242"
+  case $b in
+    noid) evidence='POST-RESPONSE runner=hash id=nil' ;;
+    runnerstring) evidence='POST-RESPONSE runner=string id=none' ;;
+    otherid) evidence='POST-RESPONSE runner=hash id=5555' ;;
+  esac
+  reached "M07 $b" "gh:$evidence" "gh:DELETE 4242"
   converge "M07 $b"
 done
 # M09: 一覧が失敗する -> 登録を消せないので記録を残す
@@ -846,7 +871,7 @@ run_case T6 running
 [ "$rc" -eq 1 ] || fail "T6: expected exit 1, got $rc"
 [ ! -e "$tmp/gh/runners/4242" ] || fail "T6: the registration must be deleted on the second try"
 [ -n "$(ls "$state" | grep '\.json$' || true)" ] || fail "T6: the record must be kept while the container may be alive"
-reached T6 docker:stop "gh:DELETE-MODE fail-once"
+reached T6 docker:stop "gh:DELETE-FAILED-ONCE"
 converge T6
 # T7: 動いている間に TERM、一覧が返らず、gh が TERM を無視する -> 期限で残った gh を止め (KILL)、期限のうちに戻る
 reset
@@ -870,9 +895,10 @@ run_case T8 post
 rm -f "$tmp/gh/ignore-term"
 reached T8 "gh:POST-MODE hang" "gh:LIST-HANG" "gh:IGNORE-TERM"
 converge T8
-# 偽の docker の client (run) を KILL する。pattern に $tmp を入れ、並べて流したほかの test の偽の docker に当てない
+# 偽の docker の client (run) を KILL する。pattern に $tmp を入れ、並べて流したほかの test の偽の docker に当てない。
+# 止めた client が無ければ非ゼロを返す (呼ぶ側が、狙った状態に入っていないとして落とす)
 kill_client() {
-  pkill -KILL -f -- "$tmp/fake/docker --context colima-ci run" || true
+  pkill -KILL -f -- "$tmp/fake/docker --context colima-ci run"
 }
 # client だけが終わり、止まったと確かめられない case (T10・T12・T13)。登録の削除は 1 回目だけ失敗させる (fail-once)。
 # 後片付けが登録を見つけて消せる形にすると、記録を残す理由が「container が動いているかもしれない」だけになる
@@ -883,7 +909,7 @@ kept_alive_checks() { # $1=case
   ls "$tmp/docker" | grep -q '^running-' || fail "$1: the fake container must still look alive"
   [ ! -e "$tmp/gh/runners/4242" ] || fail "$1: the registration must be deleted on the second try"
   [ -n "$(ls "$state" | grep '\.json$' || true)" ] || fail "$1: the record must be kept while the container may be alive"
-  reached "$1" docker:stop "gh:DELETE-MODE fail-once"
+  reached "$1" docker:stop "gh:DELETE-FAILED-ONCE"
   converge "$1"
 }
 within_short_deadline() { # $1=case  $2=始めの時刻
@@ -904,7 +930,7 @@ until grep -F -e '"stop"' "$tmp/docker/argv.log" >/dev/null 2>&1; do
   [ "$i" -lt 200 ] || fail "T10: docker stop was not called (the case did not reach its target state)"
   sleep 0.05
 done
-kill_client
+kill_client || fail "T10: no docker client was running to be killed (the case did not reach its target state)"
 wait_bg
 kept_alive_checks T10
 # T12: 動いている間に docker の client が KILL され、docker stop も返らない
@@ -914,7 +940,7 @@ touch "$tmp/docker/stop-hang"
 printf 'fail-once\n' > "$tmp/gh/mode-delete"
 start_once running
 t0=$(now_s)
-kill_client
+kill_client || fail "T12: no docker client was running to be killed (the case did not reach its target state)"
 wait_bg
 within_short_deadline T12 "$t0"
 kept_alive_checks T12
@@ -946,7 +972,7 @@ stopped_by_name_checks() { # $1=case
 reset
 printf '30\n' > "$tmp/docker/run-seconds"
 start_once running
-kill_client
+kill_client || fail "M23: no docker client was running to be killed (the case did not reach its target state)"
 wait_bg
 stopped_by_name_checks M23
 # M25: 動いている間に docker の client だけが signal でなく終わる (exit 125。起動の失敗と同じ exit code でも、container が
@@ -975,6 +1001,7 @@ CiRunner.define_singleton_method(:stop_until_exit) do |*a|
       warn "T11: the hung DELETE marker was not seen"
       exit!(97)
     end
+    File.write(ENV.fetch("RAISE_MARKER"), "") # 例外を出した印 (test が確かめる)
     raise "boom"
   end
   original.call(*a)
@@ -987,6 +1014,8 @@ test_marker=
 [ "$rc" -eq 1 ] || fail "T11: expected exit 1, got $rc"
 ls "$tmp/docker" | grep -q '^stop-' || fail "T11: the container must be stopped"
 [ ! -e "$tmp/gh/runners/4242" ] || fail "T11: the registration must be deleted by the settle"
+[ -e "$tmp/gh/raised" ] || fail "T11: the injected exception was not raised (the case did not reach its target state)"
+case $(cat "$tmp/out") in *"想定外の失敗で止めました (RuntimeError)"*) ;; *) fail "T11: the failure path was not taken: $(cat "$tmp/out")" ;; esac
 reached T11 "gh:DELETE-MODE hang-once" docker:stop
 converge T11
 # T14 (must 1): JIT の設定が pipe の容量を超え、docker の client が stdin を読まない -> 書き込みで止まらず、TERM で止められる
@@ -1002,7 +1031,7 @@ ls "$tmp/docker" | grep -q '^stop-' || fail "T14: the container must be stopped"
 [ ! -e "$tmp/gh/runners/4242" ] || fail "T14: the registration must be deleted"
 [ -z "$(ls "$state" | grep '\.json$' || true)" ] || fail "T14: the record must be removed"
 rm -f "$tmp/docker/no-stdin"
-reached T14 "gh:POST-BODY bigcfg" docker:stop
+reached T14 "gh:POST-RESPONSE runner=hash id=4242 cfg=65536 end" docker:stop
 for f in "$tmp"/docker/stdin-agent-tools-ci-*; do
   [ ! -s "$f" ] || fail "T14: the fake docker must not have read stdin (the case did not reach its target state)"
 done
@@ -1016,7 +1045,7 @@ run_case M26 none
 expect_rc 0 "M26"
 [ -e "$tmp/gh/runners/4242" ] || fail "M26: the fake registration must still exist"
 [ -n "$(ls "$state" | grep '\.json$' || true)" ] || fail "M26: the record must be kept while the runner is not found by name"
-reached M26 "gh:LIST-LAG"
+reached M26 "gh:LIST-LAG" "dockerlog:EXIT 90"
 converge M26
 # M27: 記録を書いた直後に TERM -> signal を受けたと確かめられるので、gh の POST を起動せず、記録だけ外す
 reset
@@ -1076,6 +1105,7 @@ original = CiRunner.method(:container_running?)
 CiRunner.define_singleton_method(:container_running?) do |*a|
   if first
     first = false
+    File.write(ENV.fetch("RAISE_MARKER"), "") # 例外を出した印 (test が確かめる)
     raise "boom"
   end
   original.call(*a)
@@ -1089,7 +1119,9 @@ invariant T16
 ls "$tmp/docker" | grep -q '^stop-' || fail "T16: the container must be stopped by name after the failure"
 ! ls "$tmp/docker" | grep -q '^running-' || fail "T16: the fake container must not look alive"
 [ ! -e "$tmp/gh/runners/4242" ] || fail "T16: the registration must be deleted"
-reached T16 docker:stop docker:ps
+[ -e "$tmp/gh/raised" ] || fail "T16: the injected exception was not raised (the case did not reach its target state)"
+case $(cat "$tmp/out") in *"想定外の失敗で止めました (RuntimeError)"*) ;; *) fail "T16: the failure path was not taken: $(cat "$tmp/out")" ;; esac
+reached T16 docker:stop docker:ps dockerlog:CLIENT-DROP
 converge T16
 # T15 (should 1): docker の client だけが終わった後、名前で止める段が 1 回目だけ例外を出す -> 例外の受け口が名前で止める
 reset
@@ -1101,6 +1133,7 @@ original = CiRunner.method(:stop_until_gone)
 CiRunner.define_singleton_method(:stop_until_gone) do |*a|
   if first
     first = false
+    File.write(ENV.fetch("RAISE_MARKER"), "") # 例外を出した印 (test が確かめる)
     raise "boom"
   end
   original.call(*a)
@@ -1113,7 +1146,9 @@ main_script=
 invariant T15
 ls "$tmp/docker" | grep -q '^stop-' || fail "T15: the container must be stopped by name after the failure"
 ! ls "$tmp/docker" | grep -q '^running-' || fail "T15: the fake container must not look alive"
-reached T15 docker:stop docker:ps
+[ -e "$tmp/gh/raised" ] || fail "T15: the injected exception was not raised (the case did not reach its target state)"
+case $(cat "$tmp/out") in *"想定外の失敗で止めました (RuntimeError)"*) ;; *) fail "T15: the failure path was not taken: $(cat "$tmp/out")" ;; esac
+reached T15 docker:stop docker:ps dockerlog:CLIENT-DROP
 converge T15
 
 # ---- cleanup の個別の case ---------------------------------------------------------------------------------------
@@ -1236,20 +1271,23 @@ env PATH="$tmp/fake:$PATH" GH_REPO= GH_HOST= ruby -e '
   abort "T1: expected :stop_failed, got #{result}" unless result == :stop_failed
   abort "T1: the detection deadline must bound everything (took #{took.round(1)}s)" unless took < 12
 ' -- "$src" || fail "T1: the detection deadline must apply to gh and docker together"
-reached T1 "gh:LIST-HANG" docker:stop
+reached T1 "gh:LIST-HANG" docker:stop dockerlog:STOP-HANG
 rm -f "$tmp/docker/stop-hang" "$tmp/gh/mode-list"
 # T2: 想定外の例外 (動いている間の確かめで raise) -> container を止め、名前で消して記録を外す
 reset
 printf '30\n' > "$tmp/docker/run-seconds"
 rc=0
 env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
-  AGENT_TOOLS_CI_RUNNER_POLL_SECONDS=1 GH_REPO= GH_HOST= "$real_ruby" -e '
+  AGENT_TOOLS_CI_RUNNER_POLL_SECONDS=1 GH_REPO= GH_HOST= RAISE_MARKER="$tmp/gh/raised" "$real_ruby" -e '
   load ARGV[0]
   calls = 0
   original = CiRunner.method(:visibility)
   CiRunner.define_singleton_method(:visibility) do |*a, **k|
     calls += 1
-    raise "boom" if calls == 3
+    if calls == 3
+      File.write(ENV.fetch("RAISE_MARKER"), "") # 例外を出した印 (test が確かめる)
+      raise "boom"
+    end
     original.call(*a, **k)
   end
   exit CiRunner.main(["once", "kosako/prism"])
@@ -1258,6 +1296,7 @@ env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf"
 case $(cat "$tmp/out") in *"想定外の失敗で止めました (RuntimeError)"*) ;; *) fail "T2: unexpected output: $(cat "$tmp/out")" ;; esac
 ls "$tmp/docker" | grep -q '^stop-' || fail "T2: the container must be stopped"
 [ ! -e "$tmp/gh/runners/4242" ] && [ -z "$(ls "$state" | grep '\.json$' || true)" ] || fail "T2: the runner and record must be cleaned up"
+[ -e "$tmp/gh/raised" ] || fail "T2: the injected exception was not raised (the case did not reach its target state)"
 reached T2 docker:stop "gh:DELETE 4242"
 invariant T2
 # T9: T2 に加えて、例外の後は出力も失敗する -> 出力より先に container を止めて後片付けをする
@@ -1265,7 +1304,7 @@ reset
 printf '30\n' > "$tmp/docker/run-seconds"
 rc=0
 env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
-  AGENT_TOOLS_CI_RUNNER_POLL_SECONDS=1 GH_REPO= GH_HOST= "$real_ruby" -e '
+  AGENT_TOOLS_CI_RUNNER_POLL_SECONDS=1 GH_REPO= GH_HOST= RAISE_MARKER="$tmp/gh/raised" "$real_ruby" -e '
   load ARGV[0]
   broken = Object.new
   def broken.puts(*args)
@@ -1278,6 +1317,7 @@ env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf"
     calls += 1
     if calls == 3
       $broken = true
+      File.write(ENV.fetch("RAISE_MARKER"), "") # 例外を出した印 (test が確かめる)
       raise "boom"
     end
     original.call(*a, **k)
@@ -1287,6 +1327,7 @@ env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf"
 [ "$rc" -eq 1 ] || fail "T9: expected exit 1, got $rc ($(cat "$tmp/out"))"
 ls "$tmp/docker" | grep -q '^stop-' || fail "T9: the container must be stopped before any output"
 [ ! -e "$tmp/gh/runners/4242" ] && [ -z "$(ls "$state" | grep '\.json$' || true)" ] || fail "T9: the runner and record must be cleaned up"
+[ -e "$tmp/gh/raised" ] || fail "T9: the injected exception was not raised (the case did not reach its target state)"
 reached T9 docker:stop "gh:DELETE 4242"
 invariant T9
 
