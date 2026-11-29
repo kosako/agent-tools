@@ -60,7 +60,7 @@ option を 2 回、形の違う時刻は usage の誤り (exit 2) です。
 |---|---|---|---|
 | `timeout-missing` | debt / medium | job に `timeout-minutes` が無い (値が空のときも無いとみなす) | 値がある (式 `${{ … }}` を含む)。reusable workflow を呼ぶ job (`uses:`) |
 | `concurrency-missing` | proposal / low (判断が要る) | `on` に `pull_request` があり、workflow の top level にも、すべての job にも `concurrency` が無い | top level にある、またはすべての job にある。`pull_request` で起動しない |
-| `self-hosted-fixed` | debt / medium | job の `runs-on` が式を含まず、self-hosted の runner を選ぶ (`self-hosted` の label を含むか、`personal-ci-runner` の runner の label の部分集合) | GitHub の runner の label。`group` だけの mapping。空の組。式を含む (#822)。reusable workflow を呼ぶ job |
+| `self-hosted-fixed` | debt / medium | job の `runs-on` が式を含まず、self-hosted の runner を選ぶ (`self-hosted` の label を含むか、`personal-ci-runner` の runner の label の部分集合) | GitHub の runner の label。`group` だけの mapping。空の組と、空の label を含む組。式を含む (#822)。reusable workflow を呼ぶ job |
 
 - **timeout-missing**: GitHub の job の timeout の既定は 360 分なので、止まらなくなった job が 6 時間 runner を使い続け
   ます。reusable workflow を呼ぶ job には `timeout-minutes` を書けない (書ける keyword は `name`・`uses`・`with`・
@@ -77,8 +77,8 @@ option を 2 回、形の違う時刻は usage の誤り (exit 2) です。
   PR は workflow を書き換えられるので、境界にはならない)。
   - self-hosted を選ぶ label (式を含まない `runs-on` だけに当てる): `self-hosted` を含む label の組と、`personal-ci-runner`
     の runner の label (`self-hosted`・`linux`・`arm64`) の部分集合の組。配列の label は、全部の label を持つ runner だけが
-    取るので (GitHub の docs)、`[linux, arm64]` も手元の runner が取りえます。大文字小文字は区別しません。空の配列と空の
-    文字列は runner を選ぶ形ではないので見ません。`group` と `labels` の両方があれば `labels` を見て、`group` だけなら見ません。
+    取るので (GitHub の docs)、`[linux, arm64]` も手元の runner が取りえます。大文字小文字は区別しません。空の配列と、空の
+    label (前後の空白を除いて空) を含む組は、どの runner も持たない label を求めるので見ません。`group` と `labels` の両方があれば `labels` を見て、`group` だけなら見ません。
   - 式を含む `runs-on` (`group` を含むどこかに `${{` がある) は見ません。公開範囲で選ぶ決まった形の式も、そうでない式も
     同じです。式で runner を選ぶ形の規則は #822 で決めます (#820 の review で、式を評価せずに判定する形に指摘が続いたため)。
   - `runs-on` の形が違う (label が文字列でない、入れ子の配列、`labels` が文字列でも配列でもない、知らない key の mapping、

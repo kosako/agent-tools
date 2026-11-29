@@ -988,9 +988,10 @@ module CiCheck
     labels = runs_on_labels(job["runs-on"])
     return nil if runs_on_expression?(job["runs-on"]) || labels.nil?
 
-    labels = labels.map(&:strip).reject(&:empty?).map(&:downcase)
-    # 空の組 (`[]`・空の文字列) は runner を選ぶ形ではないので、部分集合の規則を当てない
-    return nil if labels.empty?
+    labels = labels.map(&:strip).map(&:downcase)
+    # 空の組 (`[]`) と、空の label (前後の空白を除いて空) を含む組は、どの runner も持たない label を求めるので見ない
+    # (配列の label は、全部の label を持つ runner だけが取る)
+    return nil if labels.empty? || labels.any?(&:empty?)
     return :fixed if labels.include?(SELF_HOSTED) || (labels - RUNNER_LABELS).empty?
 
     nil

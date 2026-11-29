@@ -233,6 +233,8 @@ check("E08 group only", sh_topics(sh_wf("{ group: g }")).empty?)
 check("E09 no runs-on", sh_topics("on: push\njobs:\n  build:\n    timeout-minutes: 5\n").empty?)
 check("E10 empty array", sh_topics(sh_wf("[]")).empty?)
 check("E10 empty string", sh_topics(sh_wf('""')).empty?)
+check("E10 an empty label in a subset array (round 5)", sh_topics(sh_wf('[linux, ""]')).empty?)
+check("E10 a blank label with self-hosted", sh_topics(sh_wf('[self-hosted, " "]')).empty?)
 # E11: 文字列でない label と、形の違う mapping は、確かめられない file
 [%w[number 1], %w[bool true], %w[null-in-array [linux,\ null]], %w[nested [[linux]]], %w[labels-number {\ labels:\ 1\ }],
  %w[unknown-key {\ group:\ g,\ size:\ 2\ }], %w[empty-mapping {}], %w[group-number {\ group:\ 1\ }], %w[null ~]].each do |name, value|
