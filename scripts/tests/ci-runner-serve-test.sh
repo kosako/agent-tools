@@ -342,6 +342,29 @@ stop_serve "broken out"
 [ -e "$tmp/stub/broken-out" ] || fail "broken out: serve did not try to write (the case did not reach its target state)"
 [ "$(count kosako_a TERM)" -eq 1 ] || fail "broken out: the once child must get TERM"
 
+# S10b: cleanup を起こせない -> 失敗の間の初め (1 秒) で起こし直す (cleanup の間の 3 秒を待たない)。最初の 2 回だけ失敗させる
+reset kosako/a
+plan kosako_a "300 0"
+plan cleanup "0.05 0"
+extra='fails = 0
+CiRunner.define_singleton_method(:serve_child_command) do |*a|
+  if a == ["cleanup"] && fails < 2
+    fails += 1
+    [File.join(ENV.fetch("STUB_DIR"), "missing")]
+  else
+    [RbConfig.ruby, ENV.fetch("STUB_CHILD"), *a]
+  end
+end'
+t0=$(mono)
+start_serve
+wait_count cleanup START 1 S10b
+first_cleanup=$(awk '$3 == "cleanup" && $4 == "START" { print $1; exit }' "$tmp/stub/events.log")
+stop_serve S10b
+[ "$(grep -c 'cleanup を起こせませんでした' "$tmp/out" || true)" -eq 2 ] ||
+  fail "S10b: the cleanup start must fail twice (the case did not reach its target state): $(cat "$tmp/out")"
+between "$(ruby -e 'printf("%.2f", ARGV[0].to_f - ARGV[1].to_f)' -- "$first_cleanup" "$t0")" 1.5 4.5 \
+  "S10b: a failed cleanup start must be retried after the first failure wait, not the cleanup interval"
+
 # ---- signal の時機 -------------------------------------------------------------------------------------------------
 # S14・S15: 子を起こした直後に signal -> その子にも TERM が届く (届かなければ 300 秒の子が残り、期限で exit 1 になる)。
 # signal を確かめた後は、次の repo の子を起こさない。起こそうとした子は、serve の側で spawned.log に記録する (TERM が早く届くと、

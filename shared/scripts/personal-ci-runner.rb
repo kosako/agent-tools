@@ -941,8 +941,9 @@ module CiRunner
   # 期限の来た子を起こす。signal を確かめた後は起こさない (約束 1)。
   def start_due_children(children, slots, cleanup, out)
     if !serve_interrupted? && children.none? { |_, c| c[:kind] == :cleanup } && now >= cleanup[:next_at]
-      cleanup[:next_at] = now + SERVE_CLEANUP_SECONDS
-      spawn_serve_child(children, { kind: :cleanup, repo: nil }, out)
+      # 起こせたときだけ 10 分後。起こせなければ、失敗の間の初め (30 秒) で起こし直す
+      started = spawn_serve_child(children, { kind: :cleanup, repo: nil }, out)
+      cleanup[:next_at] = now + (started ? SERVE_CLEANUP_SECONDS : SERVE_BACKOFF_SECONDS)
     end
     slots.each do |repo, slot|
       return if serve_interrupted?
