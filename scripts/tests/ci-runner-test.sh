@@ -1152,6 +1152,71 @@ case $(cat "$tmp/out") in *"想定外の失敗で止めました (RuntimeError)"
 reached T15 docker:stop docker:ps dockerlog:CLIENT-DROP
 converge T15
 
+# ---- serve を本物の子で流す (PR 2) -----------------------------------------------------------------------------------
+# 間と期限の表は ci-runner-serve-test.sh が偽の子で見る。ここでは、子の command を差し替えずに、serve が本物の once と cleanup を
+# 起こすことと、PR 1 の不変条件が serve の下でも保たれることを見る。
+# RS1: container がすぐ終わる間は once を起こし直す。container が動いている間に serve に TERM を送ると、serve は once に TERM を
+# 送り、once が container を止めて登録を消してから、serve が exit 0 で戻る
+reset
+printf '0.5\n' > "$tmp/docker/run-seconds"
+serve_real_main='load ARGV.shift
+{ SERVE_TICK_SECONDS: 0.05, SERVE_GAP_SECONDS: 1, SERVE_QUICK_SECONDS: 0.1, SERVE_CLEANUP_SECONDS: 2 }.each do |k, v|
+  CiRunner.send(:remove_const, k)
+  CiRunner.const_set(k, v)
+end
+exit CiRunner.main(ARGV)'
+env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
+  AGENT_TOOLS_CI_RUNNER_POLL_SECONDS=1 GH_REPO= GH_HOST= "$real_ruby" -e "$serve_real_main" -- "$src" serve > "$tmp/out" 2> "$tmp/err" < /dev/null &
+bg=$!
+# 最初の once が exit 0 で終わり、serve が次を起こすのを待つ
+i=0
+until grep -F -e "serve: kosako/prism: once が exit 0 で終わりました" "$tmp/out" >/dev/null 2>&1; do
+  i=$((i + 1))
+  [ "$i" -lt 400 ] || fail "RS1: the first once did not end with exit 0 (the case did not reach its target state): $(cat "$tmp/out")"
+  sleep 0.05
+done
+# 次からの container は動き続ける。1 秒たっても同じ container が動いている (0.5 秒の container ではない) のを待つ
+printf '30\n' > "$tmp/docker/run-seconds"
+i=0
+while :; do
+  r=$(ls "$tmp/docker" | grep '^running-' | head -n 1 || true)
+  if [ -n "$r" ]; then
+    sleep 1
+    [ -e "$tmp/docker/$r" ] && break
+  fi
+  i=$((i + 1))
+  [ "$i" -lt 100 ] || fail "RS1: no long running container under serve (the case did not reach its target state): $(cat "$tmp/out")"
+  sleep 0.1
+done
+sent=$(now_s)
+kill -TERM "$bg"
+wait_bg
+[ "$rc" -eq 0 ] || fail "RS1: expected exit 0, got $rc ($(cat "$tmp/out"))"
+ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
+  abort "RS1: serve must return soon after the once stops (took #{took.round(1)}s)" unless took < 15' -- "$sent" || fail "RS1: timing"
+case $(cat "$tmp/out") in *"serve: kosako/prism: once が exit 0 で終わりました"*) ;; *) fail "RS1: serve must restart the once after exit 0: $(cat "$tmp/out")" ;; esac
+case $(cat "$tmp/out") in *"signal を受けたので container を止めました"*) ;; *) fail "RS1: the once must stop its container: $(cat "$tmp/out")" ;; esac
+ls "$tmp/docker" | grep -q '^stop-' || fail "RS1: the container must be stopped"
+[ ! -e "$tmp/gh/runners/4242" ] || fail "RS1: the registration must be deleted"
+[ -z "$(ls "$state" | grep '\.json$' || true)" ] || fail "RS1: the records must be removed"
+invariant RS1
+converge RS1
+# RS2: once を KILL で落とし、docker の client だけが残る -> 次の once は repo の lock を取れる (client は lock を継いでいない)
+reset
+printf '30\n' > "$tmp/docker/run-seconds"
+start_once running
+kill -KILL "$bg"
+wait "$bg" 2>/dev/null || true
+pgrep -f -- "$tmp/fake/docker --context colima-ci run" >/dev/null ||
+  fail "RS2: the docker client must still be running (the case did not reach its target state)"
+printf '0.5\n' > "$tmp/docker/run-seconds"
+run once kosako/prism
+[ "$rc" -ne 3 ] || fail "RS2: the docker client of the killed once must not hold the repo lock"
+expect_rc 0 RS2
+kill_client || fail "RS2: the orphaned docker client must still be running"
+invariant RS2
+converge RS2
+
 # ---- cleanup の個別の case ---------------------------------------------------------------------------------------
 put_record() { # $1=名前  $2=何秒前に作ったか
   mkdir -p -m 700 "$state"

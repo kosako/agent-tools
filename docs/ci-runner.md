@@ -21,22 +21,22 @@ runner に戻す)。
 ## 使い方
 
 ```text
-personal-ci-runner check | once <owner/repo> | cleanup
+personal-ci-runner check | once <owner/repo> | cleanup | serve
 ```
 
 - `check`: 設定を検査し、repo ごとに公開範囲 (`private` / `public` / `unknown`) を 1 行ずつ出します。runner は作りません。
 - `once <owner/repo>`: 1 job の runner を 1 つ動かし、container が終わるまで待ちます。終わったら、残った登録を消します。
 - `cleanup`: state に記録した runner のうち、container が動いていないものの登録を消し、記録を外します。前の起動が途中で
   止まったときの後片付けと、ふつうに終わった `once` が残した記録の片付けを兼ねます (下の「前提と不変条件」)。
+- `serve`: 常駐の loop です。repo ごとに `once` の子を 1 つ保ち、`cleanup` の子を 10 分ごとに起こします (下の「serve」)。
+  login のときの自動起動 (launchd) は dotfiles#656 が、この subcommand を起動します。
 
 | exit | 意味 |
 | --- | --- |
 | 0 | 成功 (`once` は container が自分で終わり、記録を外せたか、10 分の規則に任せた。job の成否は GitHub の側の結果) |
 | 1 | private でない・判定できない・起動や後片付けの失敗 (`cleanup` は消せない記録が残った) |
 | 2 | 使い方・設定の誤り、`GH_REPO` か `GH_HOST` が立っている |
-| 3 | 同じ repo の `once` が動いている (repo ごとの lock を取れない) |
-
-常駐の loop (repo ごとに待機の runner を保つ) は、次の PR で足します。それまでは、`once` を人が shell の loop で回して使えます。
+| 3 | 同じ repo の `once` か、同じ state の `serve` が動いている (lock を取れない) |
 
 ## 設定 (`~/.config/agent-tools/ci-runner.json`)
 
@@ -89,8 +89,8 @@ personal-ci-runner check | once <owner/repo> | cleanup
 この前提の帰結として、次のようになります。
 
 - job を終えた JIT の runner は GitHub の側で消えるので、ふつうの成功では、名前で見つからずに記録が残ります (`once` は exit 0)。
-  記録は、10 分たった後の `cleanup` が外します。`cleanup` は、失敗の後片付けだけでなく、ふだんの運用の一部です (常駐の loop が
-  定期的に呼ぶ)。
+  記録は、10 分たった後の `cleanup` が外します。`cleanup` は、失敗の後片付けだけでなく、ふだんの運用の一部です (`serve` が
+  10 分ごとに呼ぶ)。
 - signal や公開範囲の変化で止めたときは、この process が DELETE で消すので、記録もその場で外れます。
 
 ## once の段
@@ -156,10 +156,78 @@ gh と docker の子 process は、検知が無いときも 60 秒の期限で�
 止めます (TERM → 1 秒 → KILL)。子が終わった後も出力が閉じないとき (孫の process が pipe を持ち続ける) は、2 秒で読み切りを
 やめ、失敗として扱います。
 
+## serve
+
+repo ごとに待機の runner を 1 つ保つ常駐の loop です (#803 の PR 2)。`once` と `cleanup` には手を入れず、子の process として
+起こします。子の command は、`serve` を動かしている Ruby (`RbConfig.ruby`) と、この script の path です。`serve` が持つのは、
+いつ起こすか、いつ止めるかだけで、state の記録と GitHub の登録には触れません。上の不変条件は、子の `once` と `cleanup` が
+そのまま守ります。
+
+- 子は `serve` の stdout と stderr をそのまま継ぎます (pipe にしない)。`serve` 自身も、1 行ずつ stdout に出します。書けないときは
+  出力を捨てて、止める処理を続けます。
+- 子は `serve` と同じ process group にいます。端末の Ctrl-C は、子にも直接届きます。
+
+### 約束と前提
+
+`serve` の約束は次の 4 つです。
+
+1. signal を確かめた (main の loop が flag を読んだ) 後は、新しい子を起こさない。trap は flag と最初の signal の時刻を記録する
+   だけです。flag を読んだ後・起こす前に届いた signal では、その子は起こされ、次の周回で TERM を受けます。
+2. 子への TERM は、trap の中でなく、ふつうの終わり・signal・例外の共通の出口から、追っている子の全部に送る。子は
+   `Process.spawn` が返した直後に、追う一覧に入れます。
+3. `serve` が戻るとき、直接起こした子は全部終わっているか、終わっていない子の repo と種類 (`once` か `cleanup`) を出している。
+4. 子は `serve` の lock を継がない。
+
+前提 (信じるもの) は次のとおりです。
+
+- `once` は、TERM を受けてから約 60 秒で戻る (上の「止めるときの時間」)。
+- `cleanup` は signal を trap しないので、TERM で直ちに終わる。どの時点で終わっても、上の不変条件は守られる (記録を外すのは
+  根拠がそろった後だけ)。そのとき動いていた gh と docker の子 (`serve` から見て孫) は、自分の呼び出しを終えるまで残りえます。
+  孫は記録を書き換えないので、途中の DELETE が後から効いても、記録は残り、次の `cleanup` が 10 分の規則で外します。
+- Ruby が開く file は close-on-exec なので、`serve` の lock も、`once` の repo の lock も、子と孫には渡らない。
+
+### 段
+
+1. `GH_REPO` と `GH_HOST` を確かめ、設定を読みます (誤りなら exit 2)。設定は起動のときに 1 回だけ読みます。
+2. state の dir に `serve` の lock (`lock-serve`) を取ります。他の `serve` が持つときは exit 3、lock の file を開けないときは
+   exit 1 です。`serve` が state に書くのは、この lock の file だけです。
+3. `cleanup` の子を、最初と、前の `cleanup` を起こしてから 10 分ごとに起こします。前のものが動いていれば重ねず、終わってから
+   起こします。exit 1 と 2 は、1 行出して続けます。
+4. 設定の `repos` のそれぞれに、`once` の子を 1 つずつ起こします。子が終わったら、次の表のとおりに間を空けて、次を起こします。
+
+| 子の終わり方 | 次を起こすまで |
+| --- | --- |
+| exit 0 で、10 秒以上動いた | 前の子を起こしてから 20 秒たつまで待つ (たっていれば、すぐ)。失敗の数を 0 に戻す |
+| exit 0 で 10 秒未満、exit 1、signal で終わった、表に無い code、子を起こせない | 失敗の数を 1 つ増やし (6 で頭打ち)、子が終わってから 30 秒 × 2^(数 − 1)。最大 10 分 |
+| exit 2 (repo が設定から外れた、設定の誤り) | 子が終わってから 10 分。倍にせず、repo は loop から外さない |
+| exit 3 (同じ repo の `once` が動いている。人の手の `once`、`cleanup` が lock を持つ間) | 子が終わってから 10 秒 |
+
+exit 0 の間を、動いた時間で長くしないのは、短い job (lint など) が続いたときに遅らせないためです。10 秒未満の exit 0 を失敗と
+同じにするのは、壊れた JIT の設定を受けた runner が、1 秒ほどで exit 0 で終わるためです (2026-11-29 に、network を切った
+container で測った)。そのまま 20 秒の間で起こし直すと、JIT の runner を作り続けます。
+
+`repos` に足した repo は、`serve` を起動し直すまで扱いません。外した repo は、子の `once` が設定を読み直して断る (exit 2) ので、
+新しい runner は作られません。動いている子は、`serve` を起動し直すと止まります。`repos` が空なら、`once` は起こさず、`cleanup`
+だけを続けます。
+
+### serve を止めるとき
+
+- INT・TERM・HUP を受けたら、新しい子を起こすのをやめ (間の待ちも打ち切る)、追っている子の全部に TERM を送ります。
+- 子が全部終わるまで、最初の signal から 75 秒まで待ちます (2 回目の signal で延ばさない)。全部が終われば exit 0 です。
+- 75 秒たっても終わらない子があれば、その repo と種類を出して、exit 1 で戻ります。子に KILL は送りません (KILL は container を
+  止めず、見張りを外すだけなので)。
+- `serve` の中で想定外の例外が起きたときも、同じ出口で子に TERM を送り、そこから 75 秒まで待ってから、exit 1 で戻ります。
+
+launchd で起動するときは、`serve` が戻るまでの 75 秒より長く待つように設定します。launchd の `ExitTimeOut` (TERM から KILL
+までの待ち) の既定は system が決め、`man launchd.plist` に数はありません。launchd は、job が終わった後に同じ process group に
+残った process を止めます (`AbandonProcessGroup` が false の既定)。75 秒を過ぎた子を止めずに残すには、true にします。どちらも、
+dotfiles#656 で実物で確かめてから決めます。
+
 ## state
 
 `${XDG_STATE_HOME:-~/.local/state}/agent-tools/ci-runner/` (env の `AGENT_TOOLS_CI_RUNNER_STATE_DIR` で替えられる) に、runner ごとに
-1 つの記録 (`<名前>.json`: repo・名前・container の名前・作った時刻の 4 つだけ) と、repo ごとの lock の file を置きます。dir は
+1 つの記録 (`<名前>.json`: repo・名前・container の名前・作った時刻の 4 つだけ) と、repo ごとの lock の file と、`serve` の lock
+(`lock-serve`) を置きます。dir は
 0700 で、自分の持ち物で、group と other が使えないことを確かめます。記録は一時 file に書いて rename で置きます (0600)。JIT の設定と
 token は書きません。4 つの key のほかを持つ記録は、読めない記録として扱います (消さずに知らせる)。
 
@@ -195,12 +263,21 @@ token は書きません。4 つの key のほかを持つ記録は、読めな�
   無いときは、state の記録の file を手で消します。
 - `once` の stdout と stderr を、読まない相手に pipe でつなぐと、出力の書き込みで止まりえます (signal の後の期限も効かない)。
   file か、読み続ける相手につなぎます。
+- `serve` の待機の runner は repo ごとに 1 つなので、同じ repo の job は 1 つずつ走ります。job ごとに、runner の起動 (実機の
+  smoke で約 4 秒) がかかります。CPU と memory は、repo の数の container の分が要ります (上限は colima の VM の大きさ)。
+- API の呼び出しは、待機の間の確かめが repo ごとに 1 時間に 90 回、job ごとに約 6 回 (確かめ 2 回・作成・一覧・削除) です。gh の
+  上限 (2026-11-29 に `gh api rate_limit` で測って 1 時間に 5,000 回) は、ほかの gh の利用と共有です。container が 10 秒から 20 秒の
+  間に exit 0 で終わる誤りが続くと、repo ごとに 1 分に 3 回 runner を作り直し、1 時間に約 1,100 回を使います。
+- `serve` を起動し直すと、待機の runner は全部作り直しになります (job の途中なら、その job は取り消し)。
+- `once` が KILL で落ちる (machine の強制終了など) と、container は動き続け、その runner は公開範囲の見張りの無いまま job を
+  待ちます (`cleanup` は、動いている container の記録を残すだけ)。`serve` は子に KILL を送らないので、この形を新しく作りません。
 - machine が眠っている間は CI が進まず、merge も待ちになります。
 
 ## 公開に切り替えるとき
 
-1. 設定の `repos` から、その repo を外します。
-2. 動いている `once` を止め (INT か TERM)、`personal-ci-runner cleanup` で残った登録を消します。`cleanup` は、名前で見つからない
+1. 設定の `repos` から、その repo を外します (repo が 1 つなら、`repos` は空になります)。
+2. 動いている `once` を止め (INT か TERM。`serve` で動かしているなら、`serve` を起動し直す)、`personal-ci-runner cleanup` で
+   残った登録を消します。`cleanup` は、名前で見つからない
    記録を作ってから 10 分は残し、exit 0 のまま「残します」と出します。state の記録が無くなるまで、時間をおいて繰り返します。
 3. repo の settings の runner の一覧に、`agent-tools-ci-` で始まる runner が残っていないことを確かめます。
 4. repo を公開に切り替え、workflow が GitHub の runner を選ぶこと (`runs-on` の式) と、CI が通ることを確かめます。
@@ -254,6 +331,18 @@ T3〜T8・T10・T12〜T14 は、期限を 10 秒・あきらめを 4 秒にし�
   何にも当たらない、自分への TERM を送らない、例外を出さない、のどれかです。
 - 固定の待ちを使うのは、自分に送った TERM の処理を待つ所 (M27・M28) だけです。M28 は、偽の gh がどこまで進んだかに
   頼らない形にしてあります。
+
+`serve` は、`scripts/tests/ci-runner-serve-test.sh` が、子を偽の子に差し替えて確かめます。偽の子は、計画の file のとおりの秒と
+exit code (と、自分への KILL、TERM の無視) で終わり、起動・TERM・終わりを時刻つきで記録します。間と期限は、`serve` の process の
+中で短くします (間の表の 20 秒・10 秒・30 秒・10 分・10 秒は、2 秒・1 秒・1 秒・3 秒・0.5 秒、上限の 10 分は 4 秒、`cleanup` の
+10 分は 3 秒、止めるときの 75 秒は 3 秒)。見るのは、間の表の各行 (子が終わってから次を起こすまでの秒)、`cleanup` を重ねないこと、
+子を起こした直後と間の待ちの途中と `cleanup` の間の signal、期限を過ぎた子 (KILL を送らない、2 回目の signal で延ばさない)、
+`serve` の中の例外、`serve` の lock (2 つ目、KILL の後、開けない)、設定 (`GH_REPO`、誤り、起動の後に足した repo、空の `repos`)、
+子の出力、記録に触れないことです。
+
+本物の子を起こす経路は、`ci-runner-test.sh` の RS1 が見ます (子の command を差し替えない)。container がすぐ終わる間は `once` を
+起こし直し、container が動いている間の TERM で、`once` が container を止めて登録を消してから、`serve` が戻ります。RS2 は、
+`once` を KILL で落として docker の client だけが残ったときに、次の `once` が repo の lock を取れることを見ます。
 
 ほかに、設定の検査 (形・範囲・境界・key の重なり・symlink・権限・大きさ)、公開範囲の判定、JIT の設定が stdin の 1 行で届き、
 出力・docker の引数・state に出ないこと、docker の引数 (付ける option と付けない option)、記録の形、同じ repo の lock、`cleanup` の
