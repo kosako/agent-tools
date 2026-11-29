@@ -205,7 +205,8 @@ EOF
 
 # ---- 偽の docker ------------------------------------------------------------------------------------------------
 # run は stdin と state の写しを残し、run-seconds の間 (stop が来るまで) 動く。run-exit が 125 なら起動できない形。
-# stop と kill は stop-fail の回数だけ失敗し、stop-hang があれば返らない。auto-remove があれば、終わったときに
+# stop と kill は stop-fail (と stop-fail-<名前>) の回数だけ失敗し、stop-hang があれば返らない。stop-delay があれば、その秒だけ
+# 待ってから止める。ps は ps-seq があれば、その答えを順に返す。auto-remove があれば、終わったときに
 # runner の登録を消す (job を終えた JIT の runner)。run の終わりの時刻と exit code (EXIT <code>)、client だけが終わる分岐
 # (CLIENT-DROP)、返らない stop・kill の分岐 (STOP-HANG)、stop・kill を呼ばれた時刻 (STOP <名前>) を、その分岐の中で events.log に書く。動いている container の印は
 # running-<名前> で、run が終わるときと stop・kill が成功したときに消える。run の client だけが終わると (KILL、client-drop)、
@@ -248,19 +249,43 @@ when "run"
   Dir.glob(File.join($(shq "$tmp/gh/runners"), "*")).each { |f| File.delete(f) } if File.exist?(File.join(dir, "auto-remove"))
   exit(final)
 when "ps"
-  exit 1 if File.exist?(File.join(dir, "ps-fail"))
   filter = args[args.index("--filter") + 1]
   name = filter.sub("name=^/?", "").sub(/\\\$\z/, "")
-  puts "c0ffee" if File.exist?(File.join(dir, "running-#{name}"))
+  running = File.join(dir, "running-#{name}")
+  # ps-seq: 呼び出しごとの答えの列 (running / stopped / fail / gone / hang。gone は動いている印を外して「動いていない」と答える =
+  # container が自分で終わった形)。使った答えを PS <答え> で書く (hang は待ちに入る前)。尽きたら ps-fail と動いている印で答える
+  seq = File.join(dir, "ps-seq")
+  tokens = File.exist?(seq) ? File.read(seq).split : []
+  unless tokens.empty?
+    File.write(seq, tokens.drop(1).join(" "))
+    event.call("PS #{tokens.first}")
+    case tokens.first
+    when "fail" then exit 1
+    when "running" then puts "c0ffee"
+    when "gone" then File.delete(running) if File.exist?(running)
+    when "hang" then sleep 30 # 返らない問い合わせ (30 秒たてば「動いていない」と答える)
+    end
+    exit 0
+  end
+  exit 1 if File.exist?(File.join(dir, "ps-fail"))
+  puts "c0ffee" if File.exist?(running)
 when "stop", "kill"
   event.call("STOP #{args.last}") # 呼ばれた時刻 (test が、public の答えからの間を測る)
   if File.exist?(File.join(dir, "stop-hang"))
     event.call("STOP-HANG") # 返らない分岐に入った印 (待ちに入る直前に書く)
     sleep 30
   end
-  fail_file = File.join(dir, "stop-fail")
-  left = File.exist?(fail_file) ? File.read(fail_file).to_i : 0
-  if left.positive?
+  # stop-delay: 止める前に待つ秒 (2 つの cleanup が重なる case)。入った印を STOP-DELAY で書く
+  delay = File.join(dir, "stop-delay")
+  if File.exist?(delay)
+    event.call("STOP-DELAY")
+    sleep File.read(delay).to_f
+  end
+  # stop-fail は全部の名前、stop-fail-<名前> はその名前だけ。中身の回数だけ失敗する
+  [File.join(dir, "stop-fail"), File.join(dir, "stop-fail-#{args.last}")].each do |fail_file|
+    left = File.exist?(fail_file) ? File.read(fail_file).to_i : 0
+    next unless left.positive?
+
     File.write(fail_file, (left - 1).to_s)
     warn "fake docker: cannot stop"
     exit 1
@@ -557,8 +582,8 @@ wait_bg
 # - 偽の docker に動いている container が残っていれば、その名前の記録も残っている
 # - 偽の gh と docker の process が残っていない
 # - TERM を送った case では、once が期限のうちに戻った (検知 + 60 秒。期限を短くした case は 10 秒。余裕を 3 秒ほど)
-# - そのあと、全部を成功にし、残った container を人が止めたことにし、記録を 10 分より前に作ったことにして cleanup を
-#   流すと、runner も記録も残らない
+# - そのあと、全部を成功にし、記録を 10 分より前に作ったことにして cleanup を流すと、runner も記録も container も残らない
+#   (残った container は cleanup が止める。#803 の PR B)
 invariant() { # $1=case
   ruby -rjson -e '
     runners = Dir.children(ARGV[0]).map { |id| File.read(File.join(ARGV[0], id)) }.select { |n| n.start_with?("agent-tools-ci-") }
@@ -578,17 +603,20 @@ invariant() { # $1=case
 }
 converge() { # $1=case
   rm -f "$tmp/gh"/mode-* "$tmp/gh/post-body" "$tmp/gh/vis-seq" "$tmp/gh/chmod-state-on-post" "$tmp/gh/list-delay" \
-    "$tmp/gh/delete-delay" "$tmp/gh/list-lag" "$tmp/docker/stop-fail" "$tmp/docker/stop-hang" "$tmp/docker/ps-fail" "$tmp/docker"/running-*
+    "$tmp/gh/delete-delay" "$tmp/gh/list-lag" "$tmp/docker/stop-fail" "$tmp/docker"/stop-fail-* "$tmp/docker/stop-hang" \
+    "$tmp/docker/stop-delay" "$tmp/docker/ps-fail" "$tmp/docker/ps-seq"
   [ -d "$state" ] && chmod 700 "$state"
   for f in "$state"/agent-tools-ci-*.json; do
     [ -f "$f" ] || continue
     ruby -rjson -e 'r = JSON.parse(File.read(ARGV[0])); r["created_at"] -= 3600; File.write(ARGV[0], JSON.generate(r))' -- "$f"
   done
+  # 残った container (動いている印) は消さない。持ち主の居ない記録の container は、cleanup が止める (#803 の PR B)
   run cleanup
   expect_rc 0 "$1 converge"
   left=$(ls "$tmp/gh/runners" | while read -r id; do cat "$tmp/gh/runners/$id"; echo; done | grep -c '^agent-tools-ci-' || true)
   [ "$left" -eq 0 ] || fail "$1 converge: runners are left"
   [ -z "$(ls "$state" 2>/dev/null | grep '\.json$' || true)" ] || fail "$1 converge: records are left"
+  ! ls "$tmp/docker" | grep -q '^running-' || fail "$1 converge: a container is left running"
 }
 now_s() { ruby -e 'print Process.clock_gettime(Process::CLOCK_MONOTONIC)'; }
 # case を流す。$1=case 名  $2=TERM の時機 (none / post / running)  $3=遅れて効く偽の子を待つ秒
@@ -1024,6 +1052,25 @@ printf '1\n' > "$tmp/docker/client-drop"
 start_once running
 wait_bg
 stopped_by_name_checks M25
+# B-E29 ps (#803 の PR B の変異で見つけた穴): client だけが signal でなく終わり、docker ps も失敗し続ける -> 問い合わせの失敗を
+# 「止まった」と読まず、名前で止め続け、確かめられないまま期限で戻る。登録は消し、記録を残す (container が動いているかもしれない)
+reset
+short=1
+printf '30\n' > "$tmp/docker/run-seconds"
+printf '1\n' > "$tmp/docker/client-drop"
+touch "$tmp/docker/ps-fail"
+start_once running
+t0=$(now_s)
+wait_bg
+within_short_deadline "B-E29 ps" "$t0"
+short=
+[ "$rc" -eq 1 ] || fail "B-E29 ps: expected exit 1, got $rc ($(cat "$tmp/out"))"
+case $(cat "$tmp/out") in *"container が止まったと確かめられませんでした"*) ;; *) fail "B-E29 ps: unexpected output: $(cat "$tmp/out")" ;; esac
+[ -n "$(ls "$state" | grep '\.json$' || true)" ] || fail "B-E29 ps: the record must be kept while docker ps fails"
+[ ! -e "$tmp/gh/runners/4242" ] || fail "B-E29 ps: the registration must be deleted"
+reached "B-E29 ps" dockerlog:CLIENT-DROP docker:stop
+invariant "B-E29 ps"
+converge "B-E29 ps"
 # T11: 止める段が 1 回目だけ例外を出し、登録を消す thread の DELETE が返らない -> 例外の受け口が container を止めて後片付けを
 # し、once の終わりに、残った gh を止める (process を残さない)
 reset
@@ -1274,17 +1321,32 @@ run cleanup
 expect_rc 0 "E27"
 [ ! -e "$tmp/gh/runners/7" ] && [ ! -e "$state/$n1.json" ] || fail "E27: the leftover must be cleaned"
 reached E27 docker:ps "gh:DELETE 7"
-# E28: 動いている container の記録 -> 残す
+# E28・B-E10: 持ち主の居ない記録 (lock を持つ once が無い) で container が動いている -> 止め、止まったと docker ps で確かめて
+# から、登録を消して記録を外す (#803 の PR B。PR A までは残していた)
 reset
 put_record "$n1" 0
 printf '%s' "$n1" > "$tmp/gh/runners/7"
 touch "$tmp/docker/running-$n1"
 run cleanup
 expect_rc 0 "E28"
-[ -e "$tmp/gh/runners/7" ] && [ -e "$state/$n1.json" ] || fail "E28: a running runner must be kept"
-# 持ち主の居ない記録 (lock を持つ once が無い) なので、lock の取り合いでなく、container が動いている理由で残す (#803 の PR A)
-case $(cat "$tmp/out") in *"$n1 は container が動いているので残します"*) ;; *) fail "E28: unexpected output: $(cat "$tmp/out")" ;; esac
-! docker_called stop && ! docker_called kill || fail "E28: PR A must not stop the container"
+case $(cat "$tmp/out") in *"$n1 は記録を書いた once が居ないのに container が動いていたので止めました"*) ;; *) fail "E28: unexpected output: $(cat "$tmp/out")" ;; esac
+case $(cat "$tmp/out") in *"$n1 の後片付けを済ませました"*) ;; *) fail "E28: unexpected output: $(cat "$tmp/out")" ;; esac
+[ ! -e "$tmp/docker/running-$n1" ] && [ ! -e "$tmp/gh/runners/7" ] && [ ! -e "$state/$n1.json" ] ||
+  fail "E28: the container must be stopped, then the registration and the record removed"
+# 止めた後の docker ps (止まったと確かめる) が、DELETE より前にある
+ruby -rjson -e '
+  docker = File.readlines(ARGV[0]).map { |l| JSON.parse(l) }
+  abort "E28: expected ps, stop, ps, got #{docker.map { |a| a[2] }}" unless docker.map { |a| a[2] } == %w[ps stop ps]
+' -- "$tmp/docker/argv.log" || fail "E28: the order of the docker calls"
+# 登録の DELETE は、止めた後 (stop の呼び出しより後の時刻)
+ruby -e '
+  at = ->(file, word) { File.readlines(file, chomp: true).grep(/ #{Regexp.escape(word)}\z/).map { |l| l.split(" ").first.to_f } }
+  stop = at.call(ARGV[0], "STOP " + ARGV[2])
+  delete = at.call(ARGV[1], "DELETE 7")
+  abort "E28: expected one stop and one DELETE (#{stop.length}, #{delete.length})" unless stop.length == 1 && delete.length == 1
+  abort "E28: the registration must be deleted after the stop" unless delete.first > stop.first
+' -- "$tmp/docker/events.log" "$tmp/gh/events.log" "$n1" || fail "E28: the order of the stop and the DELETE"
+reached E28 docker:stop "gh:DELETE 7"
 # 空の repos は受ける (repo が 1 つの設定で、公開に切り替えるときに外した形)。check は何も出さず exit 0。gh を呼ばない
 reset
 write_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => [] }'
@@ -1309,11 +1371,14 @@ printf 'someone-else' > "$tmp/gh/runners/9"
 run cleanup
 expect_rc 0 "young absent"
 [ -e "$state/$n1.json" ] && [ -e "$tmp/gh/runners/9" ] || fail "young absent: the record and the other runner must be kept"
+# B-E22: container が動いていない記録は、止めない
+! docker_called stop && ! docker_called kill || fail "B-E22: a container that is not running must not be stopped"
 reset
 put_record "$n1" 3600
 run cleanup
 expect_rc 0 "old absent"
 [ ! -e "$state/$n1.json" ] || fail "old absent: the record must be removed"
+! docker_called stop && ! docker_called kill || fail "B-E23: a container that is not running must not be stopped"
 # 同じ名前の runner が 2 つ・id が 0 -> どれも消さず、記録を残して知らせる
 reset
 put_record "$n1" 3600
@@ -1328,15 +1393,26 @@ printf '%s' "$n1" > "$tmp/gh/runners/0"
 run cleanup
 expect_rc 1 "zero id"
 [ -e "$tmp/gh/runners/0" ] && [ -e "$state/$n1.json" ] || fail "zero id: nothing may be deleted"
-# docker に問い合わせられない -> 動いているとみなして残す
+# B-E08: docker に問い合わせられない -> 止めるのを試さず、動いているかもしれないものとして、登録は消し、記録を残して exit 1
 reset
 put_record "$n1" 3600
 printf '%s' "$n1" > "$tmp/gh/runners/7"
 touch "$tmp/docker/ps-fail"
 run cleanup
-expect_rc 0 "ps fails"
-[ -e "$tmp/gh/runners/7" ] && [ -e "$state/$n1.json" ] || fail "ps fails: the runner and record must be kept"
-reached "ps fails" docker:ps
+expect_rc 1 "ps fails"
+case $(cat "$tmp/out") in *"$n1 は docker に container を問い合わせられませんでした"*) ;; *) fail "ps fails: unexpected output: $(cat "$tmp/out")" ;; esac
+case $(cat "$tmp/out") in *"$n1 は container が動いているかもしれないので、記録を残します"*) ;; *) fail "ps fails: unexpected output: $(cat "$tmp/out")" ;; esac
+[ ! -e "$tmp/gh/runners/7" ] && [ -e "$state/$n1.json" ] || fail "ps fails: the registration must be deleted and the record kept"
+! docker_called stop && ! docker_called kill || fail "ps fails: cleanup must not try to stop a container it cannot query"
+reached "ps fails" docker:ps "gh:DELETE 7"
+# B-E09: 問い合わせられず、登録も名前で見つからず、記録は 10 分より古い -> 古さで記録を外さない (container が残りうる)
+reset
+put_record "$n1" 3600
+touch "$tmp/docker/ps-fail"
+run cleanup
+expect_rc 1 B-E09
+[ -e "$state/$n1.json" ] || fail "B-E09: the record must be kept while the container may be running"
+reached B-E09 docker:ps gh:LIST
 # 一覧の gh が終わっても、孫の process が出力の pipe を持ち続ける -> 読み切りを待ち続けず、失敗として記録を残す
 reset
 put_record "$n1" 3600
@@ -1356,18 +1432,29 @@ mkdir -p -m 700 "$state"
 printf 'not json' > "$state/$n1.json"
 run cleanup
 expect_rc 1 "broken record"
+# B-E06: 形の違う記録の値は、docker に渡らない
+[ "$(calls "$tmp/docker")" -eq 0 ] || fail "B-E06: a broken record must not reach docker"
 reset
 put_record "$n1" 0
 ruby -rjson -e 'r = JSON.parse(File.read(ARGV[0])); r["id"] = 7; File.write(ARGV[0], JSON.generate(r))' -- "$state/$n1.json"
 run cleanup
 expect_rc 1 "record with an unknown key"
+[ "$(calls "$tmp/docker")" -eq 0 ] || fail "B-E06: a record with an unknown key must not reach docker"
+# B-E06: container の値が名前と違う記録 (形は正しい名前) -> 読めない記録として残し、その値を docker に渡さない
+reset
+put_record "$n1" 3600
+ruby -rjson -e 'r = JSON.parse(File.read(ARGV[0])); r["container"] = "victim"; File.write(ARGV[0], JSON.generate(r))' -- "$state/$n1.json"
+touch "$tmp/docker/running-victim"
+run cleanup
+expect_rc 1 "B-E06 container"
+[ "$(calls "$tmp/docker")" -eq 0 ] && [ -e "$state/$n1.json" ] || fail "B-E06: a record whose container differs from its name must not reach docker"
 
 # ---- 記録ごとの lock (#803 の PR A) ----------------------------------------------------------------------------------
 # case の ID は、#803 の PR A の期待値の表 (A-E01〜A-E30) と同じ番号。once は記録を置く前にその file の lock を取り、終わるまで
 # 持つ。cleanup は、記録の lock を取れたもの (記録を書いた once が終わったもの) だけを扱い、repo の lock は取らない。
 n2=agent-tools-ci-0000000000000002
 busy_line() { printf '%s は once か別の cleanup が扱っているので残します' "$1"; }
-running_line() { printf '%s は container が動いているので残します' "$1"; }
+stopped_line() { printf '%s は記録を書いた once が居ないのに container が動いていたので止めました' "$1"; }
 out_has() { # $1=case  $2=出力にあるはずの語
   case $(cat "$tmp/out") in *"$2"*) ;; *) fail "$1: expected '$2' in the output: $(cat "$tmp/out")" ;; esac
 }
@@ -1493,8 +1580,8 @@ expect_rc 0 "A-E04 once"
 [ ! -e "$state/$rec.json" ] || fail "A-E04: the once must remove its record"
 invariant A-E04
 converge A-E04
-# A-E10: once を KILL で落とし、docker の client と container が残る -> cleanup は lock を取れ (client は lock を継いでいない)、
-# container が動いているので残す。A-E14: PR A は止めない。A-E12: container が止まった後は、登録を消して記録を外す
+# A-E10・B-E03: once を KILL で落とし、docker の client と container が残る -> cleanup は lock を取れ (client は lock を継いで
+# いない)、持ち主の居ない container を止め、止まったと確かめてから登録を消して記録を外す (#803 の PR B。PR A までは残していた)
 reset
 printf '30\n' > "$tmp/docker/run-seconds"
 start_once running
@@ -1505,20 +1592,36 @@ pgrep -f -- "$tmp/fake/docker --context colima-ci run" >/dev/null ||
   fail "A-E10: the docker client must still be running (the case did not reach its target state)"
 run cleanup
 expect_rc 0 A-E10
-out_has A-E10 "$(running_line "$rec")"
-[ -e "$state/$rec.json" ] && [ -e "$tmp/gh/runners/4242" ] || fail "A-E10: the record and the registration must be kept"
-[ "$(docker_count stop)" -eq 0 ] && [ "$(docker_count kill)" -eq 0 ] || fail "A-E14: PR A must not stop the container"
-kill_client || fail "A-E12: the orphaned docker client must still be running"
+out_has A-E10 "$(stopped_line "$rec")"
+out_has A-E10 "$rec の後片付けを済ませました"
+[ ! -e "$state/$rec.json" ] && [ ! -e "$tmp/gh/runners/4242" ] || fail "A-E10: the registration and the record must be removed"
+! ls "$tmp/docker" | grep -q '^running-' || fail "A-E10: the orphaned container must be stopped"
+reached A-E10 docker:stop "gh:DELETE 4242"
+invariant A-E10
+# 止めた container の docker の client (偽の docker run) は、止まって終わる (invariant が、偽の process が残らないことを見る)
+docker_event "EXIT 143" || fail "A-E10: the orphaned docker client must end after the container is stopped"
+converge A-E10
+# A-E12: KILL の後、container がもう止まっている -> 止めず (stop を呼ばない)、登録を消して記録を外す
+reset
+printf '30\n' > "$tmp/docker/run-seconds"
+start_once running
+rec=$(bg_record)
+kill -KILL "$bg"
+wait "$bg" 2>/dev/null || true
+kill_client || fail "A-E12: the orphaned docker client must still be running (the case did not reach its target state)"
 rm -f "$tmp/docker/running-$rec"
 run cleanup
 expect_rc 0 A-E12
 out_has A-E12 "$rec の後片付けを済ませました"
 [ ! -e "$state/$rec.json" ] && [ ! -e "$tmp/gh/runners/4242" ] || fail "A-E12: the registration and the record must be removed"
+[ "$(docker_count stop)" -eq 0 ] && [ "$(docker_count kill)" -eq 0 ] || fail "A-E12: a stopped container must not be stopped again"
+case $(cat "$tmp/out") in *"$(stopped_line "$rec")"*) fail "A-E12: no stop may be reported for a stopped container" ;; esac
 reached A-E12 "gh:DELETE 4242"
 invariant A-E12
 converge A-E12
-# A-E20・A-E23: 同じ repo の once が動いている間 (serve の下の形) に、持ち主の居ない古い記録が 2 つある。n1 は container も
-# 登録も無く、n2 は container が動いている -> 動いている once の記録は残し、古い記録は repo の lock に止められずに扱う
+# A-E20・A-E23・B-E25: 同じ repo の once が動いている間 (serve の起動の直後の形) に、持ち主の居ない古い記録が 2 つある。n1 は
+# container も登録も無く、n2 は container が動いている -> 動いている once の記録と container には触れず、古い記録は repo の lock に
+# 止められずに扱う (n2 の container は止めて片付ける。#803 の PR B)
 reset
 printf '30\n' > "$tmp/docker/run-seconds"
 start_once running
@@ -1530,10 +1633,14 @@ touch "$tmp/docker/running-$n2"
 run cleanup
 expect_rc 0 A-E20
 out_has A-E20 "$n1 の後片付けを済ませました"
-out_has A-E20 "$(running_line "$n2")"
+out_has B-E25 "$(stopped_line "$n2")"
+out_has B-E25 "$n2 の後片付けを済ませました"
 out_has A-E23 "$(busy_line "$rec")"
-[ ! -e "$state/$n1.json" ] && [ -e "$state/$n2.json" ] && [ -e "$state/$rec.json" ] ||
-  fail "A-E20: only the old record without a container may be removed"
+[ ! -e "$state/$n1.json" ] && [ ! -e "$state/$n2.json" ] && [ -e "$state/$rec.json" ] ||
+  fail "A-E20: the old records must be removed and the record of the running once kept"
+[ -e "$tmp/docker/running-$rec" ] && [ ! -e "$tmp/docker/running-$n2" ] ||
+  fail "B-E25: only the orphaned container may be stopped, not the one of the running once"
+[ "$(grep -c -F -e " STOP $rec" "$tmp/docker/events.log" || true)" -eq 0 ] || fail "B-E25: the container of the running once must not be stopped"
 kill -TERM "$bg"
 wait_bg
 invariant A-E20
@@ -1653,6 +1760,245 @@ ruby -e '
     abort "A-E29 #{form}: the new file must be kept" if form == "replaced" && File.read(path) != body
   end
 ' -- "$src" "$state" "$n1" || fail "A-E29: a record replaced or removed before the lock"
+
+# ---- 持ち主の居ない記録の container を止める (#803 の PR B) ------------------------------------------------------------
+# case の ID は、#803 の PR B の期待値の表 (B-E01〜B-E30) と同じ番号。cleanup は、lock を取れた記録 (記録を書いた once が居ない)
+# の container が動いていれば止め、止まったと docker ps で確かめてから後片付けをする。止める期限は、記録ごとに止め始めてから
+# 60 秒。ここでは 6 秒、確かめ直しの間を 1 秒に縮めた cleanup を流す (load して定数を替える)。
+n3=agent-tools-ci-0000000000000003
+short_cleanup='load ARGV.shift
+{ STOP_GIVE_UP_SECONDS: 6, STOP_RETRY_SECONDS: 1 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
+exit CiRunner.main(ARGV)'
+run_short_cleanup() {
+  rc=0
+  env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
+    GH_REPO= GH_HOST= "$real_ruby" -e "$short_cleanup" -- "$src" cleanup > "$tmp/out" 2> "$tmp/err" < /dev/null || rc=$?
+}
+# 背景で cleanup を流す (本物の定数)。出力は $tmp/out-first、pid は $first
+start_cleanup() {
+  env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
+    GH_REPO= GH_HOST= "$real_ruby" "$src" cleanup > "$tmp/out-first" 2> "$tmp/err-first" < /dev/null &
+  first=$!
+}
+orphan() { # $1=名前  $2=runner の id。持ち主の居ない古い記録と、動いている container と、登録を置く
+  put_record "$1" 3600
+  printf '%s' "$1" > "$tmp/gh/runners/$2"
+  touch "$tmp/docker/running-$1"
+}
+stop_calls() { # $1=名前。その container への stop と kill の呼び出しの数
+  if [ -f "$tmp/docker/events.log" ]; then grep -c -E " STOP $1\$" "$tmp/docker/events.log" || true; else echo 0; fi
+}
+unconfirmed_line() { printf '%s の container が止まったと確かめられませんでした' "$1"; }
+maybe_alive_line() { printf '%s は container が動いているかもしれないので、記録を残します' "$1"; }
+took_under() { # $1=case  $2=始めの時刻  $3=上限の秒
+  ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
+    abort "#{ARGV[1]}: took #{took.round(1)}s (limit #{ARGV[2]}s)" unless took < ARGV[2].to_f' -- "$2" "$1" "$3" || fail "$1: timing"
+}
+wait_docker_event() { # $1=偽の docker の記録の語  $2=case
+  i=0
+  until docker_event "$1"; do
+    i=$((i + 1))
+    [ "$i" -lt 400 ] || fail "$2: no '$1' in the fake docker events (the case did not reach its target state)"
+    sleep 0.05
+  done
+}
+# B-E11: docker stop は成功するが、次の docker ps はまだ動いていると返す -> 止まったと確かめるまで止め直す
+reset
+orphan "$n1" 7
+printf 'running running' > "$tmp/docker/ps-seq"
+run_short_cleanup
+expect_rc 0 B-E11
+out_has B-E11 "$(stopped_line "$n1")"
+[ "$(stop_calls "$n1")" -eq 2 ] || fail "B-E11: cleanup must stop again while docker ps still shows the container (stops: $(stop_calls "$n1"))"
+[ ! -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E11: the registration and the record must be removed"
+reached B-E11 "dockerlog:PS running" "gh:DELETE 7"
+invariant B-E11
+# B-E12: docker stop が失敗し、docker kill が効く -> 止まったと確かめて後片付け
+reset
+orphan "$n1" 7
+printf '1\n' > "$tmp/docker/stop-fail"
+run_short_cleanup
+expect_rc 0 B-E12
+out_has B-E12 "$(stopped_line "$n1")"
+[ ! -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E12: the registration and the record must be removed"
+reached B-E12 docker:stop docker:kill
+invariant B-E12
+# B-E13: stop も kill も効かない -> 期限で止めるのをやめ、登録は消し、記録を残して exit 1。期限まで止め直す
+reset
+orphan "$n1" 7
+printf '99\n' > "$tmp/docker/stop-fail"
+t0=$(now_s)
+run_short_cleanup
+took_under B-E13 "$t0" 10
+expect_rc 1 B-E13
+out_has B-E13 "$(unconfirmed_line "$n1")"
+out_has B-E13 "$(maybe_alive_line "$n1")"
+[ -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] && [ -e "$tmp/docker/running-$n1" ] ||
+  fail "B-E13: the record must be kept and the registration deleted while the container runs"
+[ "$(stop_calls "$n1")" -ge 4 ] || fail "B-E13: cleanup must keep trying until the deadline (stops: $(stop_calls "$n1"))"
+reached B-E13 docker:kill "gh:DELETE 7"
+invariant B-E13
+converge B-E13
+# B-E14: docker stop が返らない -> 子の期限で切り、止める期限のうちに exit 1 で戻る
+reset
+orphan "$n1" 7
+touch "$tmp/docker/stop-hang"
+t0=$(now_s)
+run_short_cleanup
+took_under B-E14 "$t0" 14
+expect_rc 1 B-E14
+out_has B-E14 "$(unconfirmed_line "$n1")"
+[ -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E14: the record must be kept and the registration deleted"
+reached B-E14 dockerlog:STOP-HANG
+invariant B-E14
+converge B-E14
+# B-E14 (D5): 止める間の docker ps が返らない -> docker ps も止める期限までの残りで切り、期限のうちに exit 1 で戻る
+reset
+orphan "$n1" 7
+printf 'running hang' > "$tmp/docker/ps-seq"
+t0=$(now_s)
+run_short_cleanup
+took_under "B-E14 ps" "$t0" 14
+expect_rc 1 "B-E14 ps"
+out_has "B-E14 ps" "$(unconfirmed_line "$n1")"
+[ -e "$state/$n1.json" ] || fail "B-E14 ps: the record must be kept"
+reached "B-E14 ps" "dockerlog:PS hang"
+invariant "B-E14 ps"
+converge "B-E14 ps"
+# B-E15: 止めるのが失敗する間に、container が自分で終わる -> docker ps で止まったと確かめ、後片付けに進む
+reset
+orphan "$n1" 7
+printf '99\n' > "$tmp/docker/stop-fail"
+printf 'running gone' > "$tmp/docker/ps-seq"
+run_short_cleanup
+expect_rc 0 B-E15
+[ ! -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E15: the registration and the record must be removed"
+reached B-E15 "dockerlog:PS gone"
+invariant B-E15
+# B-E16 (D4): 止め始めた後の docker ps が 1 回失敗し、次は止まったと返す -> 失敗を「止まった」と読まず、確かめ直してから
+# 後片付け
+reset
+orphan "$n1" 7
+printf 'running fail' > "$tmp/docker/ps-seq"
+run_short_cleanup
+expect_rc 0 B-E16
+out_has B-E16 "$(stopped_line "$n1")"
+[ "$(stop_calls "$n1")" -eq 2 ] || fail "B-E16: a failed docker ps must not count as stopped (stops: $(stop_calls "$n1"))"
+[ ! -e "$state/$n1.json" ] || fail "B-E16: the record must be removed after the container is confirmed gone"
+reached B-E16 "dockerlog:PS fail"
+invariant B-E16
+# B-E17: 止め始めた後の docker ps が失敗し続ける -> 止まったと確かめられず、登録は消し、記録を残して exit 1
+reset
+orphan "$n1" 7
+printf 'running' > "$tmp/docker/ps-seq"
+touch "$tmp/docker/ps-fail"
+t0=$(now_s)
+run_short_cleanup
+took_under B-E17 "$t0" 10
+expect_rc 1 B-E17
+out_has B-E17 "$(unconfirmed_line "$n1")"
+[ -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E17: the record must be kept and the registration deleted"
+reached B-E17 "dockerlog:PS running" docker:stop
+invariant B-E17
+converge B-E17
+# B-E18・B-E24: 持ち主の居ない記録が 3 つ。n1 は止められず、n2 は止められ、n3 は container が無い -> n1 で期限を使い切っても、
+# n2 は自分の期限で止める。n2 と n3 は片付け、cleanup 全体は exit 1
+reset
+orphan "$n1" 7
+orphan "$n2" 8
+put_record "$n3" 3600
+printf '99\n' > "$tmp/docker/stop-fail-$n1"
+t0=$(now_s)
+run_short_cleanup
+took_under B-E18 "$t0" 12
+expect_rc 1 B-E18
+out_has B-E18 "$(unconfirmed_line "$n1")"
+out_has B-E18 "$(stopped_line "$n2")"
+out_has B-E18 "$n2 の後片付けを済ませました"
+out_has B-E24 "$n3 の後片付けを済ませました"
+[ -e "$state/$n1.json" ] && [ ! -e "$state/$n2.json" ] && [ ! -e "$state/$n3.json" ] ||
+  fail "B-E18: only the record of the container that could not be stopped may be kept"
+[ -e "$tmp/docker/running-$n1" ] && [ ! -e "$tmp/docker/running-$n2" ] || fail "B-E18: n2 must be stopped even after n1 used up its deadline"
+invariant B-E18
+converge B-E18
+# B-E19: 止まったと確かめた後、登録の DELETE が失敗する -> 記録を残して exit 1
+reset
+orphan "$n1" 7
+printf 'fail\n' > "$tmp/gh/mode-delete"
+run_short_cleanup
+expect_rc 1 B-E19
+out_has B-E19 "$(stopped_line "$n1")"
+out_has B-E19 "$n1 の後片付けができませんでした"
+[ -e "$state/$n1.json" ] && [ -e "$tmp/gh/runners/7" ] && [ ! -e "$tmp/docker/running-$n1" ] ||
+  fail "B-E19: the record and the registration must be kept after a failed DELETE"
+invariant B-E19
+converge B-E19
+# B-E20・B-E21: 止めた後、登録が名前で見つからない -> 作ってから 10 分たつまでは残し (exit 0)、たっていれば外す
+reset
+put_record "$n1" 0
+touch "$tmp/docker/running-$n1"
+run_short_cleanup
+expect_rc 0 B-E20
+out_has B-E20 "$(stopped_line "$n1")"
+out_has B-E20 "$n1 は名前で見つからないので、作ってから 10 分たつまで残します"
+[ -e "$state/$n1.json" ] && [ ! -e "$tmp/docker/running-$n1" ] || fail "B-E20: a young record must be kept after the stop"
+reset
+put_record "$n1" 3600
+touch "$tmp/docker/running-$n1"
+run_short_cleanup
+expect_rc 0 B-E21
+out_has B-E21 "$(stopped_line "$n1")"
+[ ! -e "$state/$n1.json" ] || fail "B-E21: an old record must be removed after the stop"
+# B-E04: 2 つの cleanup が同時に動く。1 つ目が止めている途中 (遅い docker stop) に 2 つ目を流す -> 2 つ目は lock を取れずに
+# 残し、止めるのは 1 つ目だけ
+reset
+orphan "$n1" 7
+printf '2\n' > "$tmp/docker/stop-delay"
+start_cleanup
+wait_docker_event STOP-DELAY B-E04
+run cleanup
+expect_rc 0 "B-E04 second"
+out_has B-E04 "$(busy_line "$n1")"
+first_rc=0
+wait "$first" || first_rc=$?
+[ "$first_rc" -eq 0 ] || fail "B-E04: the first cleanup must succeed, got $first_rc ($(cat "$tmp/out-first"))"
+grep -F -e "$(stopped_line "$n1")" "$tmp/out-first" >/dev/null || fail "B-E04: the first cleanup must stop the container: $(cat "$tmp/out-first")"
+[ "$(stop_calls "$n1")" -eq 1 ] || fail "B-E04: only one cleanup may stop the container (stops: $(stop_calls "$n1"))"
+[ ! -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E04: the record and the registration must be removed"
+invariant B-E04
+# B-E26 (D2): TERM では、cleanup は動いている docker stop が終わるまで残り、lock も持ったまま -> 2 つ目は扱わない
+reset
+orphan "$n1" 7
+printf '2\n' > "$tmp/docker/stop-delay"
+start_cleanup
+wait_docker_event STOP-DELAY "B-E26 TERM"
+kill -TERM "$first"
+run cleanup
+expect_rc 0 "B-E26 TERM second"
+out_has "B-E26 TERM" "$(busy_line "$n1")"
+wait "$first" 2>/dev/null || true
+[ -e "$state/$n1.json" ] || fail "B-E26 TERM: the record must be kept when the cleanup is stopped"
+invariant "B-E26 TERM"
+converge "B-E26 TERM"
+# B-E26 (D2): KILL で cleanup が止める途中で終わり、docker stop の子が残る -> lock は外れ、次の cleanup の止めと重なっても、
+# 止まったと確かめてから後片付けをする
+reset
+orphan "$n1" 7
+printf '3\n' > "$tmp/docker/stop-delay"
+start_cleanup
+wait_docker_event STOP-DELAY "B-E26 KILL"
+kill -KILL "$first"
+wait "$first" 2>/dev/null || true
+pgrep -f -- "$tmp/fake/docker --context colima-ci stop" >/dev/null ||
+  fail "B-E26 KILL: the docker stop of the killed cleanup must still be running (the case did not reach its target state)"
+[ -e "$state/$n1.json" ] || fail "B-E26 KILL: the record must be kept when the cleanup is killed"
+run cleanup
+expect_rc 0 "B-E26 KILL"
+out_has "B-E26 KILL" "$(stopped_line "$n1")"
+out_has "B-E26 KILL" "$n1 の後片付けを済ませました"
+[ "$(stop_calls "$n1")" -eq 2 ] || fail "B-E26 KILL: the second cleanup must stop the container again (stops: $(stop_calls "$n1"))"
+[ ! -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E26 KILL: the record and the registration must be removed"
+invariant "B-E26 KILL"
 
 # ---- 公開範囲を判定できないとき (#824) ----------------------------------------------------------------------------------
 # case の ID は、#824 の期待値の表 (V-E01〜V-E30) と同じ番号。動いている間の確かめで判定できない答えは、1 回では止めず、

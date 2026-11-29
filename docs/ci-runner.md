@@ -26,16 +26,16 @@ personal-ci-runner check | once <owner/repo> | cleanup | serve
 
 - `check`: 設定を検査し、repo ごとに公開範囲 (`private` / `public` / `unknown`) を 1 行ずつ出します。runner は作りません。
 - `once <owner/repo>`: 1 job の runner を 1 つ動かし、container が終わるまで待ちます。終わったら、残った登録を消します。
-- `cleanup`: state に記録した runner のうち、記録を書いた `once` が終わり、container が動いていないものの登録を消し、記録を
-  外します。前の起動が途中で止まったときの後片付けと、ふつうに終わった `once` が残した記録の片付けを兼ねます (下の「前提と
-  不変条件」)。
+- `cleanup`: state に記録した runner のうち、記録を書いた `once` が終わったものを扱います。container が動いていれば止め、
+  止まったと確かめてから登録を消し、記録を外します。前の起動が途中で止まった (KILL で落ちたときを含む) ときの後片付けと、
+  ふつうに終わった `once` が残した記録の片付けを兼ねます (下の「前提と不変条件」と「state」)。
 - `serve`: 常駐の loop です。repo ごとに `once` の子を 1 つ保ち、`cleanup` の子を 10 分ごとに起こします (下の「serve」)。
   login のときの自動起動 (launchd) は dotfiles#656 が、この subcommand を起動します。
 
 | exit | 意味 |
 | --- | --- |
 | 0 | 成功 (`once` は container が自分で終わり、記録を外せたか、10 分の規則に任せた。job の成否は GitHub の側の結果) |
-| 1 | private でない・判定できない・起動や後片付けの失敗 (`cleanup` は消せない記録が残った) |
+| 1 | private でない・判定できない・起動や後片付けの失敗 (`cleanup` は、消せない記録が残った。止まったと確かめられない container、docker に問い合わせられない記録を含む) |
 | 2 | 使い方・設定の誤り、`GH_REPO` か `GH_HOST` が立っている |
 | 3 | 同じ repo の `once` か、同じ state の `serve` が動いている (lock を取れない) |
 
@@ -79,7 +79,9 @@ personal-ci-runner check | once <owner/repo> | cleanup | serve
 どの根拠でも、container が動いているかもしれない間は外しません。
 
 記録を外せるのは、記録を書いた `once` と、その `once` が終わった後の `cleanup` だけです。`once` は記録を置く前にその file の
-lock を取り、終わるまで持ちます。`cleanup` は記録の lock を取れたときだけ扱います (下の「state」)。
+lock を取り、終わるまで持ちます。`cleanup` は記録の lock を取れたときだけ扱います (下の「state」)。container を止めるのも
+同じで、`once` は自分の container を、`cleanup` は lock を取れた記録 (記録を書いた `once` が居ない) の container を止めます。
+`cleanup` は、止まったと `docker ps` で確かめてから、ほかの記録と同じ後片付けに進みます。
 
 前提 (信じるもの) は、次のとおりです。
 
@@ -161,7 +163,7 @@ lock を取り、終わるまで持ちます。`cleanup` は記録の lock を�
   container が終わるまで 5 秒ごとに繰り返します。
 - 後の gh と docker の全部の呼び出しに、期限までの残りを渡します (`docker stop --time` もその内に収める)。
 - 期限の 5 秒前になっても container が終わらなければ、docker の client を止め (TERM、残りで KILL)、container の名前を出して
-  「手で止めてください」と知らせます。
+  知らせます。記録は残るので、後の `cleanup` が止め直します。それでも止まらなければ、手で止めます。
 - docker の client が終わったら (動いている間でも、止めている途中でも)、終わり方によらず、`docker ps` で container が動いて
   いないことを確かめます。signal で終わった、daemon との接続が切れた、のように client だけが終わり、container が残ることが
   あるためです (接続が切れたときの exit code は、起動の失敗と見分けられない)。動いている、または問い合わせられないときは、
@@ -205,9 +207,12 @@ repo ごとに待機の runner を 1 つ保つ常駐の loop です (#803 の PR
 前提 (信じるもの) は次のとおりです。
 
 - `once` は、TERM を受けてから約 60 秒で戻る (上の「止めるときの時間」)。
-- `cleanup` は signal を trap しないので、TERM で直ちに終わる。どの時点で終わっても、上の不変条件は守られる (記録を外すのは
-  根拠がそろった後だけ)。そのとき動いていた gh と docker の子 (`serve` から見て孫) は、自分の呼び出しを終えるまで残りえます。
-  孫は記録を書き換えないので、途中の DELETE が後から効いても、記録は残り、次の `cleanup` が 10 分の規則で外します。
+- `cleanup` は signal を trap しない。TERM を受けると、そのとき動いている gh か docker の子 (`serve` から見て孫) が終わるのを
+  待ってから終わる (Ruby の Open3 の後始末が子を待つ。2026-11-30 に、6 秒の子で、TERM の後 6 秒で終わると測った)。子の期限は、
+  TERM の後は効かない。子が返らなければ、`cleanup` も残り、`serve` は 75 秒の後にその子を出して戻る。KILL では直ちに終わり、
+  孫は自分の呼び出しを終えるまで残りえます。どの時点で終わっても、上の不変条件は守られる (記録を外すのは根拠がそろった後だけ)。
+  孫は記録を書き換えないので、途中の DELETE が後から効いても、記録は残り、次の `cleanup` が 10 分の規則で外します。途中の
+  `docker stop` が後から効いたときも、記録は残り、次の `cleanup` が、止まったと確かめてから後片付けをします。
 - Ruby が開く file は close-on-exec なので、`serve` の lock も、`once` の repo の lock も、子と孫には渡らない。
 
 ### 段
@@ -274,9 +279,25 @@ dotfiles#656 で実物で確かめてから決めます。
    (exit 0)。
 3. 取れたら、path がまだ同じ file (dev と inode) を指すかを確かめます。別の process が外した後や、別の file に替わった後なら、
    何もしません。記録は置いた後に書き換えないので、読んだ中身はその file のものです。
-4. 動いている container (名前と label で探す。docker に問い合わせられなければ、動いているとみなす) の記録は残します。ほかの
-   記録は、`once` と同じ後片付けの関数に渡します。名前で見つからない記録は、作ってから 10 分たつまで残します (exit 0 のまま
-   「残します」と出す)。
+4. container を名前と label で探します (`docker ps`)。答えは、動いている・動いていない・問い合わせられない、の 3 つです。
+   - 動いていない: `once` と同じ後片付けの関数に渡します。名前で見つからない記録は、作ってから 10 分たつまで残します (exit 0 の
+     まま「残します」と出す)。
+   - 動いている: 記録を書いた `once` が居ないので、止めます (#803 の PR B)。`docker stop` (猶予 10 秒、失敗したら `docker kill`) を、
+     止まったと `docker ps` で確かめられるまで 5 秒ごとに繰り返します。期限は、その記録で止め始めてから 60 秒です (記録ごとに
+     決め、前の記録の期限を引き継がない)。途中の `docker ps` の失敗は、止まったと確かめられなかったものとして、期限まで確かめ
+     直します。止まったと確かめたら、「止めました」と出し、動いていない記録と同じ後片付けに渡します。
+   - 問い合わせられない: 止めるのを試しません (container の有無が分からないまま、stop と kill を重ねない)。
+   - 期限までに止まったと確かめられない、問い合わせられない記録は、container が動いているかもしれないものとして後片付けに
+     渡します。登録は名前で引いて消すのを試み (`once` と同じ)、記録は残して、exit 1 にします。登録が消えれば、見張りの無い
+     container の runner は次の job を受けません。
+
+止める間も、記録の lock は持ったままです。別の `cleanup` は、その記録を扱いません。ただし、この排他は `cleanup` が生きている
+間だけです。TERM では、`cleanup` は動いている子が終わるまで残る (上の「serve」の前提) ので、lock も持ったままです。KILL で
+`cleanup` が終わると lock は外れ、途中の `docker stop` の子は残りえます。次の `cleanup` の `docker stop` と重なっても、同じ
+container に stop と kill を重ねるだけで、後片付けは止まったと確かめた後に限るので、不変条件は守られます。
+
+記録の `container` の値は、`docker stop` と `docker kill` に渡ります。記録を読むとき、`container` が名前と同じ値で、名前が
+`agent-tools-ci-` と 16 桁の小文字の hex の形であることを確かめます。形の違う記録は読めない記録になり、docker に渡りません。
 
 設定の `repos` から外した repo の記録も扱います (公開に切り替える手順で、外した後に片付けるため)。
 
@@ -288,7 +309,10 @@ dotfiles#656 で実物で確かめてから決めます。
 - 動いている間の確かめで判定できない (GitHub の API の一時的な失敗など) 状態が 120 秒続くと、container を止めます。その job は
   取り消しになります。判定できない間に repo が public になると、気づくのが遅れます (上の約 190 秒)。接続が途切れている間は
   container の中の runner も GitHub と通信できないと見ていますが、確かめていません (#824)。
-- `docker stop` も `docker kill` も 60 秒のうちに効かないときは、container が残りえます (名前を出して知らせる)。
+- `docker stop` も `docker kill` も 60 秒のうちに効かないときは、container が残りえます (名前を出して知らせる)。記録が残るので、
+  後の `cleanup` が止め直します (`serve` の下では 10 分ごと)。`cleanup` でも止まらなければ、`cleanup` は exit 1 を返し続けます。
+- docker に問い合わせられない間 (colima の VM が止まっているなど) は、`cleanup` は記録を残して exit 1 を返します。`serve` は
+  1 行出して続け、次の `cleanup` を早めません。docker が戻った後の確かめ直しは、ふつうの 10 分ごとです。
 - 「名前で見つからない」の判断は、GitHub の一覧に頼ります。作ってから 10 分たった後の一覧が、残っている登録を落として
   返した場合は、記録を外します (登録は残りえます)。
 - signal を受けたと確かめた直後に届いた signal では、gh の POST が起動されえます。そのときも不変条件は守ります (gh を止め、
@@ -317,10 +341,16 @@ dotfiles#656 で実物で確かめてから決めます。
   上限 (2026-11-29 に `gh api rate_limit` で測って 1 時間に 5,000 回) は、ほかの gh の利用と共有です。container が 10 秒から 20 秒の
   間に exit 0 で終わる誤りが続くと、repo ごとに 1 分に 3 回 runner を作り直し、1 時間に約 1,100 回を使います。
 - `serve` を起動し直すと、待機の runner は全部作り直しになります (job の途中なら、その job は取り消し)。
-- `once` が KILL で落ちる (machine の強制終了など) と、container は動き続け、その runner は公開範囲の見張りの無いまま job を
-  待ちます (`cleanup` は、動いている container の記録を残すだけ)。`serve` は子に KILL を送らないので、この形を新しく作りません。
+- `once` が KILL で落ちる (launchd が process group を止めたときなど) と、container は動き続け、その runner は、次の `cleanup` が
+  止めるまで、公開範囲の見張りの無いまま job を待ちます。`serve` の下では、`cleanup` は `serve` の起動の直後と 10 分ごとに流れます。
+  job の途中なら、その job は取り消しになります。`serve` は子に KILL を送らないので、この形を新しく作りません。
+- `serve` を起動した直後は、`cleanup` と新しい `once` が同時に動きます。KILL で落ちた `once` の container を止める前に、新しい
+  runner が登録されることがあり、短い間、同じ repo の runner が 2 つになります。古い container は、KILL の後から見張りの無いまま
+  動いていたので、この重なりで危うさは増えません。
 - 記録の lock を取らない前の版 (#803 の PR 2 まで) の `once` が動いている間に、この版の `cleanup` を走らせると、その記録を持ち主の
-  居ないものとして扱います。この版を配備するときは、`once` と `serve` が動いていないことを確かめてからにします。
+  居ないものとして扱い、container を止めます (job の途中なら取り消し)。記録の lock を取る版 (PR A) を配備するときは、`once` と
+  `serve` が動いていないことを確かめてからにします。container を止める版 (PR B) を配備するときは、前の版の `once` が動いて
+  いないことを確かめます。
 - 人の手で記録を写す・置き換える・外す形は、lock の守りの外です。
 - link の前に落ちた `once` の一時 file (`<名前>.json.tmp-<pid>`) は残ります。POST の前なので、登録はありません。`cleanup` は記録と
   して扱わないので、残ったものは人が消します。
@@ -364,9 +394,10 @@ runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux"
 - DELETE: 成功、404 で消えている、404 なのに残っている、失敗、1 回だけ失敗、1 回だけ返らない、遅い
 - gh の process: TERM で止まる、TERM を無視する (KILL でだけ止まる)
 - docker run: すぐ終わる、125、job を走らせずに終わる (exit 90)、長く動く、stdin を読まない (JIT の設定は pipe の容量を超える長さ)
-- docker stop・kill: 成功、何度か失敗してから成功、返らない
+- docker stop・kill: 成功、何度か失敗してから成功、返らない、待ってから止める、名前ごとに失敗する
 - docker run の client: 動いている間に KILL される、止めている途中で KILL される、signal でなく終わって container が残る
-- docker ps: 成功、失敗、client が終わった直後の呼び出しで例外
+- docker ps: 成功、失敗、client が終わった直後の呼び出しで例外、呼び出しごとの答えの列 (動いている・動いていない・失敗・自分で
+  終わる)
 - 動いている間の確かめ: private、public、失敗、形の違う返事、返らない
 - 作った直後の確かめ: public、途中で TERM
 - 記録と lock: 記録を書けない、記録を消せない、lock の file を用意できない
@@ -378,8 +409,8 @@ runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux"
 - 動いているように見える偽の container が残っていれば、その名前の記録も残っている。
 - 偽の gh と docker の process が残っていない。
 - TERM を送った case では、`once` が期限のうちに戻った。
-- 全部の呼び出しを成功にし、残った container を人が止めたことにし、記録を 10 分より前に作ったことにして `cleanup` を流すと、
-  runner も記録も残らない。
+- 全部の呼び出しを成功にし、記録を 10 分より前に作ったことにして `cleanup` を流すと、runner も記録も container も残らない
+  (残った container は、`cleanup` が止める)。
 
 T3〜T8・T10・T12〜T14 は、期限を 10 秒・あきらめを 4 秒にした `once` を、返らない偽の gh と docker で流します (helper は差し替え
 ない)。T1 は短い上限で、container を待つ helper を直接呼びます。想定外の例外 (T2) は helper の差し替えで起こし、T9 はその後の
@@ -422,11 +453,29 @@ exit code (と、自分への KILL、TERM の無視) で終わり、起動・TER
   lock を取れず、一覧も docker も見ずに残すこと (A-E01〜A-E04)。記録が 10 分より古く、登録が一覧に無くても同じこと (A-E31)。
 - 2 つの `cleanup` が同時に動くと、1 つ目が DELETE の途中の記録を、2 つ目は扱わないこと (A-E32)。
 - その `once` を KILL で落とすと、POST の gh や docker の client が動いたままでも lock が外れ、`cleanup` が扱えること
-  (A-E02・A-E08・A-E10)。container が動いていれば残し (止めない)、止まった後は登録を消して記録を外すこと (A-E10・A-E12・A-E14)。
+  (A-E02・A-E08・A-E10)。container が止まった後なら、止めずに登録を消して記録を外すこと (A-E12)。動いていれば止めること
+  (下の PR B)。
 - 同じ repo の `once` が動いていても、持ち主の居ない古い記録を扱えること (A-E20・A-E23)。別の process が lock を持つ記録だけを
   残すこと (A-E21・A-E22)。
 - symlink の記録 (A-E25)、残った一時 file (A-E27)、同じ名前の一時 file や記録がすでにあるとき (A-E28)、開いた後に path が替わる・
   消えるとき (A-E29)。
+
+持ち主の居ない記録の container を止める形 (#803 の PR B) は、B-E… の case が見ます (ID は PR B の期待値の表と同じ)。止める期限を
+6 秒、確かめ直しの間を 1 秒に縮めた `cleanup` を流します。
+
+- KILL で落ちた `once` の container を止め、止まったと確かめてから登録を消して記録を外すこと (A-E10・E28)。止めた後の
+  `docker ps` が DELETE より前にあること (E28)。動いている `once` の container には触れないこと (B-E25)。
+- stop の後もまだ動いていると返れば止め直すこと (B-E11)、kill だけが効く (B-E12)、途中で自分で終わる (B-E15)、途中の
+  `docker ps` の失敗を「止まった」と読まないこと (B-E16)。
+- 止まったと確かめられない (stop も kill も効かない B-E13、返らない B-E14、`docker ps` が失敗し続ける B-E17)、docker に問い合わせ
+  られない (B-E08・B-E09) ときは、期限のうちに戻り、登録は消し、記録を残して exit 1 にすること。
+- 記録ごとに期限を決めること (1 つ目で期限を使い切っても、2 つ目を止める。B-E18・B-E24)。
+- 止めた後の後片付け (DELETE の失敗 B-E19、名前で見つからない若い記録と古い記録 B-E20・B-E21)。
+- 2 つの `cleanup` (止めている途中の 2 つ目は扱わない B-E04)。TERM では動いている `docker stop` が終わるまで lock を持つこと、
+  KILL で残った `docker stop` と次の `cleanup` が重なっても片付くこと (B-E26)。
+- 形の違う記録 (名前と違う `container` を含む) の値を docker に渡さないこと (B-E06)。
+- `once` の側で、docker の client が先に終わり、`docker ps` も失敗し続けるとき、問い合わせの失敗を「止まった」と読まず、記録を
+  残すこと (B-E29 ps。PR B の変異で見つけた、前からの test の穴)。
 
 公開範囲を判定できないとき (#824) は、V-E… の case が見ます (ID は #824 の期待値の表と同じ)。確かめの間隔を 1 秒にし、許す秒を
 env で縮めて流します。
@@ -440,7 +489,7 @@ env で縮めて流します。
 
 ほかに、設定の検査 (形・範囲・境界・key の重なり・symlink・権限・大きさ)、公開範囲の判定、JIT の設定が stdin の 1 行で届き、
 出力・docker の引数・state に出ないこと、docker の引数 (付ける option と付けない option)、記録の形、同じ repo の lock、`cleanup` の
-個別の場合 (動いている container、docker に問い合わせられない、ほかの名前の runner、同じ名前の 2 つ、0 の id、若い記録と古い記録、
+個別の場合 (動いている container を止める、docker に問い合わせられない、ほかの名前の runner、同じ名前の 2 つ、0 の id、若い記録と古い記録、
 壊れた記録) を見ます。
 
 実機の smoke は、合格の条件を先に #803 に書き、人が 1 回流します。
