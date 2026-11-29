@@ -14,7 +14,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:c3d1f185eb3117e4f02bb806d7fe2c57336223cf8b256268a54842377ab86796
+  approved_build_id: sha256:2afcaef5c8f2b762ed9f0e3abad6492042ec73a3f74a178dd58159372c8354dc
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-ci-runner.rb
@@ -27,5 +27,6 @@ summary: >-
   人が設定 (~/.config/agent-tools/ci-runner.json) に書いた repo だけを扱う。container には host の mount・docker の socket・gh の token を
   渡さず、CPU・memory・process の数に上限を付け、no-new-privileges と cap-drop ALL を付ける。JIT の設定は container の stdin で渡し、
   host の argv・env・log・state に残さない。runner の登録か container が残りうる間は、state の記録を残す (後片付けは名前で照合し、cleanup が続きをする)。
+  動いている間の確かめは、public を示す返事ならすぐ止め、判定できない状態は 120 秒まで確かめ直してから止める (#824)。
   手順の守りであって境界ではない。exit 0 = 成功 / 1 = private でない・判定できない・失敗 /
   2 = 使い方・設定の誤り / 3 = 同じ repo の once か、同じ state の serve が動いている。(docs/ci-runner.md)
