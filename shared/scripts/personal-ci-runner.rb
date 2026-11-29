@@ -11,17 +11,20 @@
 # 渡さないこと、JIT の設定を host の argv・env・log・state・`docker inspect`・`docker top` に残さないこと。同じ container の
 # job は、runner の process の初めの env から JIT の設定を読みうる (その 1 job の runner の資格に限られる)。
 #
-# 使い方: personal-ci-runner check | once <owner/repo> | cleanup
+# 使い方: personal-ci-runner check | once <owner/repo> | cleanup | serve
 # - check: 設定を検査し、repo ごとに公開範囲 (private / public / unknown) を 1 行ずつ出す。runner は作らない。
 # - once: 1 job の runner を 1 つ動かし、container が終わるまで待つ。終わったら、残った登録を消す。
 # - cleanup: state に記録した runner のうち、container が動いていないものの登録を消し、記録を外す (途中で止まった once の
 #   後片付けと、ふつうに終わった once が残した記録の片付けを兼ねる)。
-# exit: 0 = 成功 / 1 = private でない・判定できない・起動や後片付けの失敗 / 2 = 使い方・設定の誤り / 3 = 同じ repo の once が動いている
+# - serve: 常駐の loop。repo ごとに once の子を 1 つ保ち、cleanup の子を定期的に起こす。記録と登録には触れない。
+# exit: 0 = 成功 / 1 = private でない・判定できない・起動や後片付けの失敗 / 2 = 使い方・設定の誤り / 3 = 同じ repo の once か、
+#       同じ state の serve が動いている
 
 require "digest"
 require "fileutils"
 require "json"
 require "open3"
+require "rbconfig"
 require "securerandom"
 
 # C locale でも、読む text を UTF-8 として扱う (#432)。
@@ -29,7 +32,7 @@ Encoding.default_external = Encoding::UTF_8 unless Encoding.default_external == 
 
 module CiRunner
   NAME = "personal-ci-runner"
-  USAGE = "usage: #{NAME} check | once <owner/repo> | cleanup"
+  USAGE = "usage: #{NAME} check | once <owner/repo> | cleanup | serve"
   EXIT_OK = 0
   EXIT_NOT_OK = 1
   EXIT_USAGE = 2
@@ -75,6 +78,22 @@ module CiRunner
   # container の中の shell。stdin の 1 行を env に入れて、run.sh を引数なしで起動する (argv に JIT の設定を載せない)。
   INNER = 'IFS= read -r c || exit 90; export ACTIONS_RUNNER_INPUT_JITCONFIG="$c"; unset c; exec ./run.sh'
   TRAPPED_SIGNALS = %w[INT TERM HUP].freeze
+  # serve が子として起こす、この script の path (once と cleanup をこの path で起こす)
+  SCRIPT_PATH = File.expand_path(__FILE__)
+  SERVE_LOCK = "lock-serve"
+  SERVE_TICK_SECONDS = 0.5
+  # exit 0 の次は、前の子を起こしてから 20 秒たってから起こす (すぐ終わる誤りで JIT の runner を作り続けない上限)
+  SERVE_GAP_SECONDS = 20
+  # exit 0 でも、これより短く終わった子は失敗と同じに扱う (壊れた JIT の設定の runner は 1 秒ほどで exit 0 で終わる)
+  SERVE_QUICK_SECONDS = 10
+  SERVE_BACKOFF_SECONDS = 30
+  SERVE_BACKOFF_MAX_SECONDS = 600
+  SERVE_BACKOFF_MAX_COUNT = 6
+  SERVE_CONFIG_RETRY_SECONDS = 600
+  SERVE_BUSY_RETRY_SECONDS = 10
+  SERVE_CLEANUP_SECONDS = 600
+  # signal から、子が終わるのを待つ上限 (once は TERM から約 60 秒で戻る)
+  SERVE_STOP_SECONDS = 75
 
   class UsageError < StandardError; end
   class ConfigError < StandardError; end
@@ -110,8 +129,12 @@ module CiRunner
       raise UsageError, "cleanup は引数を取りません" unless rest.empty?
 
       cleanup(load_config, out)
+    when "serve"
+      raise UsageError, "serve は引数を取りません" unless rest.empty?
+
+      serve(load_config, out)
     else
-      raise UsageError, "subcommand は check / once / cleanup です"
+      raise UsageError, "subcommand は check / once / cleanup / serve です"
     end
   rescue UsageError => e
     err.puts "#{NAME}: #{e.message}"
@@ -188,8 +211,9 @@ module CiRunner
   end
 
   def validate_repos(repos)
-    unless repos.is_a?(Array) && (1..MAX_REPOS).cover?(repos.length)
-      raise ConfigError, "repos は 1〜#{MAX_REPOS} 個の配列にします"
+    # 空を許す: repo が 1 つの設定でも、公開に切り替えるときに外してから cleanup で片付けられるように
+    unless repos.is_a?(Array) && (0..MAX_REPOS).cover?(repos.length)
+      raise ConfigError, "repos は 0〜#{MAX_REPOS} 個の配列にします"
     end
     repos.each do |repo|
       raise ConfigError, "repos に owner/name の形でない値があります" unless valid_repo?(repo)
@@ -850,8 +874,13 @@ module CiRunner
 
   # repo ごとの lock。取れれば true、ほかの process が持っていれば false、lock の file を用意できなければ :unavailable を
   # block に渡す。
-  def with_lock(state, repo)
-    path = File.join(state, "lock-#{Digest::SHA256.hexdigest(repo.downcase)[0, 16]}")
+  def with_lock(state, repo, &block)
+    with_lock_file(File.join(state, "lock-#{Digest::SHA256.hexdigest(repo.downcase)[0, 16]}"), &block)
+  end
+
+  # lock の file を開いて flock を試す。block には true (取れた) / false (他が持つ) / :unavailable (開けない) を渡す。Ruby が
+  # 開く file は close-on-exec なので、子 (gh・docker・serve の子) には渡らない。
+  def with_lock_file(path)
     file = begin
       File.open(path, File::RDWR | File::CREAT | File::NOFOLLOW, 0o600)
     rescue SystemCallError
@@ -864,6 +893,188 @@ module CiRunner
     ensure
       file.close
     end
+  end
+
+  # ---- serve -----------------------------------------------------------------------------------------------------
+  # 常駐の loop。repo ごとに once の子を 1 つ保ち、cleanup の子を定期的に起こす。記録と登録には触れない (PR 1 の不変条件は
+  # once と cleanup が守る)。約束 (docs の「serve」):
+  # 1. signal を確かめた (main の loop が flag を読んだ) 後は、新しい子を起こさない。
+  # 2. 子への TERM は、trap の中でなく共通の出口から、追っている子の全部に送る。子は起こした直後に追う一覧に入れる。
+  # 3. 戻るとき、直接起こした子は全部終わっているか、終わっていない子を出している (孫の gh・docker は残りうる)。
+  # 4. 子は serve の lock を継がない (close-on-exec)。
+
+  def serve(config, out)
+    with_lock_file(File.join(state_dir, SERVE_LOCK)) do |locked|
+      case locked
+      when :unavailable
+        serve_say(out, "serve: lock の file を用意できないので止めます")
+        next EXIT_NOT_OK
+      when false
+        serve_say(out, "serve: 同じ state の serve が動いています")
+        next EXIT_BUSY
+      end
+      install_serve_traps
+      run_serve(config["repos"], out)
+    end
+  end
+
+  def run_serve(repos, out)
+    children = {}
+    slots = repos.map { |repo| [repo, { next_at: now, failures: 0 }] }.to_h
+    cleanup = { next_at: now }
+    serve_say(out, "serve: 始めます (repo #{repos.length} 個)")
+    left = []
+    begin
+      until serve_interrupted?
+        reap_serve_children(children, slots, out)
+        start_due_children(children, slots, cleanup, out)
+        sleep SERVE_TICK_SECONDS
+      end
+    ensure
+      # ふつうの終わり・signal・例外の共通の出口。追っている子の全部に TERM を送り、期限まで待つ
+      left = stop_serve_children(children, out)
+    end
+    serve_say(out, "serve: signal を受けたので止めました")
+    left.empty? ? EXIT_OK : EXIT_NOT_OK
+  end
+
+  # 期限の来た子を起こす。signal を確かめた後は起こさない (約束 1)。
+  def start_due_children(children, slots, cleanup, out)
+    if !serve_interrupted? && children.none? { |_, c| c[:kind] == :cleanup } && now >= cleanup[:next_at]
+      # 起こせたときだけ 10 分後。起こせなければ、失敗の間の初め (30 秒) で起こし直す
+      started = spawn_serve_child(children, { kind: :cleanup, repo: nil }, out)
+      cleanup[:next_at] = now + (started ? SERVE_CLEANUP_SECONDS : SERVE_BACKOFF_SECONDS)
+    end
+    slots.each do |repo, slot|
+      return if serve_interrupted?
+      next if now < slot[:next_at] || children.any? { |_, c| c[:repo] == repo }
+      next if spawn_serve_child(children, { kind: :once, repo: repo }, out)
+
+      wait = serve_backoff!(slot)
+      slot[:next_at] = now + wait
+      serve_say(out, "serve: #{repo}: 次は #{wait.round} 秒後に起こします")
+    end
+  end
+
+  # 子を起こし、直後に追う一覧に入れる (約束 2)。起こせなければ false。
+  def spawn_serve_child(children, child, out)
+    args = child[:kind] == :cleanup ? ["cleanup"] : ["once", child[:repo]]
+    pid = Process.spawn(*serve_child_command(*args), in: File::NULL)
+    children[pid] = child.merge(started: now)
+    true
+  rescue SystemCallError => e
+    serve_say(out, "serve: #{serve_child_label(child)} を起こせませんでした (#{e.class})")
+    false
+  end
+
+  # 子の command。test が差し替える (load して替えた定数は、子の process に届かないため)。
+  def serve_child_command(*args)
+    [RbConfig.ruby, SCRIPT_PATH, *args]
+  end
+
+  def reap_serve_children(children, slots, out)
+    children.keys.each do |pid|
+      status = begin
+        result = Process.wait2(pid, Process::WNOHANG)
+        next if result.nil?
+
+        result[1]
+      rescue Errno::ECHILD
+        nil
+      end
+      child = children.delete(pid)
+      if child[:kind] == :cleanup
+        code = serve_exit_code(status)
+        serve_say(out, "serve: cleanup が #{serve_how(status)} で終わりました") unless code&.zero?
+      else
+        once_finished(slots.fetch(child[:repo]), child, status, out)
+      end
+    end
+  end
+
+  # once の子の終わり方から、次を起こす時刻を決める (docs の「serve」の間の表)。
+  def once_finished(slot, child, status, out)
+    ended = now
+    code = serve_exit_code(status)
+    if code&.zero? && ended - child[:started] >= SERVE_QUICK_SECONDS
+      slot[:failures] = 0
+      slot[:next_at] = child[:started] + SERVE_GAP_SECONDS
+    elsif code == EXIT_USAGE
+      slot[:next_at] = ended + SERVE_CONFIG_RETRY_SECONDS
+    elsif code == EXIT_BUSY
+      slot[:next_at] = ended + SERVE_BUSY_RETRY_SECONDS
+    else
+      slot[:next_at] = ended + serve_backoff!(slot)
+    end
+    wait = [slot[:next_at] - ended, 0].max
+    serve_say(out, "serve: #{child[:repo]}: once が #{serve_how(status)} で終わりました (次は #{wait.round} 秒後)")
+  end
+
+  # 失敗の数を 1 つ増やし (上限 SERVE_BACKOFF_MAX_COUNT)、次までの秒を返す。
+  def serve_backoff!(slot)
+    slot[:failures] = [slot[:failures] + 1, SERVE_BACKOFF_MAX_COUNT].min
+    [SERVE_BACKOFF_SECONDS * (2**(slot[:failures] - 1)), SERVE_BACKOFF_MAX_SECONDS].min
+  end
+
+  # signal で終わった子と、終わり方が分からない子は nil (失敗として扱う)。
+  def serve_exit_code(status)
+    return nil if status.nil? || status.signaled?
+
+    status.exitstatus
+  end
+
+  def serve_how(status)
+    return "終わり方が分からない形" if status.nil?
+    return "signal (#{Signal.signame(status.termsig)})" if status.signaled?
+
+    "exit #{status.exitstatus}"
+  end
+
+  def serve_child_label(child)
+    child[:kind] == :cleanup ? "cleanup" : "#{child[:repo]} の once"
+  end
+
+  # 追っている子の全部に TERM を送り、期限 (最初の signal から SERVE_STOP_SECONDS。signal でなければ今から) まで待つ。
+  # 終わらなかった子を出して返す。KILL は送らない (container を止めず、見張りを外すだけなので)。
+  def stop_serve_children(children, out)
+    deadline = @serve_stop_at || now + SERVE_STOP_SECONDS
+    children.each_key { |pid| signal_child(pid, "TERM") }
+    until children.empty? || now >= deadline
+      children.keys.each do |pid|
+        children.delete(pid) if Process.waitpid(pid, Process::WNOHANG)
+      rescue Errno::ECHILD
+        children.delete(pid)
+      end
+      sleep [0.1, [deadline - now, 0].max].min unless children.empty?
+    end
+    children.each do |pid, child|
+      serve_say(out, "serve: #{serve_child_label(child)} (pid #{pid}) が #{SERVE_STOP_SECONDS} 秒で終わりませんでした (止めずに残します)")
+    end
+    children.values
+  end
+
+  # trap は flag と最初の signal の時刻を記録するだけ (子への TERM は共通の出口から送る)。2 回目の signal で期限を延ばさない。
+  def install_serve_traps
+    @serve_interrupted = false
+    @serve_stop_at = nil
+    TRAPPED_SIGNALS.each do |name|
+      Signal.trap(name) do
+        @serve_interrupted = true
+        @serve_stop_at ||= now + SERVE_STOP_SECONDS
+      end
+    end
+  end
+
+  def serve_interrupted?
+    @serve_interrupted == true
+  end
+
+  # 1 行出す。書けなくても止める処理を続ける。
+  def serve_say(out, line)
+    out.puts line
+    out.flush
+  rescue IOError, SystemCallError
+    nil
   end
 
   # ---- そのほか --------------------------------------------------------------------------------------------------
