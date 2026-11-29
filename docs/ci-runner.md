@@ -275,6 +275,25 @@ token は書きません。4 つの key のほかを持つ記録は、読めな�
   待ちます (`cleanup` は、動いている container の記録を残すだけ)。`serve` は子に KILL を送らないので、この形を新しく作りません。
 - machine が眠っている間は CI が進まず、merge も待ちになります。
 
+## workflow の書き方
+
+private の repo の job は、`runs-on` を公開範囲で選ぶ次の形の式にします。private なら手元の runner、public なら GitHub の
+runner を選びます。
+
+```yaml
+runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux","arm64"]') || 'ubuntu-26.04' }}
+```
+
+- 配列の label は、`serve` と `once` が作る runner の label (`self-hosted`・`linux`・`arm64`) に合わせます。runner が持たない label
+  を足すと、job は待ちのままになります。`||` の後は GitHub の runner の label です。
+- 2026-11-29 に、試し用の private repo で、push・手で起こす (`workflow_dispatch`)・同じ repo の branch からの `pull_request` の 3 つ
+  で、この式が上の 3 つの label を選ぶことを確かめました (job の API の `labels`)。`schedule`、fork からの PR、
+  `pull_request_target` は確かめていません。`github.event.repository.private` が読めない event では、式は `||` の後を選ぶ
+  はずです。
+- `personal-ci-check` の `self-hosted-fixed` が、式を含まずに self-hosted を選ぶ書き方を所見にします ([ci-check.md](ci-check.md))。
+  この形でない式を見つける規則は #822 で決めます。式は書き換えの手間を減らすためのもので、守りの本体は public の repo に runner を登録しない
+  ことです (fork の PR は workflow を書き換えられる)。
+
 ## 公開に切り替えるとき
 
 1. 設定の `repos` から、その repo を外します (repo が 1 つなら、`repos` は空になります)。

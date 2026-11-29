@@ -16,6 +16,10 @@
 #   `timeout-minutes` を書けない (GitHub の docs) ので見ず、not_problems に出す (呼ばれる側の file の job で見る)。
 # - concurrency-missing (proposal / low): pull_request で起動する workflow に `concurrency` が無い (workflow の top
 #   level にも、すべての job にも無い)。取り消してよいかは workflow によるので、判断が要るものとして出す。
+# - self-hosted-fixed (debt / medium、#803): job の `runs-on` が式を含まず、self-hosted の runner を選ぶ (`self-hosted` の
+#   label を含むか、personal-ci-runner の runner の label (self-hosted・linux・arm64) の部分集合)。public に切り替えると、
+#   他人の PR の job が手元の runner で動きうる。
+#   式を含む runs-on (group を含むどこかに `${{` がある) は見ない (式の規則は #822)。
 #
 # 出力に載せる file の名前と job の名前は、規則の形 (SAFE_FILE_RE / JOB_ID_RE) に合うものだけ。repo の中の他の
 # 文字列 (`uses:` の値など) は出さない (所見は public な Issue の材料になる)。
@@ -80,6 +84,12 @@ module CiCheck
   TREE_ENTRY_RE = /\A(\d{6}) (blob|tree|commit) ([0-9a-f]{40}|[0-9a-f]{64}) +(\d+|-)\t(.+)\z/m.freeze
   REGULAR_MODES = %w[100644 100755].freeze
   SEVERITY_ORDER = %w[high medium low].freeze
+  # ---- self-hosted の規則 (#803) ----
+  # personal-ci-runner の runner の label。式を含まない runs-on の label の組が、この部分集合なら、その runner が取りうる
+  # (配列の label は、全部の label を持つ runner だけが取る。GitHub の docs)。
+  RUNNER_LABELS = %w[self-hosted linux arm64].freeze
+  SELF_HOSTED = "self-hosted"
+  RUNS_ON_KEYS = %w[group labels].freeze
   PRESCAN = "未実施 (決まった規則の検査で、下調べは要らない)"
 
   # ---- run の記録の点検の定数 ----
@@ -496,9 +506,11 @@ module CiCheck
       location = lines.key?(id) ? "#{path}:#{lines[id]}" : path
       if job.key?("uses")
         not_problems << reusable_caller(location, id)
-      elsif job["timeout-minutes"].nil?
-        findings << timeout_missing(path, location, id)
+        next
       end
+      findings << timeout_missing(path, location, id) if job["timeout-minutes"].nil?
+      topic = self_hosted_topic(job)
+      findings << self_hosted_finding(path, location, id, topic) if topic
     end
     if events.include?("pull_request") && !concurrency?(doc, jobs)
       findings << concurrency_missing(path)
@@ -962,6 +974,77 @@ module CiCheck
       "location" => location,
       "apparent_issue" => "job `#{id}` に timeout-minutes が無い",
       "reason" => "reusable workflow を呼ぶ job (uses) には timeout-minutes を書けない (GitHub の docs)。呼ばれる側の workflow の job で見る (呼ばれる側が repo の外なら、この検査では見ない)。",
+    }
+  end
+
+  # ---- self-hosted の規則 (#803) ----------------------------------------------------------------------------------
+
+  # job の runs-on が、式を含まずに self-hosted の runner を選ぶか。:fixed / nil。runs-on の形が違えば FileError (GitHub も
+  # 受け付けない形)。runs-on のどこか (group を含む) に式 (`${{`) があれば見ない (式の規則は #822)。判定は load した後の
+  # 値で行う (anchor・引用・折り返しの scalar は同じ値になる)。値の前後の空白と改行は除く。
+  def self_hosted_topic(job)
+    return nil unless job.key?("runs-on")
+
+    labels = runs_on_labels(job["runs-on"])
+    return nil if runs_on_expression?(job["runs-on"]) || labels.nil?
+
+    labels = labels.map(&:strip).map(&:downcase)
+    # 空の組 (`[]`) と、空の label (前後の空白を除いて空) を含む組は、どの runner も持たない label を求めるので見ない
+    # (配列の label は、全部の label を持つ runner だけが取る)
+    return nil if labels.empty? || labels.any?(&:empty?)
+    return :fixed if labels.include?(SELF_HOSTED) || (labels - RUNNER_LABELS).empty?
+
+    nil
+  end
+
+  # runs-on の label の文字列の配列。group だけの mapping は nil (group の中身は見ない)。
+  def runs_on_labels(value)
+    case value
+    when String then [value]
+    when Array
+      raise FileError, "runs-on の形が違う" unless value.all? { |label| label.is_a?(String) }
+
+      value
+    when Hash
+      raise FileError, "runs-on の形が違う" if value.empty? || !(value.keys - RUNS_ON_KEYS).empty?
+      raise FileError, "runs-on の形が違う" if value.key?("group") && !value["group"].is_a?(String)
+      return nil unless value.key?("labels")
+
+      labels = value["labels"]
+      return [labels] if labels.is_a?(String)
+      raise FileError, "runs-on の形が違う" unless labels.is_a?(Array) && labels.all? { |label| label.is_a?(String) }
+
+      labels
+    else
+      raise FileError, "runs-on の形が違う"
+    end
+  end
+
+  # runs-on の値 (文字列・配列の要素・mapping の group と labels) のどこかに式 (`${{`) があるか。runs_on_labels で形を
+  # 確かめた後に呼ぶ (形が違えば先に FileError)。
+  def runs_on_expression?(value)
+    case value
+    when String then value.include?("${{")
+    when Array then value.any? { |item| runs_on_expression?(item) }
+    when Hash then value.values.any? { |item| runs_on_expression?(item) }
+    else false
+    end
+  end
+
+  def self_hosted_finding(path, location, id, _topic)
+    {
+      "fingerprint" => "#{path}@#{id}#self-hosted-fixed",
+      "dimension" => "ci",
+      "kind" => "debt",
+      "severity" => "medium",
+      "confidence" => "確証",
+      "locations" => [location],
+      "claim" => "job `#{id}` が、公開範囲によらず self-hosted の runner を選ぶ。",
+      "evidence" => "#{path} の jobs.#{id}.runs-on が式を含まず、self-hosted の label を含むか、personal-ci-runner の runner の label (self-hosted・linux・arm64) の部分集合になる。",
+      "impact" => "repo を public に切り替えると、他人の PR の job が手元の machine の self-hosted の runner で動きうる。private の間も、公開の前に書き換えを忘れると同じになる。",
+      "recommendation" => "jobs.#{id}.runs-on を、公開範囲で選ぶ決まった形の式にする (docs/ci-runner.md の「workflow の書き方」。private なら fromJSON の self-hosted の label の配列、そうでなければ GitHub の runner の label)。",
+      "needs_decision" => false,
+      "decision_reason" => "",
     }
   end
 

@@ -208,6 +208,78 @@ check("on missing", file_error("jobs:\n  a:\n    runs-on: x\n    timeout-minutes
 check("on twice (quoted on and yes)", file_error("\"on\": push\nyes: pull_request\njobs:\n  a:\n    runs-on: x\n") == "on が 2 つある")
 check("on event not a string", file_error("on: [1]\njobs:\n  a:\n    runs-on: x\n") == "on の event が文字列でない")
 
+# ---- self-hosted の規則 (#803 の PR 3。ID は #803 の期待値の表。式の規則 (ungated) は #822 に移した) ----
+
+# runs-on の値だけを替えた workflow (timeout は付ける)。extra は job に足す行
+def sh_wf(runs_on, extra = "")
+  "on: push\njobs:\n  build:\n    runs-on: #{runs_on}\n    timeout-minutes: 5\n#{extra}"
+end
+def sh_topics(content)
+  fps(check_wf(content)).select { |fp| fp.include?("#self-hosted") }.map { |fp| fp.sub(/\A.*#/, "") }
+end
+FIXED = ["self-hosted-fixed"].freeze
+GATED = %q{"${{ github.event.repository.private && fromJSON('[\"self-hosted\",\"linux\",\"arm64\"]') || 'ubuntu-26.04' }}"}
+check("E01 self-hosted string", sh_topics(sh_wf("self-hosted")) == FIXED)
+check("E02 GitHub runner", sh_topics(sh_wf("ubuntu-latest")).empty?)
+check("E03 subset of the runner labels without self-hosted", sh_topics(sh_wf("[linux, arm64]")) == FIXED)
+check("E03 single subset label", sh_topics(sh_wf("[linux]")) == FIXED)
+check("E04 case and duplicates", sh_topics(sh_wf("[Linux, linux, ARM64]")) == FIXED)
+check("E04 SELF-HOSTED in upper case", sh_topics(sh_wf("[SELF-HOSTED, x64]")) == FIXED)
+check("E05 a label the runner does not have", sh_topics(sh_wf("[linux, gpu]")).empty?)
+check("E05 self-hosted with a foreign label is still self-hosted", sh_topics(sh_wf("[self-hosted, gpu]")) == FIXED)
+check("E06 mapping with a string label", sh_topics(sh_wf("{ labels: linux }")) == FIXED)
+check("E07 group and labels", sh_topics(sh_wf("{ group: g, labels: [linux] }")) == FIXED)
+check("E08 group only", sh_topics(sh_wf("{ group: g }")).empty?)
+check("E09 no runs-on", sh_topics("on: push\njobs:\n  build:\n    timeout-minutes: 5\n").empty?)
+check("E10 empty array", sh_topics(sh_wf("[]")).empty?)
+check("E10 empty string", sh_topics(sh_wf('""')).empty?)
+check("E10 an empty label in a subset array (round 5)", sh_topics(sh_wf('[linux, ""]')).empty?)
+check("E10 a blank label with self-hosted", sh_topics(sh_wf('[self-hosted, " "]')).empty?)
+# E11: 文字列でない label と、形の違う mapping は、確かめられない file
+[%w[number 1], %w[bool true], %w[null-in-array [linux,\ null]], %w[nested [[linux]]], %w[labels-number {\ labels:\ 1\ }],
+ %w[unknown-key {\ group:\ g,\ size:\ 2\ }], %w[empty-mapping {}], %w[group-number {\ group:\ 1\ }], %w[null ~]].each do |name, value|
+  check("E11 #{name} is not readable", file_error(sh_wf(value)) == "runs-on の形が違う")
+end
+# E12: anchor と alias、引用、折り返しの scalar は、load した後の値で判定する
+check("E12 alias to a self-hosted list",
+      sh_topics("on: push\nx: &r [self-hosted]\njobs:\n  build:\n    runs-on: *r\n    timeout-minutes: 5\n") == FIXED)
+check("E12 single quoted", sh_topics(sh_wf("'self-hosted'")) == FIXED)
+check("E16 a fixed label with a trailing newline",
+      sh_topics("on: push\njobs:\n  build:\n    runs-on: |\n      self-hosted\n    timeout-minutes: 5\n") == FIXED)
+check("E26 a longer name is not the self-hosted label", sh_topics(sh_wf("my-self-hosted-runner")).empty? && sh_topics(sh_wf("self-hosted2")).empty?)
+# 式を含む runs-on は見ない (#822)。round 4 の指摘の、group に式があり labels が固定の値の形も含む
+{
+  "the gated form" => GATED,
+  "a folded gated form" => ">-\n      ${{ github.event.repository.private &&\n      fromJSON('[\"self-hosted\"]') || 'ubuntu-26.04' }}",
+  "an ungated expression" => %q{"${{ inputs.x && 'self-hosted' || 'ubuntu-latest' }}"},
+  "a mixed array" => '[self-hosted, "${{ matrix.arch }}"]',
+  "an expression in group with fixed labels" => %q{{ group: "${{ inputs.g }}", labels: [self-hosted] }},
+  "an expression in labels" => %q{{ group: g, labels: ["${{ inputs.l }}"] }},
+  "an expression in a labels array" => %q{{ labels: [linux, "${{ inputs.l }}"] }},
+}.each do |name, value|
+  check("expression runs-on is not checked: #{name}", sh_topics(sh_wf(value)).empty?)
+end
+# 式を含む runs-on は、strategy に self-hosted があっても見ない (strategy は読まない。循環する alias でも落ちない)
+check("expression runs-on with a self-hosted matrix is not checked",
+      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [self-hosted]\n")).empty?)
+check("a self-referencing strategy alias does not crash",
+      file_error(sh_wf('"${{ matrix.r }}"', "    strategy: &s\n      matrix: *s\n")).nil?)
+# E27: reusable workflow を呼ぶ job は見ない (not_problems は残す)
+r = check_wf("on: push\njobs:\n  call:\n    uses: ./.github/workflows/r.yml\n    runs-on: self-hosted\n")
+check("E27 reusable caller is not checked", r[:findings].empty? && r[:not_problems].size == 1)
+# E28: timeout-missing と並ぶ (別の fingerprint)
+r = check_wf("on: push\njobs:\n  build:\n    runs-on: self-hosted\n")
+check("E28 both findings for one job",
+      fps(r).sort == [".github/workflows/ci.yml@build#self-hosted-fixed", ".github/workflows/ci.yml@build#timeout-missing"])
+f = r[:findings].find { |x| x["fingerprint"].end_with?("#self-hosted-fixed") }
+check("self-hosted-fixed: kind/severity/confidence/dimension/location",
+      [f["kind"], f["severity"], f["confidence"], f["dimension"], f["locations"]] == ["debt", "medium", "確証", "ci", [".github/workflows/ci.yml:3"]])
+check("self-hosted-fixed: no decision needed", f["needs_decision"] == false && f["decision_reason"] == "")
+# E30: label の文字列は、どの欄にも載せない
+marker = "zz-marker-label-77"
+r = check_wf(sh_wf("[self-hosted, #{marker}]"))
+check("E30 fixed: label is not echoed", sh_topics(sh_wf("[self-hosted, #{marker}]")) == FIXED && !JSON.generate(r).include?(marker))
+
 # ---- run の記録の判定 (evaluate_events。network なし) ----
 
 # slug には必ず元の文字列の hash (6 文字) を添える (hash を添える経路と添えない経路を混ぜない)。
@@ -578,6 +650,19 @@ check("cli broken second document: exit 2 with JSON (#{err})", st.exitstatus == 
 check("cli broken second document: listed and others checked",
       report && report["scope"]["not_seen"] == [".github/workflows/two.yml (YAML として読めない (Psych::SyntaxError))"] &&
         report["scope"]["seen"] == [".github/workflows/test.yml"])
+
+# E29 (#803 の PR 3): runs-on の形が違う file は確かめられない file で、別の file の self-hosted の所見は残る。
+sh_mixed = make_repo(File.join(tmp, "sh-mixed"), {
+  ".github/workflows/bad.yml" => "on: push\njobs:\n  a:\n    runs-on: [linux, 1]\n    timeout-minutes: 5\n",
+  ".github/workflows/fixed.yml" => "on: push\njobs:\n  build:\n    runs-on: [self-hosted, linux, arm64]\n    timeout-minutes: 5\n",
+})
+out, err, st = run_cli(sh_mixed)
+report = JSON.parse(out) rescue nil
+check("E29 cli: exit 2 with JSON (#{err})", st.exitstatus == 2 && report.is_a?(Hash))
+check("E29 cli: the bad runs-on file is listed and the other file keeps its finding",
+      report && report["scope"]["not_seen"] == [".github/workflows/bad.yml (runs-on の形が違う)"] &&
+        report["findings"].map { |x| x["fingerprint"] } == [".github/workflows/fixed.yml@build#self-hosted-fixed"])
+check("E29 cli: matches the schema", report && schema_errors(SCHEMA, report).empty?)
 
 # 深い入れ子の file も、落ちずに (exit 1 と取り違えずに) 確かめられない file として残りを出す。libyaml の parse は
 # 深さに対して二乗の時間がかかる (50 万段なら数分) ので、上限の時間内に終わることも確かめる。
