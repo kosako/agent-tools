@@ -60,8 +60,7 @@ option を 2 回、形の違う時刻は usage の誤り (exit 2) です。
 |---|---|---|---|
 | `timeout-missing` | debt / medium | job に `timeout-minutes` が無い (値が空のときも無いとみなす) | 値がある (式 `${{ … }}` を含む)。reusable workflow を呼ぶ job (`uses:`) |
 | `concurrency-missing` | proposal / low (判断が要る) | `on` に `pull_request` があり、workflow の top level にも、すべての job にも `concurrency` が無い | top level にある、またはすべての job にある。`pull_request` で起動しない |
-| `self-hosted-fixed` | debt / medium | job の `runs-on` が式を含まず、self-hosted の runner を選ぶ (`self-hosted` の label を含むか、`personal-ci-runner` の runner の label の部分集合) | GitHub の runner の label。`group` だけの mapping。空の組。reusable workflow を呼ぶ job |
-| `self-hosted-ungated` | proposal / medium (判断が要る) | job の `runs-on` が式を含み、公開範囲で選ぶ決まった形でなく、その job の `runs-on` の値か `strategy` に `self-hosted` の語 (大文字小文字を区別しない部分一致) がある | 決まった形。`self-hosted` の語がどこにも無い |
+| `self-hosted-fixed` | debt / medium | job の `runs-on` が式を含まず、self-hosted の runner を選ぶ (`self-hosted` の label を含むか、`personal-ci-runner` の runner の label の部分集合) | GitHub の runner の label。`group` だけの mapping。空の組。式を含む (#822)。reusable workflow を呼ぶ job |
 
 - **timeout-missing**: GitHub の job の timeout の既定は 360 分なので、止まらなくなった job が 6 時間 runner を使い続け
   ます。reusable workflow を呼ぶ job には `timeout-minutes` を書けない (書ける keyword は `name`・`uses`・`with`・
@@ -71,7 +70,7 @@ option を 2 回、形の違う時刻は usage の誤り (exit 2) です。
 - **concurrency-missing**: 同じ PR に続けて push すると、古い commit の run も最後まで走り、runner の枠を使って新しい
   run を待たせます。取り消してよいかは workflow による (検証だけの CI は取り消してよいが、release や deploy は途中で
   止めると困る) ので、判断が要るものとして `decisions` にも出します。`pull_request_target` は見ません。
-- **self-hosted-fixed / self-hosted-ungated** (#803): public の repo で self-hosted の runner を使うと、他人の PR の job が
+- **self-hosted-fixed** (#803): public の repo で self-hosted の runner を使うと、他人の PR の job が
   手元の machine で動きます。private の repo の CI を手元の runner (`personal-ci-runner`) で走らせるときは、`runs-on` を
   公開範囲で選ぶ決まった形の式にします ([ci-runner.md](ci-runner.md) の「workflow の書き方」)。守りの本体は「public の
   repo に runner を登録しない」(`personal-ci-runner`) で、この規則は書き方の抜けを sweep で見つけるためのものです (fork の
@@ -80,20 +79,8 @@ option を 2 回、形の違う時刻は usage の誤り (exit 2) です。
     の runner の label (`self-hosted`・`linux`・`arm64`) の部分集合の組。配列の label は、全部の label を持つ runner だけが
     取るので (GitHub の docs)、`[linux, arm64]` も手元の runner が取りえます。大文字小文字は区別しません。空の配列と空の
     文字列は runner を選ぶ形ではないので見ません。`group` と `labels` の両方があれば `labels` を見て、`group` だけなら見ません。
-  - 決まった形: `runs-on` の値の全体 (前後の空白と改行を除く) が
-    `${{ github.event.repository.private && fromJSON('<JSON の文字列の配列>') || '<GitHub の runner の label>' }}` の式。
-    字句 (単引用の文字列・`&&`・`||`・括弧・名前) に分けて並びを照合し、字句の間の空白は問いません。関数名は大文字小文字を
-    区別しません。配列は空でない文字列の配列で、`||` の後は `ubuntu-`・`windows-`・`macos-` で始まる label です。
-    `!`・`==`・括弧・余計な項があれば、決まった形になりません。
-  - 式を含む `runs-on` (`self-hosted-ungated`): 式の中身は読みません (評価しません)。決まった形でなく、その job の `runs-on`
-    の値か `strategy` (matrix の key と値、`include` と `exclude` を含む) に `self-hosted` の語があれば所見です。式を評価せずに
-    「self-hosted を選ぶか」を当てようとすると、変わった書き方の式で必ず反例が出る (#820 の review の round 1〜3) ので、
-    基準を語の有無にしています。そのため、self-hosted を選ばない式でも所見になる形があります。比べる値に書いた
-    `self-hosted` (`matrix.os == 'self-hosted' && …`)、`self-hosted` を含む別の名前 (`my-self-hosted-runner`)、`runs-on` が参照
-    しない matrix の値、index の key の名前、`exclude` の値です。所見は判断が要るものとして `decisions` にも出し、人が式を
-    読んで確かめます。意図した形なら、sweep が起票した Issue を not planned で close します。
-  - 決まった形の照合では、式を字句 (単引用の文字列・演算子と括弧・数・名前と property の path) に分けます。単引用の文字列の
-    中の `}}` は文字列の一部です。
+  - 式を含む `runs-on` (`group` を含むどこかに `${{` がある) は見ません。公開範囲で選ぶ決まった形の式も、そうでない式も
+    同じです。式で runner を選ぶ形の規則は #822 で決めます (#820 の review で、式を評価せずに判定する形に指摘が続いたため)。
   - `runs-on` の形が違う (label が文字列でない、入れ子の配列、`labels` が文字列でも配列でもない、知らない key の mapping、
     値が null) file は、確かめられない file です。
   - 出力に `runs-on` の値 (label や式) は載せません。
@@ -160,15 +147,14 @@ attempt の記録を読み、次を所見にします (#541)。窓は「終わ�
 stdout に `findings.schema.json` に適合する JSON を 1 つ出します。
 
 - `findings[]`: 所見。`id` は深刻度順 (同じ深刻度なら fingerprint 順) に `F01`, `F02`, … と振ります。`dimension` は
-  `ci`、`confidence` は `確証` (決まった規則で file から確かめたもの)。`self-hosted-ungated` だけは `有力` です (式を評価せず、
-  語の有無で決めるため)。
+  `ci`、`confidence` は `確証` (決まった規則で file から確かめたもの)。
 - `fingerprint`: `timeout-missing` は `<path>@<job>#timeout-missing` (例 `.github/workflows/test.yml@self-tests#timeout-missing`)、
-  `concurrency-missing` は `<path>#concurrency-missing`、`self-hosted-fixed` と `self-hosted-ungated` は
-  `<path>@<job>#self-hosted-fixed` と `<path>@<job>#self-hosted-ungated`。job ごとに分けるので、1 つの job だけを not planned で close
+  `concurrency-missing` は `<path>#concurrency-missing`、`self-hosted-fixed` は
+  `<path>@<job>#self-hosted-fixed`。job ごとに分けるので、1 つの job だけを not planned で close
   できます。
-- `locations[]`: `timeout-missing` と `self-hosted-*` は job の key の行 (`<path>:<line>`)、`concurrency-missing` は file (`<path>`)。
+- `locations[]`: `timeout-missing` と `self-hosted-fixed` は job の key の行 (`<path>:<line>`)、`concurrency-missing` は file (`<path>`)。
 - `not_problems[]`: reusable workflow を呼ぶ job。
-- `decisions[]`: 判断が要る所見 (`concurrency-missing`・`self-hosted-ungated`) ごとに 1 つ。
+- `decisions[]`: 判断が要る所見 (`concurrency-missing`) ごとに 1 つ。
 - `scope`: `seen` は確かめた file、`not_seen` は確かめられない file と理由。`partial` は空、`uncommitted` は `なし`
   (未 commit の変更を読まないため)、`prescan` は未実施。
 
@@ -227,9 +213,7 @@ stdout に `findings.schema.json` に適合する JSON を 1 つ出します。
 
 - 読むのは HEAD の commit だけです。default branch の最新と違う commit を checkout していれば、その commit の workflow を
   見ます (sweep は default branch の clean な checkout を前提にしている)。
-- `self-hosted-ungated` は、`self-hosted` の語を組み立てる式 (`format('{0}-hosted', 'self')` など) と、repo の外の値
-  (`vars`・`inputs`・`needs` の出力) から label を組む形を見逃します。式の中で `self-hosted` の無い label の組
-  (`fromJSON('["linux"]')` など、手元の runner が取りうる組) を選ぶ式も見ません。group の中身も見ません。
+- `self-hosted-fixed` は、式を含む `runs-on` と group の中身を見ません (#822)。
 - 規則は key の有無だけを見ます。`timeout-minutes` の値の大きさ、`concurrency` の group が何を同じ run とみなすかは
   確かめません。
 - run の記録の点検は、実行時間や待ち時間の傾向を比べません (#541 で保留)。deprecation の判定は語の一致なので、移行の

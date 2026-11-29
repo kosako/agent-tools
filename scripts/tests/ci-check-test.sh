@@ -208,7 +208,7 @@ check("on missing", file_error("jobs:\n  a:\n    runs-on: x\n    timeout-minutes
 check("on twice (quoted on and yes)", file_error("\"on\": push\nyes: pull_request\njobs:\n  a:\n    runs-on: x\n") == "on が 2 つある")
 check("on event not a string", file_error("on: [1]\njobs:\n  a:\n    runs-on: x\n") == "on の event が文字列でない")
 
-# ---- self-hosted の規則 (#803 の PR 3。ID は #803 の期待値の表) ----
+# ---- self-hosted の規則 (#803 の PR 3。ID は #803 の期待値の表。式の規則 (ungated) は #822 に移した) ----
 
 # runs-on の値だけを替えた workflow (timeout は付ける)。extra は job に足す行
 def sh_wf(runs_on, extra = "")
@@ -218,7 +218,6 @@ def sh_topics(content)
   fps(check_wf(content)).select { |fp| fp.include?("#self-hosted") }.map { |fp| fp.sub(/\A.*#/, "") }
 end
 FIXED = ["self-hosted-fixed"].freeze
-UNGATED = ["self-hosted-ungated"].freeze
 GATED = %q{"${{ github.event.repository.private && fromJSON('[\"self-hosted\",\"linux\",\"arm64\"]') || 'ubuntu-26.04' }}"}
 check("E01 self-hosted string", sh_topics(sh_wf("self-hosted")) == FIXED)
 check("E02 GitHub runner", sh_topics(sh_wf("ubuntu-latest")).empty?)
@@ -243,100 +242,26 @@ end
 check("E12 alias to a self-hosted list",
       sh_topics("on: push\nx: &r [self-hosted]\njobs:\n  build:\n    runs-on: *r\n    timeout-minutes: 5\n") == FIXED)
 check("E12 single quoted", sh_topics(sh_wf("'self-hosted'")) == FIXED)
-check("E12 folded scalar with the gated form",
-      sh_topics("on: push\njobs:\n  build:\n    runs-on: >-\n      ${{ github.event.repository.private &&\n      fromJSON('[\"self-hosted\"]') || 'ubuntu-26.04' }}\n    timeout-minutes: 5\n").empty?)
-check("E13 mixed array with self-hosted and an expression", sh_topics(sh_wf('[self-hosted, "${{ matrix.arch }}"]')) == UNGATED)
-check("E14 the gated form", sh_topics(sh_wf(GATED)).empty?)
-check("E15 spacing", sh_topics(sh_wf(%q{"${{github.event.repository.private&&fromJSON('[\"self-hosted\"]')||'ubuntu-24.04'}}"})).empty?)
-check("E16 literal scalar keeps a trailing newline",
-      sh_topics("on: push\njobs:\n  build:\n    runs-on: |\n      ${{ github.event.repository.private && fromJSON('[\"self-hosted\"]') || 'ubuntu-26.04' }}\n    timeout-minutes: 5\n").empty?)
 check("E16 a fixed label with a trailing newline",
       sh_topics("on: push\njobs:\n  build:\n    runs-on: |\n      self-hosted\n    timeout-minutes: 5\n") == FIXED)
-check("E17 fromJson", sh_topics(sh_wf(%q{"${{ github.event.repository.private && fromJson('[\"self-hosted\"]') || 'ubuntu-26.04' }}"})).empty?)
-check("E18 JSON escape in the array",
-      sh_topics(sh_wf(%q{"${{ github.event.repository.private && fromJSON('[\"self\\\\u002dhosted\"]') || 'ubuntu-26.04' }}"})).empty?)
-check("E19 broken JSON", sh_topics(sh_wf(%q{"${{ github.event.repository.private && fromJSON('[\"self-hosted\"') || 'ubuntu-26.04' }}"})) == UNGATED)
-check("E20 an expression that builds a subset without self-hosted is not seen (limit)",
-      sh_topics(sh_wf(%q{"${{ !github.event.repository.private && fromJSON('[\"linux\"]') || 'ubuntu-26.04' }}"})).empty?)
-check("E21 fallback is self-hosted",
-      sh_topics(sh_wf(%q{"${{ github.event.repository.private && fromJSON('[\"self-hosted\"]') || 'self-hosted' }}"})) == UNGATED)
-check("E21 fallback is a runner label",
-      sh_topics(sh_wf(%q{"${{ github.event.repository.private && fromJSON('[\"self-hosted\"]') || 'linux' }}"})) == UNGATED)
-check("E21 fallback is not a GitHub runner label",
-      sh_topics(sh_wf(%q{"${{ github.event.repository.private && fromJSON('[\"self-hosted\"]') || 'gpu' }}"})) == UNGATED)
+check("E26 a longer name is not the self-hosted label", sh_topics(sh_wf("my-self-hosted-runner")).empty? && sh_topics(sh_wf("self-hosted2")).empty?)
+# 式を含む runs-on は見ない (#822)。round 4 の指摘の、group に式があり labels が固定の値の形も含む
 {
-  "negated" => %q{"${{ !github.event.repository.private && fromJSON('[\"self-hosted\"]') || 'ubuntu-26.04' }}"},
-  "compared" => %q{"${{ github.event.repository.private == true && fromJSON('[\"self-hosted\"]') || 'ubuntu-26.04' }}"},
-  "swapped" => %q{"${{ github.event.repository.private || fromJSON('[\"self-hosted\"]') && 'ubuntu-26.04' }}"},
-  "parenthesized" => %q{"${{ (github.event.repository.private && fromJSON('[\"self-hosted\"]')) || 'ubuntu-26.04' }}"},
-  "extra term" => %q{"${{ github.event.repository.private && fromJSON('[\"self-hosted\"]') || 'ubuntu-26.04' || 'x' }}"},
-  "other context" => %q{"${{ github.event.repository.fork && fromJSON('[\"self-hosted\"]') || 'ubuntu-26.04' }}"},
-  "outside text" => %q{"x ${{ github.event.repository.private && fromJSON('[\"self-hosted\"]') || 'ubuntu-26.04' }}"},
-  "string not array" => %q{"${{ github.event.repository.private && fromJSON('\"self-hosted\"') || 'ubuntu-26.04' }}"},
-  "other function" => %q{"${{ github.event.repository.private && toJSON('[\"self-hosted\"]') || 'ubuntu-26.04' }}"},
+  "the gated form" => GATED,
+  "a folded gated form" => ">-\n      ${{ github.event.repository.private &&\n      fromJSON('[\"self-hosted\"]') || 'ubuntu-26.04' }}",
+  "an ungated expression" => %q{"${{ inputs.x && 'self-hosted' || 'ubuntu-latest' }}"},
+  "a mixed array" => '[self-hosted, "${{ matrix.arch }}"]',
+  "an expression in group with fixed labels" => %q{{ group: "${{ inputs.g }}", labels: [self-hosted] }},
+  "an expression in labels" => %q{{ group: g, labels: ["${{ inputs.l }}"] }},
+  "an expression in a labels array" => %q{{ labels: [linux, "${{ inputs.l }}"] }},
 }.each do |name, value|
-  check("E22 #{name} is not the gated form", sh_topics(sh_wf(value)) == UNGATED)
+  check("expression runs-on is not checked: #{name}", sh_topics(sh_wf(value)).empty?)
 end
-check("E22 array without self-hosted is not gated but has no self-hosted element",
-      sh_topics(sh_wf(%q{"${{ github.event.repository.private && fromJSON('[\"linux\"]') || 'ubuntu-26.04' }}"})).empty?)
-check("E23 matrix value with self-hosted",
-      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [self-hosted, ubuntu-latest]\n")) == UNGATED)
-check("E23 matrix value as a nested list",
-      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [[self-hosted, linux], [ubuntu-latest]]\n")) == UNGATED)
-check("E24 ordinary matrix", sh_topics(sh_wf('"ubuntu-${{ matrix.version }}"', "    strategy:\n      matrix:\n        version: [\"24.04\"]\n        arch: [arm64]\n")).empty?)
-check("E24 a matrix key not referenced by runs-on still has the word (基準どおり出る)",
-      sh_topics(sh_wf('"${{ matrix.os }}"', "    strategy:\n      matrix:\n        os: [ubuntu-latest]\n        runner: [self-hosted]\n")) == UNGATED)
-check("E25 include with self-hosted for the referenced key",
-      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [ubuntu-latest]\n        include:\n          - runner: self-hosted\n")) == UNGATED)
-check("E25 exclude also has the word (基準どおり出る)",
-      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [ubuntu-latest]\n        exclude:\n          - runner: self-hosted\n")) == UNGATED)
-check("E26 value from vars", sh_topics(sh_wf('"${{ vars.runner }}"')).empty?)
-# review の round 1 (must 1): fromJSON が mapping (labels を持つ object) を返す式も、要素を見る
-check("R1 fromJSON object with labels",
-      sh_topics(sh_wf(%q{"${{ fromJSON('{\"labels\":[\"self-hosted\"]}') }}"})) == UNGATED)
-check("R1 fromJSON nested object",
-      sh_topics(sh_wf(%q{"${{ fromJSON('{\"x\":{\"labels\":[[\"self-hosted\"]]}}') }}"})) == UNGATED)
-# review の round 1 (must 2): 単引用の文字列の中の matrix.<key> は参照ではない。index の形 (matrix['key']) は参照
-check("R1 matrix.<key> inside a string literal: strategy has the word (基準どおり出る)",
-      sh_topics(sh_wf(%q{"${{ contains('matrix.runner', 'runner') && 'ubuntu-latest' || 'windows-latest' }}"},
-                      "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
-check("R1 matrix index form is a reference",
-      sh_topics(sh_wf(%q{"${{ matrix['runner'] }}"}, "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
-# review の round 2: 式は 1 回だけ字句に分け、その字句から label の文字列と matrix の参照を決める
-check("R2 a matrix word in another context: strategy has the word (基準どおり出る)",
-      sh_topics(sh_wf(%q{"${{ github.event.client_payload.matrix.runner || 'ubuntu-latest' }}"},
-                      "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
-check("R2 the index key has the word (基準どおり出る)",
-      sh_topics(sh_wf(%q{"${{ matrix['self-hosted'] }}"}, "    strategy:\n      matrix:\n        self-hosted: [ubuntu-latest]\n")) == UNGATED)
-check("R2 }} inside a string literal does not end the expression",
-      sh_topics(sh_wf(%q("${{ contains('}}', 'x') && matrix.runner || 'ubuntu-latest' }}"),
-                      "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
-check("R2 an unreadable expression with self-hosted", sh_topics(sh_wf(%q{"${{ inputs.x @ 'self-hosted' }}"})) == UNGATED)
-check("R2 an unreadable expression without self-hosted", sh_topics(sh_wf(%q{"${{ inputs.x @ 'ubuntu-latest' }}"})).empty?)
-check("R2 a substring literal has the word (基準どおり出る)",
-      sh_topics(sh_wf(%q{"${{ fromJSON(inputs.cfg).runner || 'my-self-hosted-x' }}"})) == UNGATED)
-check("R2 a bare matrix reference reads every key",
-      sh_topics(sh_wf(%q{"${{ fromJSON(toJSON(matrix)).r }}"}, "    strategy:\n      matrix:\n        r: [self-hosted]\n")) == UNGATED)
-check("R2 an unclosed expression is unreadable", sh_topics(sh_wf(%q("${{ 'self-hosted'"))) == UNGATED)
-check("R1 matrix reference outside the expression: strategy has the word (基準どおり出る)",
-      sh_topics(sh_wf(%q{"matrix.runner ${{ inputs.x }}"}, "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
-check("E26 substring is not the self-hosted element", sh_topics(sh_wf("my-self-hosted-runner")).empty? && sh_topics(sh_wf("self-hosted2")).empty?)
-check("E26 a substring in a matrix value has the word (基準どおり出る)",
-      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [my-self-hosted-runner]\n")) == UNGATED)
-check("E26 a substring in an expression literal has the word (基準どおり出る)", sh_topics(sh_wf(%q{"${{ inputs.big && 'my-self-hosted' || 'ubuntu-latest' }}"})) == UNGATED)
-# review の round 3 の 2 件と、語の基準で出る形
-check("R3 a fixed string outside the expression", sh_topics(sh_wf(%q{"self-hosted${{ '' }}"})) == UNGATED)
-check("R3 a dynamic index key has the word (基準どおり出る)",
-      sh_topics(sh_wf(%q{"${{ matrix[format('self-hosted')] }}"}, "    strategy:\n      matrix:\n        x: [ubuntu-latest]\n")) == UNGATED)
-check("R3 a compared value has the word (基準どおり出る)",
-      sh_topics(sh_wf(%q{"${{ matrix.os == 'self-hosted' && 'ubuntu-latest' || 'macos-latest' }}"})) == UNGATED)
-check("R3 an expression without the word anywhere", sh_topics(sh_wf(%q{"${{ matrix.os }}"}, "    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n")).empty?)
-check("R3 the word in upper case", sh_topics(sh_wf(%q{"${{ inputs.x && 'SELF-HOSTED' || 'ubuntu-latest' }}"})) == UNGATED)
-check("R3 a matrix key name has the word (基準どおり出る)",
-      sh_topics(sh_wf('"${{ matrix.r }}"', "    strategy:\n      matrix:\n        r: [ubuntu-latest]\n        self-hosted-note: [x]\n")) == UNGATED)
-f = check_wf(sh_wf(%q{"${{ matrix.os == 'self-hosted' && 'ubuntu-latest' || 'macos-latest' }}"}))[:findings].first
-check("self-hosted-ungated: proposal / medium / 有力 with a decision",
-      [f["kind"], f["severity"], f["confidence"], f["needs_decision"]] == ["proposal", "medium", "有力", true] && !f["decision_reason"].empty?)
+# 式を含む runs-on は、strategy に self-hosted があっても見ない (strategy は読まない。循環する alias でも落ちない)
+check("expression runs-on with a self-hosted matrix is not checked",
+      sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [self-hosted]\n")).empty?)
+check("a self-referencing strategy alias does not crash",
+      file_error(sh_wf('"${{ matrix.r }}"', "    strategy: &s\n      matrix: *s\n")).nil?)
 # E27: reusable workflow を呼ぶ job は見ない (not_problems は残す)
 r = check_wf("on: push\njobs:\n  call:\n    uses: ./.github/workflows/r.yml\n    runs-on: self-hosted\n")
 check("E27 reusable caller is not checked", r[:findings].empty? && r[:not_problems].size == 1)
@@ -348,12 +273,10 @@ f = r[:findings].find { |x| x["fingerprint"].end_with?("#self-hosted-fixed") }
 check("self-hosted-fixed: kind/severity/confidence/dimension/location",
       [f["kind"], f["severity"], f["confidence"], f["dimension"], f["locations"]] == ["debt", "medium", "確証", "ci", [".github/workflows/ci.yml:3"]])
 check("self-hosted-fixed: no decision needed", f["needs_decision"] == false && f["decision_reason"] == "")
-# E30: label と式の文字列は、どの欄にも載せない
+# E30: label の文字列は、どの欄にも載せない
 marker = "zz-marker-label-77"
 r = check_wf(sh_wf("[self-hosted, #{marker}]"))
 check("E30 fixed: label is not echoed", sh_topics(sh_wf("[self-hosted, #{marker}]")) == FIXED && !JSON.generate(r).include?(marker))
-r = check_wf(sh_wf(%Q{"${{ inputs.x && '#{marker}' || 'self-hosted' }}"}))
-check("E30 ungated: expression is not echoed", fps(r).any? { |fp| fp.end_with?("#self-hosted-ungated") } && !JSON.generate(r).include?(marker))
 
 # ---- run の記録の判定 (evaluate_events。network なし) ----
 

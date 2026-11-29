@@ -290,8 +290,8 @@ runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux"
   で、この式が上の 3 つの label を選ぶことを確かめました (job の API の `labels`)。`schedule`、fork からの PR、
   `pull_request_target` は確かめていません。`github.event.repository.private` が読めない event では、式は `||` の後を選ぶ
   はずです。
-- `personal-ci-check` の `self-hosted-fixed` と `self-hosted-ungated` が、この形でない書き方を所見にします
-  ([ci-check.md](ci-check.md))。式は書き換えの手間を減らすためのもので、守りの本体は public の repo に runner を登録しない
+- `personal-ci-check` の `self-hosted-fixed` が、式を含まずに self-hosted を選ぶ書き方を所見にします ([ci-check.md](ci-check.md))。
+  この形でない式を見つける規則は #822 で決めます。式は書き換えの手間を減らすためのもので、守りの本体は public の repo に runner を登録しない
   ことです (fork の PR は workflow を書き換えられる)。
 
 ## 公開に切り替えるとき

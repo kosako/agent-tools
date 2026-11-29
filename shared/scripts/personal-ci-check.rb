@@ -19,10 +19,7 @@
 # - self-hosted-fixed (debt / medium、#803): job の `runs-on` が式を含まず、self-hosted の runner を選ぶ (`self-hosted` の
 #   label を含むか、personal-ci-runner の runner の label (self-hosted・linux・arm64) の部分集合)。public に切り替えると、
 #   他人の PR の job が手元の runner で動きうる。
-# - self-hosted-ungated (proposal / medium、判断が要る、#803): job の `runs-on` が式を含み、公開範囲で選ぶ決まった形
-#   (private なら fromJSON の self-hosted の label の配列、そうでなければ GitHub の runner の label) でなく、その job の
-#   runs-on の値か strategy に `self-hosted` の語 (大文字小文字を区別しない部分一致) がある。式の中身は読まない (読まずに
-#   当てると変わった書き方で必ず反例が出るため)。self-hosted を選ぶかは人が確かめる。runs-on の値は出力に載せない。
+#   式を含む runs-on (group を含むどこかに `${{` がある) は見ない (式の規則は #822)。
 #
 # 出力に載せる file の名前と job の名前は、規則の形 (SAFE_FILE_RE / JOB_ID_RE) に合うものだけ。repo の中の他の
 # 文字列 (`uses:` の値など) は出さない (所見は public な Issue の材料になる)。
@@ -57,7 +54,6 @@ require "date"
 require "digest"
 require "json"
 require "open3"
-require "strscan"
 require "time"
 require "yaml"
 
@@ -93,9 +89,6 @@ module CiCheck
   # (配列の label は、全部の label を持つ runner だけが取る。GitHub の docs)。
   RUNNER_LABELS = %w[self-hosted linux arm64].freeze
   SELF_HOSTED = "self-hosted"
-  # 決まった形の式の fallback (`||` の後) に使える、GitHub の runner の label の形。
-  HOSTED_LABEL_RE = /\A(?:ubuntu|windows|macos)-[a-z0-9.-]+\z/i.freeze
-  PRIVATE_PATH = "github.event.repository.private"
   RUNS_ON_KEYS = %w[group labels].freeze
   PRESCAN = "未実施 (決まった規則の検査で、下調べは要らない)"
 
@@ -986,23 +979,16 @@ module CiCheck
 
   # ---- self-hosted の規則 (#803) ----------------------------------------------------------------------------------
 
-  # job の runs-on が self-hosted の runner を選びうるか。:fixed (式を含まない) / :ungated (式を含み、決まった形でない) /
-  # nil。runs-on の形が違えば FileError (GitHub も受け付けない形)。判定は load した後の値で行う (anchor・引用・折り返しの
-  # scalar は同じ値になる)。値の前後の空白と改行は除く。
+  # job の runs-on が、式を含まずに self-hosted の runner を選ぶか。:fixed / nil。runs-on の形が違えば FileError (GitHub も
+  # 受け付けない形)。runs-on のどこか (group を含む) に式 (`${{`) があれば見ない (式の規則は #822)。判定は load した後の
+  # 値で行う (anchor・引用・折り返しの scalar は同じ値になる)。値の前後の空白と改行は除く。
   def self_hosted_topic(job)
     return nil unless job.key?("runs-on")
 
     labels = runs_on_labels(job["runs-on"])
-    return nil if labels.nil?
+    return nil if runs_on_expression?(job["runs-on"]) || labels.nil?
 
-    labels = labels.map(&:strip)
-    if labels.any? { |label| label.include?("${{") }
-      return nil if labels.length == 1 && gated_expression?(labels.first)
-      return :ungated if self_hosted_word?(labels) || self_hosted_word?(job["strategy"])
-
-      return nil
-    end
-    labels = labels.reject(&:empty?).map(&:downcase)
+    labels = labels.map(&:strip).reject(&:empty?).map(&:downcase)
     # 空の組 (`[]`・空の文字列) は runner を選ぶ形ではないので、部分集合の規則を当てない
     return nil if labels.empty?
     return :fixed if labels.include?(SELF_HOSTED) || (labels - RUNNER_LABELS).empty?
@@ -1033,106 +1019,31 @@ module CiCheck
     end
   end
 
-  # 値 (文字列・配列・mapping の key と値) のどこかに `self-hosted` の語 (大文字小文字を区別しない部分一致) があるか。
-  def self_hosted_word?(value)
+  # runs-on の値 (文字列・配列の要素・mapping の group と labels) のどこかに式 (`${{`) があるか。runs_on_labels で形を
+  # 確かめた後に呼ぶ (形が違えば先に FileError)。
+  def runs_on_expression?(value)
     case value
-    when String then value.downcase.include?(SELF_HOSTED)
-    when Array then value.any? { |item| self_hosted_word?(item) }
-    when Hash then value.any? { |key, item| self_hosted_word?(key) || self_hosted_word?(item) }
+    when String then value.include?("${{")
+    when Array then value.any? { |item| runs_on_expression?(item) }
+    when Hash then value.values.any? { |item| runs_on_expression?(item) }
     else false
     end
   end
 
-  # ---- 決まった形の照合のための字句分け ----
-
-  # 文字列の中の式 (`${{ … }}`) を字句に分ける。{ exprs: [式ごとの字句の配列], outside: 式の外の文字, readable: 読めたか }。
-  # 単引用の文字列の中の `}}` は文字列の一部。知らない文字があれば readable は false。
-  def read_expressions(text)
-    scanner = StringScanner.new(text)
-    exprs = []
-    outside = +""
-    until scanner.eos?
-      unless scanner.scan(/\$\{\{/)
-        outside << scanner.getch
-        next
-      end
-      tokens = []
-      loop do
-        scanner.skip(/\s+/)
-        return { exprs: exprs, outside: outside, readable: false } if scanner.eos?
-        break if scanner.scan(/\}\}/)
-
-        token = next_token(scanner)
-        return { exprs: exprs, outside: outside, readable: false } if token.nil?
-
-        tokens << token
-      end
-      exprs << tokens
-    end
-    { exprs: exprs, outside: outside, readable: true }
-  end
-
-  # GitHub の式の字句: 単引用の文字列 (`''` は `'` 1 つ)、演算子と括弧、数、名前と property の path、呼び出しの後の
-  # property。ほかは nil。
-  def next_token(scanner)
-    if scanner.scan(/'((?:[^']|'')*)'/)
-      [:str, scanner[1].gsub("''", "'")]
-    elsif scanner.scan(/==|!=|<=|>=|&&|\|\||[()\[\],!<>]/)
-      [:op, scanner.matched]
-    elsif scanner.scan(/-?(?:0x[0-9A-Fa-f]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/)
-      [:num, scanner.matched]
-    elsif scanner.scan(/[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:[A-Za-z_][A-Za-z0-9_-]*|\*))*/)
-      [:word, scanner.matched]
-    elsif scanner.scan(/\.(?:[A-Za-z_][A-Za-z0-9_-]*|\*)/)
-      [:prop, scanner.matched]
-    end
-  end
-
-  # 決まった形: 値の全体が 1 つの式 `${{ github.event.repository.private && fromJSON('<JSON の文字列の配列>') ||
-  # '<GitHub の runner の label>' }}` だけ。字句の並びを照合する (字句の間の空白は問わない。関数名は大文字小文字を区別
-  # しない)。`!`・`==`・括弧・余計な項は字句の並びが合わないので、決まった形にならない。
-  def gated_expression?(text)
-    read = read_expressions(text)
-    return false unless read[:readable] && read[:exprs].length == 1 && read[:outside].strip.empty?
-
-    tokens = read[:exprs].first
-    return false unless tokens.length == 8
-
-    path, op_and, function, open, array, close, op_or, fallback = tokens
-    return false unless path == [:word, PRIVATE_PATH] && op_and == [:op, "&&"] && function[0] == :word &&
-                        function[1].casecmp?("fromJSON") && open == [:op, "("] && array[0] == :str &&
-                        close == [:op, ")"] && op_or == [:op, "||"] && fallback[0] == :str
-
-    labels = JSON.parse(array[1])
-    # 配列に self-hosted が無くても所見にはならない (fallback は GitHub の runner の label で、self-hosted の要素がどこにも無い)
-    return false unless labels.is_a?(Array) && !labels.empty? && labels.all? { |label| label.is_a?(String) }
-
-    fallback[1].match?(HOSTED_LABEL_RE)
-  rescue JSON::ParserError
-    false
-  end
-
-  def self_hosted_finding(path, location, id, topic)
-    fixed = topic == :fixed
-    name = fixed ? "self-hosted-fixed" : "self-hosted-ungated"
+  def self_hosted_finding(path, location, id, _topic)
     {
-      "fingerprint" => "#{path}@#{id}##{name}",
+      "fingerprint" => "#{path}@#{id}#self-hosted-fixed",
       "dimension" => "ci",
-      "kind" => fixed ? "debt" : "proposal",
+      "kind" => "debt",
       "severity" => "medium",
-      "confidence" => fixed ? "確証" : "有力",
+      "confidence" => "確証",
       "locations" => [location],
-      "claim" => fixed ? "job `#{id}` が、公開範囲によらず self-hosted の runner を選ぶ。" :
-                         "job `#{id}` の runs-on の式が、公開範囲で選ぶ決まった形でなく、self-hosted の runner を選びうる。",
-      "evidence" => if fixed
-                      "#{path} の jobs.#{id}.runs-on が式を含まず、self-hosted の label を含むか、personal-ci-runner の runner の label (self-hosted・linux・arm64) の部分集合になる。"
-                    else
-                      "#{path} の jobs.#{id}.runs-on が式を含み、公開範囲で選ぶ決まった形でなく、その job の runs-on の値か strategy に self-hosted の語がある (式の中身は評価していない)。"
-                    end,
+      "claim" => "job `#{id}` が、公開範囲によらず self-hosted の runner を選ぶ。",
+      "evidence" => "#{path} の jobs.#{id}.runs-on が式を含まず、self-hosted の label を含むか、personal-ci-runner の runner の label (self-hosted・linux・arm64) の部分集合になる。",
       "impact" => "repo を public に切り替えると、他人の PR の job が手元の machine の self-hosted の runner で動きうる。private の間も、公開の前に書き換えを忘れると同じになる。",
       "recommendation" => "jobs.#{id}.runs-on を、公開範囲で選ぶ決まった形の式にする (docs/ci-runner.md の「workflow の書き方」。private なら fromJSON の self-hosted の label の配列、そうでなければ GitHub の runner の label)。",
-      "needs_decision" => !fixed,
-      "decision_reason" => fixed ? "" : "式の中身は評価していないので、public のときに self-hosted の runner を選ぶかは、式を読んで確かめる (比べる値や参照しない matrix の値に self-hosted の語があるだけのこともある)。",
+      "needs_decision" => false,
+      "decision_reason" => "",
     }
   end
 
