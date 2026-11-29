@@ -61,6 +61,12 @@ module CiRunner
   DEFAULT_POLL_SECONDS = 40
   POLL_RANGE = (1..40).freeze
   VISIBILITY_TIMEOUT_SECONDS = 20
+  # 動いている間の確かめで公開範囲を判定できないとき (#824): 確かめ直すまでの秒と、止めるまで許す秒。許す秒は env の
+  # AGENT_TOOLS_CI_RUNNER_UNKNOWN_SECONDS で縮められる (延ばせない)
+  UNKNOWN_ENV = "AGENT_TOOLS_CI_RUNNER_UNKNOWN_SECONDS"
+  UNKNOWN_RETRY_SECONDS = 10
+  UNKNOWN_GIVE_UP_SECONDS = 120
+  UNKNOWN_RANGE = (1..120).freeze
   STOP_SECONDS = 10
   # 検知から戻るまでの期限 (秒)。docker stop (失敗したら docker kill) を STOP_RETRY_SECONDS ごとに繰り返し、期限の
   # ABANDON_SECONDS 前になっても container が終わらなければ docker の client を止める
@@ -264,9 +270,9 @@ module CiRunner
   # 不変条件」): runner の登録か container が残りうるなら、記録が残る。
   def run_once(config, repo, state, out)
     install_traps
-    vis = visibility(repo, interruptible: true)
+    vis, failure, = check_visibility(repo, interruptible: true)
     unless vis == "private"
-      out.puts "once: #{repo}: #{vis} なので runner を作りません"
+      out.puts "once: #{repo}: #{vis}#{failure ? " (#{failure})" : ''} なので runner を作りません"
       return EXIT_NOT_OK
     end
 
@@ -330,8 +336,8 @@ module CiRunner
     end
 
     out.puts "once: #{repo}: runner を起動します (#{record['name']})"
-    status = run_container(config, repo, ctx, jit)
-    out.puts "once: #{repo}: #{status_label(status, record)}"
+    status = run_container(config, repo, ctx, jit, out)
+    out.puts "once: #{repo}: #{status_label(status, record, ctx)}"
     result = settle(record, state, alive: ctx[:alive], deleted: ctx[:deleted])
     report_settle(result, record, out)
     # job を終えた JIT の runner は GitHub の側で消えるので、名前で見つからずに記録を残した場合 (10 分後に cleanup が外す) も成功
@@ -344,16 +350,19 @@ module CiRunner
     return "runner を作れませんでした" if jit.nil?
     return "JIT の設定の形が違います" unless jit.match?(JIT_RE)
 
-    vis = visibility(repo, interruptible: true)
+    vis, failure, = check_visibility(repo, interruptible: true)
     return "止める signal を受けました" if interrupted?
-    return "作った直後の確かめで private でなくなったので止めます" unless vis == "private"
+    return "作った直後の確かめで public だったので止めます" if vis == "public"
+    return "作った直後の確かめで公開範囲を確かめられなかったので止めます (#{failure})" unless vis == "private"
 
     nil
   end
 
-  def status_label(status, record)
+  def status_label(status, record, ctx = {})
     { started: "container が終わりました", start_failed: "container を起動できませんでした",
-      made_public: "private でなくなったので container を止めました",
+      made_public: "public を示す返事が返ったので container を止めました",
+      visibility_unknown: "公開範囲を #{unknown_give_up_seconds} 秒のあいだ確かめられなかったので container を止めました " \
+                          "(最後は #{ctx[:last_failure]})",
       interrupted: "signal を受けたので container を止めました",
       client_lost: "docker の client だけが終わったので container を止めました",
       stop_failed: "container が止まったと確かめられませんでした (動いていれば docker で手で止めてください: " \
@@ -361,9 +370,10 @@ module CiRunner
   end
 
   # container を起動し、終わるまで待つ。JIT の設定は stdin で渡す。戻り値: :started / :start_failed / :made_public /
-  # :interrupted / :client_lost (どれも container は終わっている) / :stop_failed (止まったと確かめられない)。docker を
-  # 起動できなかったときだけ :start_failed にする (起動の後の失敗は例外の受け口に任せ、container を止めてから後片付けをする)。
-  def run_container(config, repo, ctx, jit)
+  # :visibility_unknown / :interrupted / :client_lost (どれも container は終わっている) / :stop_failed (止まったと確かめられ
+  # ない)。docker を起動できなかったときだけ :start_failed にする (起動の後の失敗は例外の受け口に任せ、container を止めてから
+  # 後片付けをする)。
+  def run_container(config, repo, ctx, jit, out = nil)
     reader, writer = IO.pipe
     record = ctx[:record]
     begin
@@ -396,7 +406,7 @@ module CiRunner
       end
     end
     begin
-      wait_container(config, repo, ctx)
+      wait_container(config, repo, ctx, out: out)
     ensure
       # client が読まないまま終わったときは、書き込みで止まった thread を終わらせる
       unless feeder.join(1)
@@ -406,11 +416,17 @@ module CiRunner
     end
   end
 
-  # container が終わるまで待つ。検知 (signal を受けた、private と確かめられない、docker の client だけが終わった) があれば、
-  # 止める (docs の「止めるときの時間」): 検知の時点で期限を決め (detect!)、登録を消すのを別の thread で、container を止めるのを同時に始める。
-  def wait_container(config, repo, ctx)
+  # container が終わるまで待つ。検知 (signal を受けた、public を示す返事が返った、公開範囲を判定できない状態が続いた、docker
+  # の client だけが終わった) があれば、止める (docs の「止めるときの時間」): 検知の時点で期限を決め (detect!)、登録を消すのを
+  # 別の thread で、container を止めるのを同時に始める。
+  # 判定できない答え (#824): 1 回では止めず、答えを受けてから確かめ直しの間で確かめ直す。止めるのは、判定できない答えが 2 回
+  # 以上続き、続いた最初の確かめを始めてから許す秒がたった後の、判定できない答えを受けたとき。間に private が返れば数え直す。
+  def wait_container(config, repo, ctx, out: nil)
     pid = ctx[:pid]
     next_poll = now + poll_seconds
+    # 判定できない答えが続いているとき、その最初の確かめを始めた時刻と、続いた数
+    unknown_since = nil
+    unknown_count = 0
     loop do
       _, status = Process.waitpid2(pid, Process::WNOHANG)
       if status
@@ -424,9 +440,28 @@ module CiRunner
       if interrupted?
         reason = :interrupted
       elsif now >= next_poll
-        next_poll = now + poll_seconds
-        vis = visibility(repo, interruptible: true, timeout: VISIBILITY_TIMEOUT_SECONDS)
-        reason = interrupted? ? :interrupted : (vis == "private" ? nil : :made_public)
+        started = now
+        vis, failure, hint = check_visibility(repo, interruptible: true, timeout: VISIBILITY_TIMEOUT_SECONDS)
+        if interrupted?
+          reason = :interrupted
+        elsif vis == "private"
+          unknown_since = nil
+          unknown_count = 0
+          next_poll = now + poll_seconds
+        elsif vis == "public" || hint
+          reason = :made_public
+        else
+          unknown_since ||= started
+          unknown_count += 1
+          ctx[:last_failure] = failure
+          if unknown_count >= 2 && now - unknown_since >= unknown_give_up_seconds
+            reason = :visibility_unknown
+          else
+            wait = unknown_retry_seconds
+            say_quietly(out, "once: #{repo}: 公開範囲を確かめられませんでした (#{failure})。#{wait} 秒後に確かめ直します")
+            next_poll = now + wait
+          end
+        end
       end
       return stop_on_detection(config, ctx, reason) if reason
 
@@ -716,16 +751,24 @@ module CiRunner
   # 公開範囲。private と public は、private・visibility・full_name の 3 つがそろったときだけ。ほかは unknown。
   # interruptible なら、signal を受けた時点で gh を止める (unknown になる)。
   def visibility(repo, interruptible: false, timeout: CHILD_TIMEOUT_SECONDS)
-    data, code = gh_get("repos/#{repo}", interruptible: interruptible, timeout: timeout)
-    return "unknown" unless code == :ok && data.is_a?(Hash)
-    return "unknown" unless data["full_name"].is_a?(String) && data["full_name"].casecmp?(repo)
+    check_visibility(repo, interruptible: interruptible, timeout: timeout).first
+  end
+
+  # 公開範囲と、判定の補い。戻り値: [private / public / unknown, 失敗の種類 (unknown のときだけ), public を示す値があるか]。
+  # public を示す値は、返事の private が false か visibility が public のこと (名前や組がそろわなくても見る。#824 の F1)。
+  def check_visibility(repo, interruptible: false, timeout: CHILD_TIMEOUT_SECONDS)
+    data, code, failure = gh_get("repos/#{repo}", interruptible: interruptible, timeout: timeout)
+    return ["unknown", failure || "返事の形が違う", false] unless code == :ok && data.is_a?(Hash)
+
+    hint = data["private"] == false || data["visibility"] == "public"
+    return ["unknown", "返事の名前が違う", hint] unless data["full_name"].is_a?(String) && data["full_name"].casecmp?(repo)
 
     if data["private"] == true && data["visibility"] == "private"
-      "private"
+      ["private", nil, false]
     elsif data["private"] == false && data["visibility"] == "public"
-      "public"
+      ["public", nil, true]
     else
-      "unknown"
+      ["unknown", "返事の形が違う", hint]
     end
   end
 
@@ -751,27 +794,38 @@ module CiRunner
     gh_call(*args, interruptible: interruptible, timeout: timeout)
   end
 
-  # gh api を呼ぶ。戻り値: [JSON か nil, :ok / :not_found / :failed / :aborted (止めた・期限切れ・起動できない)]。
-  # gh の出力と error の本文は外に出さない。
-  def gh_call(*args, stdin: "", interruptible: false, timeout: CHILD_TIMEOUT_SECONDS)
-    stdout, stderr, status = run_child(["gh", "api", "--hostname", HOST, *args], stdin: stdin, interruptible: interruptible,
-                                                                                timeout: timeout)
-    return [nil, :aborted] if status.nil?
-    return [nil, stderr.include?("(HTTP 404)") ? :not_found : :failed] unless status.success?
-    return [nil, :ok] if stdout.strip.empty?
+  # run_child が status を返さなかった理由の、出力に載せる言い方 (#824)
+  CHILD_FAILURES = { timeout: "gh が期限までに終わらない", interrupted: "signal で gh を止めた",
+                     start: "gh を起動できない", unread: "gh の出力が閉じない" }.freeze
 
-    [JSON.parse(stdout.scrub), :ok]
+  # gh api を呼ぶ。戻り値: [JSON か nil, :ok / :not_found / :failed / :aborted (止めた・期限切れ・起動できない), 失敗の種類]。
+  # 失敗の種類は、出力に載せてよい決まった言い方 (gh の exit code・HTTP 404・期限切れなど。成功なら nil)。gh の出力と error
+  # の本文は外に出さない。
+  def gh_call(*args, stdin: "", interruptible: false, timeout: CHILD_TIMEOUT_SECONDS)
+    stdout, stderr, status, why = run_child(["gh", "api", "--hostname", HOST, *args], stdin: stdin,
+                                                                                    interruptible: interruptible, timeout: timeout)
+    return [nil, :aborted, CHILD_FAILURES.fetch(why)] if status.nil?
+    unless status.success?
+      exited = status.exitstatus ? "gh の exit #{status.exitstatus}" : "gh が signal で終わった"
+      return [nil, :not_found, "#{exited} (HTTP 404)"] if stderr.include?("(HTTP 404)")
+
+      return [nil, :failed, exited]
+    end
+    return [nil, :ok, nil] if stdout.strip.empty?
+
+    [JSON.parse(stdout.scrub), :ok, nil]
   rescue JSON::ParserError
-    [nil, :failed]
+    [nil, :failed, "返事が JSON でない"]
   end
 
-  # 子 process を起動し、stdout・stderr・status を返す。timeout 秒を過ぎたとき、または interruptible で signal を受けた
-  # ときは、子を止めて (TERM → 5 秒 → KILL。検知の後は、この猶予も期限までの残りで切る) status を nil にする。起動できない、
-  # 子が終わった後も出力が閉じない (READ_GRACE_SECONDS) ときも、status は nil。検知の後は、timeout を検知の期限までの残りで
-  # 切る。残りが無ければ起動しない。
+  # 子 process を起動し、stdout・stderr・status と、status が nil のときの理由を返す。timeout 秒を過ぎたとき、または
+  # interruptible で signal を受けたときは、子を止めて (TERM → 5 秒 → KILL。検知の後は、この猶予も期限までの残りで切る)
+  # status を nil にする。起動できない、子が終わった後も出力が閉じない (READ_GRACE_SECONDS) ときも、status は nil。
+  # 理由は :timeout (期限切れ) / :interrupted (signal で止めた) / :start (起動できない・入出力の失敗) / :unread (出力が
+  # 閉じない)。検知の後は、timeout を検知の期限までの残りで切る。残りが無ければ起動しない (:timeout)。
   def run_child(cmd, stdin: "", timeout: CHILD_TIMEOUT_SECONDS, interruptible: false)
     timeout = [timeout, remaining].min if @deadline
-    return ["", "", nil] if timeout <= 0
+    return ["", "", nil, :timeout] if timeout <= 0
 
     Open3.popen3(*cmd) do |input, output, error, thread|
       track_child(thread.pid, true)
@@ -794,23 +848,24 @@ module CiRunner
         until thread.join(0.1)
           next unless now >= deadline || (interruptible && interrupted?)
 
+          why = interruptible && interrupted? ? :interrupted : :timeout
           stop_child(thread)
           feeder.join(1)
           readers.each { |r| r.join(1) }
-          return ["", "", nil]
+          return ["", "", nil, why]
         end
         feeder.join(1)
         # 子が終わった後も出力が閉じない (孫が pipe を持ち続ける) ときは、待ち続けずに失敗として扱う
         until_time = now + READ_GRACE_SECONDS
-        return ["", "", nil] unless readers.all? { |r| r.join([until_time - now, 0].max) }
+        return ["", "", nil, :unread] unless readers.all? { |r| r.join([until_time - now, 0].max) }
 
-        [readers[0].value.to_s, readers[1].value.to_s, thread.value]
+        [readers[0].value.to_s, readers[1].value.to_s, thread.value, nil]
       ensure
         track_child(thread.pid, false)
       end
     end
   rescue SystemCallError, IOError
-    ["", "", nil]
+    ["", "", nil, :start]
   end
 
   # TERM から KILL までは 5 秒。検知の後は期限までの残りで切る (下限 1 秒。検知の期限を延ばさない)。
@@ -1166,6 +1221,32 @@ module CiRunner
     POLL_RANGE.cover?(seconds) ? seconds : DEFAULT_POLL_SECONDS
   rescue ArgumentError
     DEFAULT_POLL_SECONDS
+  end
+
+  # 判定できない状態を許す秒 (#824)。env で 1〜120 秒に縮められる。空・数でない・範囲の外は 120 秒 (延ばせない)。
+  def unknown_give_up_seconds
+    value = ENV[UNKNOWN_ENV].to_s
+    return UNKNOWN_GIVE_UP_SECONDS if value.empty?
+
+    seconds = Integer(value, 10)
+    UNKNOWN_RANGE.cover?(seconds) ? seconds : UNKNOWN_GIVE_UP_SECONDS
+  rescue ArgumentError
+    UNKNOWN_GIVE_UP_SECONDS
+  end
+
+  # 判定できない答えを受けてから、次の確かめを始めるまでの秒。確かめの間隔を縮めたときは、短い方。
+  def unknown_retry_seconds
+    [UNKNOWN_RETRY_SECONDS, poll_seconds].min
+  end
+
+  # 見張りの途中の 1 行。書けなくても見張りを続ける (出力の失敗で job を止めない)。
+  def say_quietly(out, line)
+    return if out.nil?
+
+    out.puts line
+    out.flush if out.respond_to?(:flush)
+  rescue IOError, SystemCallError
+    nil
   end
 
   def now

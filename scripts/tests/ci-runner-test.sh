@@ -32,7 +32,8 @@ image="ghcr.io/actions/actions-runner@sha256:$(printf '%064d' 0 | tr 0 a)"
 #   list-delay・delete-delay: 一覧・DELETE の前に待つ秒      vis-seq の hang は 90 秒返らない
 #   mode-delete の fail-once: 1 回だけ失敗する      ignore-term: TERM を無視する (KILL でだけ止まる)
 #   mode-delete の hang-once: 1 回だけ返らない。入った目印に delete-hung を置く (test は時間でなく目印を待つ)
-#   vis-seq: 呼び出しごとの公開範囲 (private / public / mixed / garbage / fail / hang)。最後の行を繰り返す
+#   vis-seq: 呼び出しごとの公開範囲 (private / public / mixed / garbage / partial / notfound / public-renamed /
+#            private-renamed / slow-fail (2 秒待ってから失敗) / fail / hang)。最後の行を繰り返す
 #   chmod-state-on-post: POST の後に state の dir を書けなくする (記録を消せない形)
 # 入った分岐を、時刻つきで events.log に書く (VIS <結果>・VIS-HANG・POST・POST-MODE <形>・POST-RESPONSE <返す返事の形>・LIST <形>・LIST-HANG・
 # LIST-DELAY・LIST-LAG・DELETE <id>・DELETE-DELAY・DELETE-MODE <形>・DELETE-FAILED-ONCE・IGNORE-TERM・VIS-NAME <返事の full_name>)。
@@ -81,6 +82,14 @@ if method == "GET" && path.match?(%r{\Arepos/[^/]+/[^/]+\z})
   when "public" then puts JSON.generate("full_name" => full, "private" => false, "visibility" => "public")
   when "mixed" then puts JSON.generate("full_name" => full, "private" => true, "visibility" => "public")
   when "garbage" then puts "not json"
+  # #824: 値の欠けた返事 (public を示す値が無い)、404、名前の違う public と private (rename の後の redirect の形)
+  when "partial" then puts JSON.generate("full_name" => full, "private" => true)
+  when "notfound" then http_error(404, "Not Found")
+  when "slow-fail"
+    sleep 2
+    http_error(500, "Server Error")
+  when "public-renamed" then puts JSON.generate("full_name" => "#{full}-renamed", "private" => false, "visibility" => "public")
+  when "private-renamed" then puts JSON.generate("full_name" => "#{full}-renamed", "private" => true, "visibility" => "private")
   when "hang"
     event.call("VIS-HANG") # 返らない分岐に入った印 (test は、これを待ってから TERM を送る)
     sleep 90
@@ -276,7 +285,7 @@ reset() {
 run() {
   rc=0
   env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
-    AGENT_TOOLS_CI_RUNNER_POLL_SECONDS="${poll:-40}" GH_REPO= GH_HOST= \
+    AGENT_TOOLS_CI_RUNNER_POLL_SECONDS="${poll:-40}" AGENT_TOOLS_CI_RUNNER_UNKNOWN_SECONDS="${unknown:-}" GH_REPO= GH_HOST= \
     "$real_ruby" "$src" "$@" > "$tmp/out" 2> "$tmp/err" < /dev/null || rc=$?
 }
 expect_rc() { # $1=期待する exit  $2=case
@@ -501,7 +510,8 @@ start_once() {
   wait_for=$1
   shift
   env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
-    AGENT_TOOLS_CI_RUNNER_POLL_SECONDS="${poll:-40}" GH_REPO= GH_HOST= TEST_MARKER="${test_marker:-}" \
+    AGENT_TOOLS_CI_RUNNER_POLL_SECONDS="${poll:-40}" AGENT_TOOLS_CI_RUNNER_UNKNOWN_SECONDS="${unknown:-}" GH_REPO= GH_HOST= \
+    TEST_MARKER="${test_marker:-}" \
     RAISE_MARKER="$tmp/gh/raised" \
     "$real_ruby" "$@" once kosako/prism > "$tmp/out" 2> "$tmp/err" < /dev/null &
   bg=$!
@@ -738,30 +748,45 @@ ruby -e '
 [ -z "$(ls "$state" | grep '\.json$' || true)" ] || fail "M14: the record must be removed (this process deleted the registration)"
 reached M14 docker:stop docker:kill "gh:DELETE 4242"
 converge M14
-# M15・M16・M17: 動いている間の確かめが public / 失敗 / 形の違う返事 -> 止めて消す
+# M15・M17: 動いている間の確かめが public / public を示す値のある形の違う返事 (mixed) -> 判定できない状態を許す秒を待たずに、
+# すぐ止めて消す (#824 の Q1・F1)。失敗 (M16) は、#824 の case (V-E…) が見る
 # (sh では `VAR=x 関数` の代入が関数の後も残るので、poll と short は代入してから戻す)
 poll=1
-for v in public fail mixed; do
+for v in public mixed; do
   reset
   printf '30\n' > "$tmp/docker/run-seconds"
   printf 'private\nprivate\n%s\n' "$v" > "$tmp/gh/vis-seq"
+  t0=$(now_s)
   run_case "M15 $v" none
+  ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
+    abort "M15: a public answer must stop at once (took #{took.round(1)}s)" unless took < 15' -- "$t0" || fail "M15 $v: timing"
   expect_rc 1 "M15 $v"
+  case $(cat "$tmp/out") in *"public を示す返事が返ったので container を止めました"*) ;; *) fail "M15 $v: unexpected output: $(cat "$tmp/out")" ;; esac
   ls "$tmp/docker" | grep -q '^stop-' || fail "M15 $v: the container must be stopped"
   reached "M15 $v" "gh:VIS $v" docker:stop
   converge "M15 $v"
 done
-# M22: 動いている間の確かめが返らない -> 20 秒で切って止める (検知まで 1 + 20 秒。60 秒待たない)
+# M22: 動いている間の確かめが返らない -> 1 回ずつ 20 秒で切る。1 回の期限切れでは止めず、2 回目の期限切れで止める。
+# 判定できない状態を許す秒を 25 秒に縮める。数え始めは 1 回目の確かめを始めた時 (1 秒) なので、2 回目の答え (42 秒) で
+# 25 秒を過ぎて止まる (答えを受けた時から数えると、3 回目の 63 秒まで止まらない)。60 秒の期限ごとは待たない
+unknown=25
 reset
 printf '90\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nhang\n' > "$tmp/gh/vis-seq"
 t0=$(now_s)
 run_case M22 none
 ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
-  abort "M22: a hanging check must be cut at 20 seconds (took #{took.round(1)}s)" unless took < 40' -- "$t0" || fail "M22: timing"
+  abort "M22: each hanging check must be cut at 20 seconds, and one timeout must not stop (took #{took.round(1)}s)" unless took > 40 && took < 60' \
+  -- "$t0" || fail "M22: timing"
 expect_rc 1 "M22"
+[ "$(grep -c -F -e ' VIS-HANG' "$tmp/gh/events.log")" -eq 2 ] || fail "M22: the second hanging check must be the one that stops"
+[ "$(grep -c -F -e '公開範囲を確かめられませんでした (gh が期限までに終わらない)' "$tmp/out")" -eq 1 ] ||
+  fail "M22: the first timeout must be reported once: $(cat "$tmp/out")"
+case $(cat "$tmp/out") in *"公開範囲を 25 秒のあいだ確かめられなかったので container を止めました (最後は gh が期限までに終わらない)"*) ;;
+  *) fail "M22: unexpected output: $(cat "$tmp/out")" ;; esac
 reached M22 "gh:VIS-HANG" docker:stop
 converge M22
+unknown=
 poll=
 # M18: JIT を作った直後の確かめで public -> container を起動せず、名前で消す
 reset
@@ -1614,6 +1639,234 @@ ruby -e '
   end
 ' -- "$src" "$state" "$n1" || fail "A-E29: a record replaced or removed before the lock"
 
+# ---- 公開範囲を判定できないとき (#824) ----------------------------------------------------------------------------------
+# case の ID は、#824 の期待値の表 (V-E01〜V-E30) と同じ番号。動いている間の確かめで判定できない答えは、1 回では止めず、
+# 確かめ直す。判定できない答えが 2 回以上続き、続いた最初の確かめを始めてから許す秒がたったら止める。public を示す返事は
+# すぐ止める。確かめの間隔は 1 秒に縮める (判定できないときの確かめ直しも 1 秒になる)
+poll=1
+out_count() { # $1=出力にあるはずの語。その行の数
+  grep -c -F -e "$1" "$tmp/out" || true
+}
+no_stop_line() { # $1=case。container を止めた行が無い
+  if grep -F -e "container を止めました" "$tmp/out" >/dev/null; then fail "$1: the container must not be stopped: $(cat "$tmp/out")"; fi
+}
+# V-E16・V-E25: 判定できない答えが 1 回だけで、次に private -> 止めずに続け、container が自分で終わって exit 0
+reset
+printf '4\n' > "$tmp/docker/run-seconds"
+printf 'private\nprivate\nfail\nprivate\n' > "$tmp/gh/vis-seq"
+run once kosako/prism
+expect_rc 0 V-E16
+[ "$(out_count '公開範囲を確かめられませんでした (gh の exit 1)。1 秒後に確かめ直します')" -eq 1 ] ||
+  fail "V-E16: one failed check must be reported once: $(cat "$tmp/out")"
+no_stop_line V-E16
+reached V-E16 "gh:VIS fail" "dockerlog:EXIT 0"
+converge V-E16
+# V-E16 (#824 の D3): 許す秒 (1 秒) より長くかかった (2 秒) 1 回の判定できない答えでも、1 回では止めない
+unknown=1
+reset
+printf '6\n' > "$tmp/docker/run-seconds"
+printf 'private\nprivate\nslow-fail\nprivate\n' > "$tmp/gh/vis-seq"
+run once kosako/prism
+expect_rc 0 "V-E16 slow"
+[ "$(out_count '公開範囲を確かめられませんでした (gh の exit 1)')" -eq 1 ] || fail "V-E16 slow: one failed check must be reported once: $(cat "$tmp/out")"
+no_stop_line "V-E16 slow"
+reached "V-E16 slow" "gh:VIS slow-fail"
+converge "V-E16 slow"
+unknown=
+# V-E14・V-E06: 判定できないと private が交互に来る -> private で数え直すので、許す秒 (3 秒) を超えて続いても止めない
+unknown=3
+reset
+printf '8\n' > "$tmp/docker/run-seconds"
+printf 'private\nprivate\nfail\nprivate\nfail\nprivate\nfail\nprivate\n' > "$tmp/gh/vis-seq"
+run once kosako/prism
+expect_rc 0 V-E14
+[ "$(out_count '公開範囲を確かめられませんでした')" -eq 3 ] || fail "V-E14: three failed checks must be reported: $(cat "$tmp/out")"
+no_stop_line V-E14
+[ "$(grep -c -F -e ' VIS private' "$tmp/gh/events.log")" -ge 5 ] || fail "V-E14: the private answers between the failures must be reached"
+converge V-E14
+# V-E17・V-E18・V-E27: 判定できない答えが続く -> 許す秒 (3 秒) を過ぎた後の判定できない答えで止め、登録を消して記録を外す
+reset
+printf '30\n' > "$tmp/docker/run-seconds"
+printf 'private\nprivate\nfail\n' > "$tmp/gh/vis-seq"
+t0=$(now_s)
+run once kosako/prism
+ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
+  abort "V-E17: must wait the allowed seconds, then stop (took #{took.round(1)}s)" unless took > 4 && took < 15' -- "$t0" || fail "V-E17: timing"
+expect_rc 1 V-E17
+out_has V-E17 "公開範囲を 3 秒のあいだ確かめられなかったので container を止めました (最後は gh の exit 1)"
+[ "$(out_count '公開範囲を確かめられませんでした (gh の exit 1)')" -ge 2 ] || fail "V-E17: each failed check must be reported: $(cat "$tmp/out")"
+[ ! -e "$tmp/gh/runners/4242" ] && [ -z "$(ls "$state" | grep '\.json$' || true)" ] ||
+  fail "V-E27: the registration and the record must be removed"
+reached V-E17 docker:stop "gh:DELETE 4242"
+invariant V-E17
+converge V-E17
+# V-E15: 判定できない答えの後に public -> 許す秒 (30 秒) を待たずに、すぐ止める
+unknown=30
+reset
+printf '60\n' > "$tmp/docker/run-seconds"
+printf 'private\nprivate\nfail\npublic\n' > "$tmp/gh/vis-seq"
+t0=$(now_s)
+run once kosako/prism
+ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
+  abort "V-E15: a public answer must stop at once (took #{took.round(1)}s)" unless took < 15' -- "$t0" || fail "V-E15: timing"
+expect_rc 1 V-E15
+out_has V-E15 "public を示す返事が返ったので container を止めました"
+reached V-E15 "gh:VIS fail" "gh:VIS public" docker:stop
+converge V-E15
+# F1: 名前の違う返事 (rename の後の redirect の形) でも、public を示す値があれば、許す秒を待たずにすぐ止める
+reset
+printf '60\n' > "$tmp/docker/run-seconds"
+printf 'private\nprivate\npublic-renamed\n' > "$tmp/gh/vis-seq"
+t0=$(now_s)
+run once kosako/prism
+ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
+  abort "F1: a public-looking answer must stop at once (took #{took.round(1)}s)" unless took < 15' -- "$t0" || fail "F1: timing"
+expect_rc 1 F1
+out_has F1 "public を示す返事が返ったので container を止めました"
+reached F1 "gh:VIS public-renamed" docker:stop
+converge F1
+unknown=
+# V-E08・V-E12・V-E13: 失敗の種類 (404、JSON でない、値の欠けた返事、名前の違う private) を 1 行ずつ出し、gh の error の
+# 本文は出さない。どれも public を示す値が無いので、1 回では止めない
+for pair in 'notfound:gh の exit 1 (HTTP 404)' 'garbage:返事が JSON でない' 'partial:返事の形が違う' 'private-renamed:返事の名前が違う'; do
+  kind=${pair%%:*}
+  label=${pair#*:}
+  reset
+  printf '4\n' > "$tmp/docker/run-seconds"
+  printf 'private\nprivate\n%s\nprivate\n' "$kind" > "$tmp/gh/vis-seq"
+  run once kosako/prism
+  expect_rc 0 "V-E08 $kind"
+  [ "$(out_count "公開範囲を確かめられませんでした ($label)。")" -eq 1 ] || fail "V-E08 $kind: unexpected output: $(cat "$tmp/out")"
+  no_stop_line "V-E08 $kind"
+  if grep -F -e "Not Found" -e "Server Error" -e "not json" "$tmp/out" "$tmp/err" >/dev/null; then fail "V-E08 $kind: the gh body must not be printed"; fi
+  reached "V-E08 $kind" "gh:VIS $kind"
+  converge "V-E08 $kind"
+done
+# V-E23: 判定できない答えの後の確かめ直しを待つ間に TERM -> 許す秒を待たずに、signal として止める
+reset
+printf '60\n' > "$tmp/docker/run-seconds"
+printf 'private\nprivate\nfail\n' > "$tmp/gh/vis-seq"
+start_once running
+i=0
+until gh_event "VIS fail"; do
+  i=$((i + 1))
+  [ "$i" -lt 400 ] || fail "V-E23: the failed check was not reached (the case did not reach its target state)"
+  sleep 0.05
+done
+t0=$(now_s)
+kill -TERM "$bg"
+wait_bg
+ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
+  abort "V-E23: a signal must stop at once (took #{took.round(1)}s)" unless took < 15' -- "$t0" || fail "V-E23: timing"
+[ "$rc" -eq 1 ] || fail "V-E23: expected exit 1, got $rc"
+out_has V-E23 "signal を受けたので container を止めました"
+invariant V-E23
+converge V-E23
+# V-E28: 判定できない状態で止め、同じ途切れで一覧も失敗する -> 登録を消せないので記録を残して exit 1。後の cleanup が消す
+unknown=3
+reset
+printf '30\n' > "$tmp/docker/run-seconds"
+printf 'private\nprivate\nfail\n' > "$tmp/gh/vis-seq"
+printf 'fail\n' > "$tmp/gh/mode-list"
+run once kosako/prism
+expect_rc 1 V-E28
+out_has V-E28 "公開範囲を 3 秒のあいだ確かめられなかったので container を止めました"
+out_has V-E28 "runner の登録を消せませんでした (記録を残します。cleanup で消します)"
+[ -e "$tmp/gh/runners/4242" ] && [ -n "$(ls "$state" | grep '\.json$' || true)" ] || fail "V-E28: the registration and the record must be kept"
+reached V-E28 docker:stop "gh:LIST fail"
+invariant V-E28
+converge V-E28
+unknown=
+# V-E03・V-E05: 起動の前の確かめで判定できない -> 確かめ直さずに起動しない (今のまま)。出力に失敗の種類を足す
+reset
+printf 'fail\n' > "$tmp/gh/vis-seq"
+run once kosako/prism
+expect_rc 1 V-E03
+out_has V-E03 "unknown (gh の exit 1) なので runner を作りません"
+! posted || fail "V-E03: no runner may be created"
+reset
+printf 'private\nfail\n' > "$tmp/gh/vis-seq"
+run once kosako/prism
+expect_rc 1 V-E05
+out_has V-E05 "作った直後の確かめで公開範囲を確かめられなかったので止めます (gh の exit 1)"
+! docker_ran || fail "V-E05: no container may start"
+converge V-E05
+reset
+printf 'private\npublic\n' > "$tmp/gh/vis-seq"
+run once kosako/prism
+expect_rc 1 "V-E05 public"
+out_has "V-E05 public" "作った直後の確かめで public だったので止めます"
+converge "V-E05 public"
+# V-E23 (作る前): 作る前の確かめの最中に TERM -> 確かめを止め、種類を「signal で gh を止めた」として出し、runner を作らない
+reset
+printf 'hang\n' > "$tmp/gh/vis-seq"
+start_once vishang
+kill -TERM "$bg"
+wait_bg
+[ "$rc" -eq 1 ] || fail "V-E23 before: expected exit 1, got $rc"
+out_has "V-E23 before" "unknown (signal で gh を止めた) なので runner を作りません"
+! posted || fail "V-E23 before: no runner may be created"
+# V-E19: 判定できない答えの後は、確かめの間隔 (12 秒に縮める) より短い 10 秒で確かめ直す。間は、判定できない答えを受けた
+# 時から数える (偽の gh の記録の時刻は、gh を起動した時。差は gh の 1 回分の時間だけ 10 秒より長い)
+poll=12
+reset
+printf '28\n' > "$tmp/docker/run-seconds"
+printf 'private\nprivate\nfail\nprivate\n' > "$tmp/gh/vis-seq"
+run once kosako/prism
+expect_rc 0 V-E19
+out_has V-E19 "公開範囲を確かめられませんでした (gh の exit 1)。10 秒後に確かめ直します"
+ruby -e '
+  ev = File.readlines(ARGV[0]).map(&:split).select { |_, k, _| k == "VIS" }
+  at = ev.index { |e| e[2] == "fail" } or abort "V-E19: no failed check (the case did not reach its target state)"
+  abort "V-E19: no retry after the failed check" unless ev[at + 1]
+  gap = ev[at + 1][0].to_f - ev[at][0].to_f
+  abort "V-E19: the retry must start about 10 seconds after the failed answer (gap #{gap.round(1)}s)" unless gap > 9.5 && gap < 11.5
+' -- "$tmp/gh/events.log" || fail "V-E19: the retry interval"
+converge V-E19
+poll=
+# V-E08〜V-E13・V-E21・V-E22: 失敗の種類の決まった言い方 (本文を出さない)、公開範囲の分け方、env の読み方を、helper を直接呼んで見る
+ruby -rrbconfig -e '
+  load ARGV[0]
+  status = ->(code) { Process.wait2(Process.spawn(RbConfig.ruby, "-e", "exit #{code}"))[1] }
+  signaled = Process.wait2(Process.spawn(RbConfig.ruby, "-e", "Process.kill(%q(KILL), Process.pid); sleep 5"))[1]
+  { ["", "SECRET (HTTP 404)", status.call(1), nil] => [:not_found, "gh の exit 1 (HTTP 404)"],
+    ["", "SECRET", status.call(3), nil] => [:failed, "gh の exit 3"],
+    ["", "SECRET", signaled, nil] => [:failed, "gh が signal で終わった"],
+    ["", "", nil, :timeout] => [:aborted, "gh が期限までに終わらない"],
+    ["", "", nil, :interrupted] => [:aborted, "signal で gh を止めた"],
+    ["", "", nil, :start] => [:aborted, "gh を起動できない"],
+    ["", "", nil, :unread] => [:aborted, "gh の出力が閉じない"],
+    ["SECRET not json", "", status.call(0), nil] => [:failed, "返事が JSON でない"],
+    ["{}", "", status.call(0), nil] => [:ok, nil] }.each do |child, (code, failure)|
+    CiRunner.define_singleton_method(:run_child) { |*_a, **_k| child }
+    _data, got_code, got_failure = CiRunner.gh_call("repos/kosako/prism")
+    abort "V-E08: #{child.inspect} must be #{[code, failure].inspect}, got #{[got_code, got_failure].inspect}" unless [got_code, got_failure] == [code, failure]
+  end
+  name = "kosako/prism"
+  { { "full_name" => name, "private" => true, "visibility" => "private" } => ["private", nil, false],
+    { "full_name" => name, "private" => false, "visibility" => "public" } => ["public", nil, true],
+    { "full_name" => name, "private" => true, "visibility" => "public" } => ["unknown", "返事の形が違う", true],
+    { "full_name" => name, "private" => false } => ["unknown", "返事の形が違う", true],
+    { "full_name" => name, "private" => true } => ["unknown", "返事の形が違う", false],
+    { "full_name" => "#{name}-renamed", "private" => false, "visibility" => "public" } => ["unknown", "返事の名前が違う", true],
+    { "full_name" => "#{name}-renamed", "private" => true, "visibility" => "private" } => ["unknown", "返事の名前が違う", false],
+    [] => ["unknown", "返事の形が違う", false] }.each do |body, want|
+    CiRunner.define_singleton_method(:run_child) { |*_a, **_k| [JSON.generate(body), "", status.call(0), nil] }
+    got = CiRunner.check_visibility(name)
+    abort "V-E13: #{body.inspect} must be #{want.inspect}, got #{got.inspect}" unless got == want
+  end
+  { "" => 120, "1" => 1, "7" => 7, "120" => 120, "121" => 120, "0" => 120, "-1" => 120, "x" => 120, "3.5" => 120 }.each do |value, want|
+    ENV["AGENT_TOOLS_CI_RUNNER_UNKNOWN_SECONDS"] = value
+    got = CiRunner.unknown_give_up_seconds
+    abort "V-E21: unknown_give_up_seconds for #{value.inspect} must be #{want}, got #{got}" unless got == want
+  end
+  { "" => 10, "1" => 1, "10" => 10, "40" => 10 }.each do |value, want|
+    ENV["AGENT_TOOLS_CI_RUNNER_POLL_SECONDS"] = value
+    got = CiRunner.unknown_retry_seconds
+    abort "V-E19: unknown_retry_seconds for poll #{value.inspect} must be #{want}, got #{got}" unless got == want
+  end
+' -- "$src" || fail "V-E08: the failure kinds, the visibility split and the env"
+
 # ---- helper を直接呼ぶ case ----------------------------------------------------------------------------------------
 # R1: 動いている間の確かめの間隔は 40 秒が上限
 ruby -e '
@@ -1659,8 +1912,8 @@ env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf"
   AGENT_TOOLS_CI_RUNNER_POLL_SECONDS=1 GH_REPO= GH_HOST= RAISE_MARKER="$tmp/gh/raised" "$real_ruby" -e '
   load ARGV[0]
   calls = 0
-  original = CiRunner.method(:visibility)
-  CiRunner.define_singleton_method(:visibility) do |*a, **k|
+  original = CiRunner.method(:check_visibility)
+  CiRunner.define_singleton_method(:check_visibility) do |*a, **k|
     calls += 1
     if calls == 3
       File.write(ENV.fetch("RAISE_MARKER"), "") # 例外を出した印 (test が確かめる)
@@ -1690,8 +1943,8 @@ env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf"
     STDOUT.puts(*args)
   end
   calls = 0
-  original = CiRunner.method(:visibility)
-  CiRunner.define_singleton_method(:visibility) do |*a, **k|
+  original = CiRunner.method(:check_visibility)
+  CiRunner.define_singleton_method(:check_visibility) do |*a, **k|
     calls += 1
     if calls == 3
       $broken = true
