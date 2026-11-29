@@ -250,6 +250,8 @@ check("E14 the gated form", sh_topics(sh_wf(GATED)).empty?)
 check("E15 spacing", sh_topics(sh_wf(%q{"${{github.event.repository.private&&fromJSON('[\"self-hosted\"]')||'ubuntu-24.04'}}"})).empty?)
 check("E16 literal scalar keeps a trailing newline",
       sh_topics("on: push\njobs:\n  build:\n    runs-on: |\n      ${{ github.event.repository.private && fromJSON('[\"self-hosted\"]') || 'ubuntu-26.04' }}\n    timeout-minutes: 5\n").empty?)
+check("E16 a fixed label with a trailing newline",
+      sh_topics("on: push\njobs:\n  build:\n    runs-on: |\n      self-hosted\n    timeout-minutes: 5\n") == FIXED)
 check("E17 fromJson", sh_topics(sh_wf(%q{"${{ github.event.repository.private && fromJson('[\"self-hosted\"]') || 'ubuntu-26.04' }}"})).empty?)
 check("E18 JSON escape in the array",
       sh_topics(sh_wf(%q{"${{ github.event.repository.private && fromJSON('[\"self\\\\u002dhosted\"]') || 'ubuntu-26.04' }}"})).empty?)
@@ -300,6 +302,22 @@ check("R1 matrix.<key> inside a string literal is not a reference",
                       "    strategy:\n      matrix:\n        runner: [self-hosted]\n")).empty?)
 check("R1 matrix index form is a reference",
       sh_topics(sh_wf(%q{"${{ matrix['runner'] }}"}, "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
+# review の round 2: 式は 1 回だけ字句に分け、その字句から label の文字列と matrix の参照を決める
+check("R2 a matrix word in another context is not a matrix reference",
+      sh_topics(sh_wf(%q{"${{ github.event.client_payload.matrix.runner || 'ubuntu-latest' }}"},
+                      "    strategy:\n      matrix:\n        runner: [self-hosted]\n")).empty?)
+check("R2 the index key is not a label",
+      sh_topics(sh_wf(%q{"${{ matrix['self-hosted'] }}"}, "    strategy:\n      matrix:\n        self-hosted: [ubuntu-latest]\n")).empty?)
+check("R2 }} inside a string literal does not end the expression",
+      sh_topics(sh_wf(%q("${{ contains('}}', 'x') && matrix.runner || 'ubuntu-latest' }}"),
+                      "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
+check("R2 an unreadable expression with self-hosted", sh_topics(sh_wf(%q{"${{ inputs.x @ 'self-hosted' }}"})) == UNGATED)
+check("R2 an unreadable expression without self-hosted", sh_topics(sh_wf(%q{"${{ inputs.x @ 'ubuntu-latest' }}"})).empty?)
+check("R2 a property after a call is readable (a substring literal is not read as self-hosted)",
+      sh_topics(sh_wf(%q{"${{ fromJSON(inputs.cfg).runner || 'my-self-hosted-x' }}"})).empty?)
+check("R2 a bare matrix reference reads every key",
+      sh_topics(sh_wf(%q{"${{ fromJSON(toJSON(matrix)).r }}"}, "    strategy:\n      matrix:\n        r: [self-hosted]\n")) == UNGATED)
+check("R2 an unclosed expression is unreadable", sh_topics(sh_wf(%q("${{ 'self-hosted'"))) == UNGATED)
 check("R1 matrix reference outside the expression is not a reference",
       sh_topics(sh_wf(%q{"matrix.runner ${{ inputs.x }}"}, "    strategy:\n      matrix:\n        runner: [self-hosted]\n")).empty?)
 check("E26 substring is not the self-hosted element", sh_topics(sh_wf("my-self-hosted-runner")).empty? && sh_topics(sh_wf("self-hosted2")).empty?)

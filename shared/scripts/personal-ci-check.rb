@@ -1032,13 +1032,90 @@ module CiCheck
     end
   end
 
-  # 文字列に self-hosted の要素があるか。式を含まなければ文字列全体、含めば式の中の単引用の文字列と、その文字列を JSON の
-  # 配列として読んだ要素を、完全一致 (大文字小文字を区別しない) で比べる。
+  # ---- 式の読み方 (式は 1 回だけ字句に分け、その字句から、決まった形か・label になりうる文字列・参照する matrix の key を
+  # 決める。正規表現で式の中を拾わない) ----
+
+  # 文字列の中の式 (`${{ … }}`) を字句に分ける。{ exprs: [式ごとの字句の配列], outside: 式の外の文字, readable: 読めたか }。
+  # 単引用の文字列の中の `}}` は文字列の一部。知らない文字があれば readable は false。
+  def read_expressions(text)
+    scanner = StringScanner.new(text)
+    exprs = []
+    outside = +""
+    until scanner.eos?
+      unless scanner.scan(/\$\{\{/)
+        outside << scanner.getch
+        next
+      end
+      tokens = []
+      loop do
+        scanner.skip(/\s+/)
+        return { exprs: exprs, outside: outside, readable: false } if scanner.eos?
+        break if scanner.scan(/\}\}/)
+
+        token = next_token(scanner)
+        return { exprs: exprs, outside: outside, readable: false } if token.nil?
+
+        tokens << token
+      end
+      exprs << tokens
+    end
+    { exprs: exprs, outside: outside, readable: true }
+  end
+
+  # GitHub の式の字句: 単引用の文字列 (`''` は `'` 1 つ)、演算子と括弧、数、名前と property の path (`a.b.c`・`a.*`)、
+  # 呼び出しの後の property (`.name`)。ほかは nil。
+  def next_token(scanner)
+    if scanner.scan(/'((?:[^']|'')*)'/)
+      [:str, scanner[1].gsub("''", "'")]
+    elsif scanner.scan(/==|!=|<=|>=|&&|\|\||[()\[\],!<>]/)
+      [:op, scanner.matched]
+    elsif scanner.scan(/-?(?:0x[0-9A-Fa-f]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/)
+      [:num, scanner.matched]
+    elsif scanner.scan(/[A-Za-z_][A-Za-z0-9_-]*(?:\.(?:[A-Za-z_][A-Za-z0-9_-]*|\*))*/)
+      [:word, scanner.matched]
+    elsif scanner.scan(/\.(?:[A-Za-z_][A-Za-z0-9_-]*|\*)/)
+      [:prop, scanner.matched]
+    end
+  end
+
+  # 式の中の、label になりうる文字列 (単引用の文字列のうち、index の `[ ]` の中の key を除いたもの)。
+  def expression_strings(tokens)
+    tokens.each_with_index.map do |token, i|
+      next nil unless token[0] == :str
+      next nil if i.positive? && tokens[i - 1] == [:op, "["] && tokens[i + 1] == [:op, "]"]
+
+      token[1]
+    end.compact
+  end
+
+  # 式が参照する matrix の key。名前の字句が `matrix.<key>` で始まるもの、`matrix` の後の `[ '<key>' ]`。key を決められない
+  # 参照 (`matrix` だけ、`matrix.*`、`matrix[` の後が文字列でない) は :all。
+  def expression_matrix_keys(tokens)
+    tokens.each_with_index.flat_map do |token, i|
+      next [] unless token[0] == :word
+
+      word = token[1]
+      if word == "matrix"
+        index = tokens[i + 1] == [:op, "["] && tokens[i + 2]&.first == :str && tokens[i + 3] == [:op, "]"]
+        next [index ? tokens[i + 2][1] : :all]
+      end
+      next [] unless word.start_with?("matrix.")
+
+      key = word.split(".")[1]
+      [key == "*" ? :all : key]
+    end
+  end
+
+  # 文字列に self-hosted の要素があるか。式を含まなければ文字列全体、含めば式の中の label になりうる文字列と、その文字列を
+  # JSON として読んだ文字列の葉を、完全一致 (大文字小文字を区別しない) で比べる。字句に分けられない式は、`self-hosted` の
+  # 語を含めば、あるとみなす (読めない式で見逃さないため)。
   def self_hosted_in?(text)
     return text.strip.casecmp?(SELF_HOSTED) unless text.include?("${{")
 
-    text.scan(/'((?:[^']|'')*)'/).flatten.any? do |literal|
-      literal = literal.gsub("''", "'")
+    read = read_expressions(text)
+    return text.downcase.include?(SELF_HOSTED) unless read[:readable]
+
+    read[:exprs].flat_map { |tokens| expression_strings(tokens) }.any? do |literal|
       literal.strip.casecmp?(SELF_HOSTED) || json_strings(literal).any? { |label| label.strip.casecmp?(SELF_HOSTED) }
     end
   end
@@ -1060,20 +1137,20 @@ module CiCheck
     end
   end
 
-  # runs-on の式が参照する matrix の key。`${{ }}` の中だけを見て、単引用の文字列の中は参照として扱わない。index の形
-  # (`matrix['runner']`) は、文字列を除く前に拾う。
+  # runs-on の式が参照する matrix の key。字句に分けられない式が `matrix` の語を含めば :all。
   def matrix_keys(labels)
     labels.flat_map do |label|
-      label.scan(/\$\{\{(.*?)\}\}/m).flatten.flat_map do |expression|
-        indexed = expression.scan(/\bmatrix\s*\[\s*'((?:[^']|'')*)'\s*\]/).flatten.map { |key| key.gsub("''", "'") }
-        bare = expression.gsub(/'(?:[^']|'')*'/, "''").scan(/\bmatrix\.([A-Za-z_][A-Za-z0-9_-]*)/).flatten
-        indexed + bare
+      read = read_expressions(label)
+      if read[:readable]
+        read[:exprs].flat_map { |tokens| expression_matrix_keys(tokens) }
+      else
+        label.include?("matrix") ? [:all] : []
       end
     end.uniq
   end
 
   # runs-on の式が参照する matrix の key の値 (include の各項目の、その key の値を含む。exclude は見ない) に、
-  # self-hosted の要素があるか。式で組む matrix (mapping でないもの) は見ない。
+  # self-hosted の要素があるか。式で組む matrix (mapping でないもの) は見ない。:all は exclude 以外の全部の key。
   def matrix_self_hosted?(job, labels)
     keys = matrix_keys(labels)
     return false if keys.empty?
@@ -1082,6 +1159,7 @@ module CiCheck
     matrix = strategy.is_a?(Hash) ? strategy["matrix"] : nil
     return false unless matrix.is_a?(Hash)
 
+    keys = (matrix.keys - %w[include exclude]) | matrix["include"].to_a.flat_map { |e| e.is_a?(Hash) ? e.keys : [] } if keys.include?(:all)
     includes = matrix["include"].is_a?(Array) ? matrix["include"].select { |entry| entry.is_a?(Hash) } : []
     values = keys.flat_map { |key| [matrix[key]] + includes.map { |entry| entry[key] } }
     values.any? { |value| value_self_hosted?(value) }
@@ -1096,15 +1174,15 @@ module CiCheck
     end
   end
 
-  # 決まった形: `${{ github.event.repository.private && fromJSON('<JSON の文字列の配列>') ||
-  # '<GitHub の runner の label>' }}` だけ。字句に分けて並びを照合する (字句の間の空白は問わない。関数名は大文字小文字を
-  # 区別しない)。`!`・`==`・括弧・余計な項は字句の並びが合わないので、決まった形にならない。
+  # 決まった形: 値の全体が 1 つの式 `${{ github.event.repository.private && fromJSON('<JSON の文字列の配列>') ||
+  # '<GitHub の runner の label>' }}` だけ。字句の並びを照合する (字句の間の空白は問わない。関数名は大文字小文字を区別
+  # しない)。`!`・`==`・括弧・余計な項は字句の並びが合わないので、決まった形にならない。
   def gated_expression?(text)
-    match = text.match(/\A\$\{\{(.*)\}\}\z/m)
-    return false unless match
+    read = read_expressions(text)
+    return false unless read[:readable] && read[:exprs].length == 1 && read[:outside].strip.empty?
 
-    tokens = expression_tokens(match[1])
-    return false unless tokens&.length == 8
+    tokens = read[:exprs].first
+    return false unless tokens.length == 8
 
     path, op_and, function, open, array, close, op_or, fallback = tokens
     return false unless path == [:word, PRIVATE_PATH] && op_and == [:op, "&&"] && function[0] == :word &&
@@ -1118,26 +1196,6 @@ module CiCheck
     fallback[1].match?(HOSTED_LABEL_RE)
   rescue JSON::ParserError
     false
-  end
-
-  # GitHub の式の字句 (単引用の文字列・`&&`・`||`・括弧・名前と property の path)。ほかの文字があれば nil。
-  def expression_tokens(source)
-    scanner = StringScanner.new(source)
-    tokens = []
-    until scanner.eos?
-      next if scanner.skip(/\s+/)
-
-      if scanner.scan(/'((?:[^']|'')*)'/)
-        tokens << [:str, scanner[1].gsub("''", "'")]
-      elsif scanner.scan(/&&|\|\||[()]/)
-        tokens << [:op, scanner.matched]
-      elsif scanner.scan(/[A-Za-z_][A-Za-z0-9_.-]*/)
-        tokens << [:word, scanner.matched]
-      else
-        return nil
-      end
-    end
-    tokens
   end
 
   def self_hosted_finding(path, location, id, topic)

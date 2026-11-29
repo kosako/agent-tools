@@ -85,9 +85,17 @@ option を 2 回、形の違う時刻は usage の誤り (exit 2) です。
     字句 (単引用の文字列・`&&`・`||`・括弧・名前) に分けて並びを照合し、字句の間の空白は問いません。関数名は大文字小文字を
     区別しません。配列は空でない文字列の配列で、`||` の後は `ubuntu-`・`windows-`・`macos-` で始まる label です。
     `!`・`==`・括弧・余計な項があれば、決まった形になりません。
-  - 式と matrix: 部分集合の規則は当てず、`self-hosted` の要素だけを見ます (式の中の単引用の文字列、`fromJSON` の配列の要素、
-    `runs-on` の式が参照する `matrix.<key>` の値と `include` の各項目のその key の値)。要素の完全一致なので、
-    `my-self-hosted-runner` は当たりません。`arch: [arm64]` のような matrix は見ません。
+  - 式の読み方: 式 (`${{ … }}`) は、決まった形の照合と同じ字句 (単引用の文字列・演算子と括弧・数・名前と property の
+    path) に 1 回だけ分け、その字句から、決まった形か、label になりうる文字列、参照する matrix の key を決めます。単引用の
+    文字列の中の `}}` は文字列の一部です。
+  - 式と matrix: 部分集合の規則は当てず、`self-hosted` の要素だけを見ます。見るのは、式の中の単引用の文字列 (index の
+    `[ ]` の中の key を除く)、その文字列を JSON として読んだ文字列の葉 (配列と object の値を辿る)、`runs-on` の式が参照する
+    matrix の key の値と `include` の各項目のその key の値です。参照は、名前の字句が `matrix.<key>` で始まるものと、`matrix`
+    の後の `[ '<key>' ]` です (`github.event.client_payload.matrix.runner` は参照でない)。key を決められない参照 (`matrix`
+    だけ・`matrix.*`) は、`exclude` 以外の全部の key を見ます。要素の完全一致なので、`my-self-hosted-runner` は当たりません。
+    `arch: [arm64]` のような matrix は見ません。
+  - 字句に分けられない式 (知らない文字がある、閉じていない) は、`self-hosted` の語を含めば所見にし、`matrix` の語を含めば
+    全部の key を見ます (読めない式で見逃さないため)。
   - `runs-on` の形が違う (label が文字列でない、入れ子の配列、`labels` が文字列でも配列でもない、知らない key の mapping、
     値が null) file は、確かめられない file です。
   - 出力に `runs-on` の値 (label や式) は載せません。
