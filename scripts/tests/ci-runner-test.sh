@@ -79,8 +79,12 @@ if method == "GET" && path.match?(%r{\Arepos/[^/]+/[^/]+\z})
   event.call("VIS-NAME #{full}") # 返事に入れる full_name (差し替えた名前を実際に使ったことを、test が確かめる)
   case k
   when "private" then puts JSON.generate("full_name" => full, "private" => true, "visibility" => "private")
-  when "public" then puts JSON.generate("full_name" => full, "private" => false, "visibility" => "public")
-  when "mixed" then puts JSON.generate("full_name" => full, "private" => true, "visibility" => "public")
+  when "public"
+    event.call("VIS-ANSWER public") # 答えを返す時刻 (test が、答えから docker stop までを測る)
+    puts JSON.generate("full_name" => full, "private" => false, "visibility" => "public")
+  when "mixed"
+    event.call("VIS-ANSWER mixed")
+    puts JSON.generate("full_name" => full, "private" => true, "visibility" => "public")
   when "garbage" then puts "not json"
   # #824: 値の欠けた返事 (public を示す値が無い)、404、名前の違う public と private (rename の後の redirect の形)
   when "partial" then puts JSON.generate("full_name" => full, "private" => true)
@@ -88,7 +92,9 @@ if method == "GET" && path.match?(%r{\Arepos/[^/]+/[^/]+\z})
   when "slow-fail"
     sleep 2
     http_error(500, "Server Error")
-  when "public-renamed" then puts JSON.generate("full_name" => "#{full}-renamed", "private" => false, "visibility" => "public")
+  when "public-renamed"
+    event.call("VIS-ANSWER public-renamed")
+    puts JSON.generate("full_name" => "#{full}-renamed", "private" => false, "visibility" => "public")
   when "private-renamed" then puts JSON.generate("full_name" => "#{full}-renamed", "private" => true, "visibility" => "private")
   when "hang"
     event.call("VIS-HANG") # 返らない分岐に入った印 (test は、これを待ってから TERM を送る)
@@ -201,7 +207,7 @@ EOF
 # run は stdin と state の写しを残し、run-seconds の間 (stop が来るまで) 動く。run-exit が 125 なら起動できない形。
 # stop と kill は stop-fail の回数だけ失敗し、stop-hang があれば返らない。auto-remove があれば、終わったときに
 # runner の登録を消す (job を終えた JIT の runner)。run の終わりの時刻と exit code (EXIT <code>)、client だけが終わる分岐
-# (CLIENT-DROP)、返らない stop・kill の分岐 (STOP-HANG) を、その分岐の中で events.log に書く。動いている container の印は
+# (CLIENT-DROP)、返らない stop・kill の分岐 (STOP-HANG)、stop・kill を呼ばれた時刻 (STOP <名前>) を、その分岐の中で events.log に書く。動いている container の印は
 # running-<名前> で、run が終わるときと stop・kill が成功したときに消える。run の client だけが終わると (KILL、client-drop)、
 # 印は残る (container は動き続けている形)。
 cat > "$tmp/fake/docker" <<EOF
@@ -247,6 +253,7 @@ when "ps"
   name = filter.sub("name=^/?", "").sub(/\\\$\z/, "")
   puts "c0ffee" if File.exist?(File.join(dir, "running-#{name}"))
 when "stop", "kill"
+  event.call("STOP #{args.last}") # 呼ばれた時刻 (test が、public の答えからの間を測る)
   if File.exist?(File.join(dir, "stop-hang"))
     event.call("STOP-HANG") # 返らない分岐に入った印 (待ちに入る直前に書く)
     sleep 30
@@ -751,14 +758,14 @@ converge M14
 # M15・M17: 動いている間の確かめが public / public を示す値のある形の違う返事 (mixed) -> 判定できない状態を許す秒を待たずに、
 # すぐ止めて消す (#824 の Q1・F1)。失敗 (M16) は、#824 の case (V-E…) が見る
 # (sh では `VAR=x 関数` の代入が関数の後も残るので、poll と short は代入してから戻す)
-# public を示す答え (偽の gh が起動した時刻) から、偽の container が止まって終わった時刻までが短いこと (答えの後に待たない)。
-# $1=case  $2=偽の gh の公開範囲の形
+# public を示す答えを偽の gh が返した時刻から、once が docker stop を呼んだ時刻までが短いこと (答えの後に待たない)。
+# 間は、once が答えを読み、止める処理に入り、偽の docker が起動するまでの時間だけ (2 秒未満)。$1=case  $2=偽の gh の公開範囲の形
 public_stop_gap() {
   ruby -e '
-    vis = File.readlines(ARGV[0]).map(&:split).find { |_, k, v| k == "VIS" && v == ARGV[2] } or abort "#{ARGV[3]}: no #{ARGV[2]} answer (the case did not reach its target state)"
-    exit_at = File.readlines(ARGV[1]).map(&:split).find { |t, k| k == "EXIT" && t.to_f > vis[0].to_f } or abort "#{ARGV[3]}: the container did not end"
-    gap = exit_at[0].to_f - vis[0].to_f
-    abort "#{ARGV[3]}: a public answer must stop at once (#{gap.round(1)}s from the answer to the end)" unless gap < 5
+    ans = File.readlines(ARGV[0]).map(&:split).find { |_, k, v| k == "VIS-ANSWER" && v == ARGV[2] } or abort "#{ARGV[3]}: no #{ARGV[2]} answer (the case did not reach its target state)"
+    stop = File.readlines(ARGV[1]).map(&:split).find { |t, k| k == "STOP" && t.to_f > ans[0].to_f } or abort "#{ARGV[3]}: docker stop was not called after the answer"
+    gap = stop[0].to_f - ans[0].to_f
+    abort "#{ARGV[3]}: a public answer must stop at once (#{gap.round(2)}s from the answer to docker stop)" unless gap < 2
   ' -- "$tmp/gh/events.log" "$tmp/docker/events.log" "$2" "$1" || fail "$1: timing"
 }
 poll=1
