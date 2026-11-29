@@ -26,8 +26,9 @@ personal-ci-runner check | once <owner/repo> | cleanup | serve
 
 - `check`: 設定を検査し、repo ごとに公開範囲 (`private` / `public` / `unknown`) を 1 行ずつ出します。runner は作りません。
 - `once <owner/repo>`: 1 job の runner を 1 つ動かし、container が終わるまで待ちます。終わったら、残った登録を消します。
-- `cleanup`: state に記録した runner のうち、container が動いていないものの登録を消し、記録を外します。前の起動が途中で
-  止まったときの後片付けと、ふつうに終わった `once` が残した記録の片付けを兼ねます (下の「前提と不変条件」)。
+- `cleanup`: state に記録した runner のうち、記録を書いた `once` が終わり、container が動いていないものの登録を消し、記録を
+  外します。前の起動が途中で止まったときの後片付けと、ふつうに終わった `once` が残した記録の片付けを兼ねます (下の「前提と
+  不変条件」)。
 - `serve`: 常駐の loop です。repo ごとに `once` の子を 1 つ保ち、`cleanup` の子を 10 分ごとに起こします (下の「serve」)。
   login のときの自動起動 (launchd) は dotfiles#656 が、この subcommand を起動します。
 
@@ -77,7 +78,14 @@ personal-ci-runner check | once <owner/repo> | cleanup | serve
 
 どの根拠でも、container が動いているかもしれない間は外しません。
 
+記録を外せるのは、記録を書いた `once` と、その `once` が終わった後の `cleanup` だけです。`once` は記録を置く前にその file の
+lock を取り、終わるまで持ちます。`cleanup` は記録の lock を取れたときだけ扱います (下の「state」)。
+
 前提 (信じるもの) は、次のとおりです。
+
+- 記録の lock (flock) は、持つ process が終われば (KILL を含む) 外れる。lock の descriptor は close-on-exec なので、子 (gh・
+  docker) は exec の後に持たない。fork から exec までの短い間は子も持つが、子が exec するか終われば外れる。state の dir は、
+  flock の効く local の file system に置く。
 
 - `docker ps` が成功して container を出さなければ、その container は動いていない。問い合わせの失敗は「動いているかもしれない」。
 - 作ってから 10 分たった後の一覧に、名前が無ければ、その登録は無い。10 分より前の一覧は、「ある」は信じ、「無い」は信じない
@@ -100,8 +108,9 @@ personal-ci-runner check | once <owner/repo> | cleanup | serve
 3. API で private を確かめます。`private` が `true`、`visibility` が `"private"`、`full_name` が設定の名前と大文字小文字を除いて
    一致する、の 3 つがそろったときだけ private です。ほかは `unknown` で (rename や redirect で名前が違うときを含む)、何も作らずに
    exit 1。gh の error の本文は出しません。
-4. runner の名前 (`agent-tools-ci-<16 桁の hex>`) を決め、記録 (repo・名前・container の名前・作った時刻) を state に書きます。記録を
-   書くのはこの 1 回だけで、以後は書き換えません。書けなければ、API を呼ばずに exit 1。
+4. runner の名前 (`agent-tools-ci-<16 桁の hex>`) を決め、記録 (repo・名前・container の名前・作った時刻) を state に置きます。記録を
+   書くのはこの 1 回だけで、以後は書き換えません。記録の file の lock を取ってから見えるようにし、`once` が終わるまで持ちます
+   (置き方は下の「state」)。置けなければ (同じ名前の file がすでにあるときを含む)、API を呼ばずに exit 1。
 5. JIT の runner を作ります (`POST /repos/{owner}/{repo}/actions/runners/generate-jitconfig`。group は 1、label は `self-hosted`・
    `linux`・`arm64`)。返事からは JIT の設定だけを使い、runner の id は使いません (runner の同一性は名前だけで決める)。gh を
    起動する前に signal を受けたと確かめられたら、起動せずに記録を外して exit 1 です (根拠 2)。確かめた後に届いた signal では、
@@ -201,7 +210,7 @@ repo ごとに待機の runner を 1 つ保つ常駐の loop です (#803 の PR
 | exit 0 で、10 秒以上動いた | 前の子を起こしてから 20 秒たつまで待つ (たっていれば、すぐ)。失敗の数を 0 に戻す |
 | exit 0 で 10 秒未満、exit 1、signal で終わった、表に無い code、子を起こせない | 失敗の数を 1 つ増やし (6 で頭打ち)、子が終わってから 30 秒 × 2^(数 − 1)。最大 10 分 |
 | exit 2 (repo が設定から外れた、設定の誤り) | 子が終わってから 10 分。倍にせず、repo は loop から外さない |
-| exit 3 (同じ repo の `once` が動いている。人の手の `once`、`cleanup` が lock を持つ間) | 子が終わってから 10 秒 |
+| exit 3 (同じ repo の `once` が動いている。人の手の `once` など) | 子が終わってから 10 秒 |
 
 exit 0 の間を、動いた時間で長くしないのは、短い job (lint など) が続いたときに遅らせないためです。10 秒未満の exit 0 を失敗と
 同じにするのは、壊れた JIT の設定を受けた runner が、1 秒ほどで exit 0 で終わるためです (2026-11-29 に、network を切った
@@ -229,13 +238,33 @@ dotfiles#656 で実物で確かめてから決めます。
 `${XDG_STATE_HOME:-~/.local/state}/agent-tools/ci-runner/` (env の `AGENT_TOOLS_CI_RUNNER_STATE_DIR` で替えられる) に、runner ごとに
 1 つの記録 (`<名前>.json`: repo・名前・container の名前・作った時刻の 4 つだけ) と、repo ごとの lock の file と、`serve` の lock
 (`lock-serve`) を置きます。dir は
-0700 で、自分の持ち物で、group と other が使えないことを確かめます。記録は一時 file に書いて rename で置きます (0600)。JIT の設定と
-token は書きません。4 つの key のほかを持つ記録は、読めない記録として扱います (消さずに知らせる)。
+0700 で、自分の持ち物で、group と other が使えないことを確かめます。JIT の設定と token は書きません。4 つの key のほかを持つ
+記録は、読めない記録として扱います (消さずに知らせる)。
 
-`cleanup` は、記録の repo の lock を取れたものだけを見ます (`once` の途中の記録を消さない)。動いている container (名前と label で
-探す。docker に問い合わせられなければ、動いているとみなす) の記録は残します。ほかの記録は、`once` と同じ後片付けの関数に
-渡します。名前で見つからない記録は、作ってから 10 分たつまで残します (exit 0 のまま「残します」と出す)。設定の `repos` から
-外した repo の記録も扱います (公開に切り替える手順で、外した後に片付けるため)。
+記録の置き方 (`once` の段 4) は次のとおりです。
+
+1. 一時 file (`<名前>.json.tmp-<pid>`、0600) を、同じ名前の file が無いときだけ作ります。
+2. その file の lock (flock の排他) を取ってから、中身を書きます。
+3. link で記録の名前 (`<名前>.json`) を付け、一時 file の名前を外します。記録は lock が付いてから見え、書きかけの記録は見え
+   ません。link は同じ名前の file を上書きしません (rename は上書きし、上書きされた記録の持ち主の lock が path から外れる)。
+4. lock は、`once` が終わるまで持ちます。記録を外すのは、lock を持ったまま行います。
+
+どこかで失敗したら、自分で作れた一時 file だけを消し、POST の前に exit 1 で止めます。前からあった一時 file や記録は、消さず、
+書き換えません。
+
+`cleanup` は repo の lock を取りません (`serve` の下では、同じ repo の次の `once` がいつも持つため)。記録ごとに、次の順で扱います。
+
+1. 記録を 1 回だけ開き (symlink は開かない)、その descriptor で中身を確かめます。開けない、形が違うときは、読めない記録として
+   知らせます。
+2. lock を待たずに試します。取れなければ、記録を書いた `once` か別の `cleanup` が扱っているので、「残します」と出して残します
+   (exit 0)。
+3. 取れたら、path がまだ同じ file (dev と inode) を指すかを確かめます。別の process が外した後や、別の file に替わった後なら、
+   何もしません。記録は置いた後に書き換えないので、読んだ中身はその file のものです。
+4. 動いている container (名前と label で探す。docker に問い合わせられなければ、動いているとみなす) の記録は残します。ほかの
+   記録は、`once` と同じ後片付けの関数に渡します。名前で見つからない記録は、作ってから 10 分たつまで残します (exit 0 のまま
+   「残します」と出す)。
+
+設定の `repos` から外した repo の記録も扱います (公開に切り替える手順で、外した後に片付けるため)。
 
 ## 限界
 
@@ -273,6 +302,11 @@ token は書きません。4 つの key のほかを持つ記録は、読めな�
 - `serve` を起動し直すと、待機の runner は全部作り直しになります (job の途中なら、その job は取り消し)。
 - `once` が KILL で落ちる (machine の強制終了など) と、container は動き続け、その runner は公開範囲の見張りの無いまま job を
   待ちます (`cleanup` は、動いている container の記録を残すだけ)。`serve` は子に KILL を送らないので、この形を新しく作りません。
+- 記録の lock を取らない前の版 (#803 の PR 2 まで) の `once` が動いている間に、この版の `cleanup` を走らせると、その記録を持ち主の
+  居ないものとして扱います。この版を配備するときは、`once` と `serve` が動いていないことを確かめてからにします。
+- 人の手で記録を写す・置き換える・外す形は、lock の守りの外です。
+- link の前に落ちた `once` の一時 file (`<名前>.json.tmp-<pid>`) は残ります。POST の前なので、登録はありません。`cleanup` は記録と
+  して扱わないので、残ったものは人が消します。
 - machine が眠っている間は CI が進まず、merge も待ちになります。
 
 ## workflow の書き方
@@ -364,6 +398,17 @@ exit code (と、自分への KILL、TERM の無視) で終わり、起動・TER
 本物の子を起こす経路は、`ci-runner-test.sh` の RS1 が見ます (子の command を差し替えない)。container がすぐ終わる間は `once` を
 起こし直し、container が動いている間の TERM で、`once` が container を止めて登録を消してから、`serve` が戻ります。RS2 は、
 `once` を KILL で落として docker の client だけが残ったときに、次の `once` が repo の lock を取れることを見ます。
+
+記録ごとの lock (#803 の PR A) は、A-E01〜A-E29 が見ます (ID は PR A の期待値の表と同じ)。
+
+- 記録を書いた `once` が動いている間 (POST の前、POST の途中、container が動いている間、自分の DELETE の途中) は、`cleanup` が
+  lock を取れず、一覧も docker も見ずに残すこと (A-E01〜A-E04)。
+- その `once` を KILL で落とすと、POST の gh や docker の client が動いたままでも lock が外れ、`cleanup` が扱えること
+  (A-E02・A-E08・A-E10)。container が動いていれば残し (止めない)、止まった後は登録を消して記録を外すこと (A-E10・A-E12・A-E14)。
+- 同じ repo の `once` が動いていても、持ち主の居ない古い記録を扱えること (A-E20・A-E23)。別の process が lock を持つ記録だけを
+  残すこと (A-E21・A-E22)。
+- symlink の記録 (A-E25)、残った一時 file (A-E27)、同じ名前の一時 file や記録がすでにあるとき (A-E28)、開いた後に path が替わる・
+  消えるとき (A-E29)。
 
 ほかに、設定の検査 (形・範囲・境界・key の重なり・symlink・権限・大きさ)、公開範囲の判定、JIT の設定が stdin の 1 行で届き、
 出力・docker の引数・state に出ないこと、docker の引数 (付ける option と付けない option)、記録の形、同じ repo の lock、`cleanup` の

@@ -1242,6 +1242,9 @@ touch "$tmp/docker/running-$n1"
 run cleanup
 expect_rc 0 "E28"
 [ -e "$tmp/gh/runners/7" ] && [ -e "$state/$n1.json" ] || fail "E28: a running runner must be kept"
+# 持ち主の居ない記録 (lock を持つ once が無い) なので、lock の取り合いでなく、container が動いている理由で残す (#803 の PR A)
+case $(cat "$tmp/out") in *"$n1 は container が動いているので残します"*) ;; *) fail "E28: unexpected output: $(cat "$tmp/out")" ;; esac
+! docker_called stop && ! docker_called kill || fail "E28: PR A must not stop the container"
 # 空の repos は受ける (repo が 1 つの設定で、公開に切り替えるときに外した形)。check は何も出さず exit 0。gh を呼ばない
 reset
 write_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => [] }'
@@ -1318,6 +1321,262 @@ put_record "$n1" 0
 ruby -rjson -e 'r = JSON.parse(File.read(ARGV[0])); r["id"] = 7; File.write(ARGV[0], JSON.generate(r))' -- "$state/$n1.json"
 run cleanup
 expect_rc 1 "record with an unknown key"
+
+# ---- 記録ごとの lock (#803 の PR A) ----------------------------------------------------------------------------------
+# case の ID は、#803 の PR A の期待値の表 (A-E01〜A-E30) と同じ番号。once は記録を置く前にその file の lock を取り、終わるまで
+# 持つ。cleanup は、記録の lock を取れたもの (記録を書いた once が終わったもの) だけを扱い、repo の lock は取らない。
+n2=agent-tools-ci-0000000000000002
+busy_line() { printf '%s は once か別の cleanup が扱っているので残します' "$1"; }
+running_line() { printf '%s は container が動いているので残します' "$1"; }
+out_has() { # $1=case  $2=出力にあるはずの語
+  case $(cat "$tmp/out") in *"$2"*) ;; *) fail "$1: expected '$2' in the output: $(cat "$tmp/out")" ;; esac
+}
+# 偽の gh の一覧の呼び出しの数と、偽の docker の subcommand の呼び出しの数
+gh_list_count() {
+  if [ -f "$tmp/gh/events.log" ]; then grep -c -F -e ' LIST' "$tmp/gh/events.log" || true; else echo 0; fi
+}
+docker_count() { # $1=subcommand
+  if [ -f "$tmp/docker/argv.log" ]; then grep -c -F -e "\"$1\"" "$tmp/docker/argv.log" || true; else echo 0; fi
+}
+# 背景の once が置いた記録の名前 (記録が 1 つのとき)
+bg_record() {
+  ls "$state" | grep '^agent-tools-ci-[0-9a-f]*\.json$' | sed 's/\.json$//'
+}
+wait_file() { # $1=file  $2=case
+  i=0
+  until [ -e "$1" ]; do
+    i=$((i + 1))
+    [ "$i" -lt 400 ] || fail "$2: $(basename "$1") did not appear (the case did not reach its target state)"
+    sleep 0.05
+  done
+}
+# A-E01: 記録を置いた後、POST の前で once が止まっている (持ち主が動いている) -> cleanup は lock を取れず、一覧も docker も
+# 見ずに残す。A-E08: その once を KILL で落とす -> lock が外れ、cleanup は 10 分の規則で扱う
+reset
+test_marker="$tmp/placed"
+main_script='load ARGV.shift
+original = CiRunner.method(:write_record)
+CiRunner.define_singleton_method(:write_record) do |*a|
+  owner = original.call(*a)
+  File.write(ENV.fetch("TEST_MARKER"), "") if owner
+  sleep 30
+  owner
+end
+exit CiRunner.main(ARGV)'
+start_once none
+wait_file "$tmp/placed" A-E01
+main_script=
+test_marker=
+rec=$(bg_record)
+[ -n "$rec" ] || fail "A-E01: the record must be visible"
+lists=$(gh_list_count)
+run cleanup
+expect_rc 0 A-E01
+out_has A-E01 "$(busy_line "$rec")"
+[ -e "$state/$rec.json" ] || fail "A-E01: the record must be kept"
+[ "$(gh_list_count)" -eq "$lists" ] && [ "$(docker_count ps)" -eq 0 ] ||
+  fail "A-E01: cleanup must not look up the runner or the container of a record whose once is alive"
+kill -KILL "$bg"
+wait "$bg" 2>/dev/null || true
+run cleanup
+expect_rc 0 A-E08
+out_has A-E08 "$rec は名前で見つからないので、作ってから 10 分たつまで残します"
+[ -e "$state/$rec.json" ] || fail "A-E08: a young record must be kept"
+invariant A-E08
+converge A-E08
+# A-E02: POST の途中 (偽の gh が返らない) -> cleanup は lock を取れない。once を KILL で落とすと、POST の gh が動いたままでも
+# lock は外れる (gh は lock を継いでいない。後から登録が出る形 A-E09 は、10 分の前提に任せる)
+reset
+printf 'stall\n' > "$tmp/gh/mode-post"
+start_once post
+rec=$(bg_record)
+lists=$(gh_list_count)
+run cleanup
+expect_rc 0 A-E02
+out_has A-E02 "$(busy_line "$rec")"
+[ "$(gh_list_count)" -eq "$lists" ] || fail "A-E02: cleanup must not look up the runner of a record whose once is alive"
+kill -KILL "$bg"
+wait "$bg" 2>/dev/null || true
+pgrep -f -- "$tmp/fake/gh" >/dev/null || fail "A-E02: the POST of the killed once must still be running (the case did not reach its target state)"
+run cleanup
+expect_rc 0 "A-E02 after KILL"
+out_has "A-E02 after KILL" "$rec は名前で見つからないので"
+pkill -f -- "$tmp/fake/gh" || true
+invariant A-E02
+converge A-E02
+# A-E03: container が動き、once が見張っている -> lock の取り合いとして残し、docker も一覧も見ない
+reset
+printf '30\n' > "$tmp/docker/run-seconds"
+start_once running
+rec=$(bg_record)
+ps_before=$(docker_count ps)
+lists=$(gh_list_count)
+run cleanup
+expect_rc 0 A-E03
+out_has A-E03 "$(busy_line "$rec")"
+[ "$(docker_count ps)" -eq "$ps_before" ] && [ "$(gh_list_count)" -eq "$lists" ] ||
+  fail "A-E03: cleanup must not look at a record whose once is alive"
+kill -TERM "$bg"
+wait_bg
+invariant A-E03
+converge A-E03
+# A-E04: once が自分の後片付け (DELETE) の途中 -> cleanup は lock を取れず、同じ登録を並べて消さない
+reset
+printf '0.3\n' > "$tmp/docker/run-seconds"
+printf '3\n' > "$tmp/gh/delete-delay"
+start_once none
+i=0
+until gh_event "DELETE-DELAY"; do
+  i=$((i + 1))
+  [ "$i" -lt 400 ] || fail "A-E04: the once did not reach its DELETE (the case did not reach its target state)"
+  sleep 0.05
+done
+rec=$(bg_record)
+[ -n "$rec" ] || fail "A-E04: the record must still be there during the DELETE of the once"
+run cleanup
+expect_rc 0 A-E04
+out_has A-E04 "$(busy_line "$rec")"
+wait_bg
+expect_rc 0 "A-E04 once"
+[ "$(grep -c -E ' DELETE [0-9]+$' "$tmp/gh/events.log")" -eq 1 ] || fail "A-E04: only the once may delete the registration"
+[ ! -e "$state/$rec.json" ] || fail "A-E04: the once must remove its record"
+invariant A-E04
+converge A-E04
+# A-E10: once を KILL で落とし、docker の client と container が残る -> cleanup は lock を取れ (client は lock を継いでいない)、
+# container が動いているので残す。A-E14: PR A は止めない。A-E12: container が止まった後は、登録を消して記録を外す
+reset
+printf '30\n' > "$tmp/docker/run-seconds"
+start_once running
+rec=$(bg_record)
+kill -KILL "$bg"
+wait "$bg" 2>/dev/null || true
+pgrep -f -- "$tmp/fake/docker --context colima-ci run" >/dev/null ||
+  fail "A-E10: the docker client must still be running (the case did not reach its target state)"
+run cleanup
+expect_rc 0 A-E10
+out_has A-E10 "$(running_line "$rec")"
+[ -e "$state/$rec.json" ] && [ -e "$tmp/gh/runners/4242" ] || fail "A-E10: the record and the registration must be kept"
+[ "$(docker_count stop)" -eq 0 ] && [ "$(docker_count kill)" -eq 0 ] || fail "A-E14: PR A must not stop the container"
+kill_client || fail "A-E12: the orphaned docker client must still be running"
+rm -f "$tmp/docker/running-$rec"
+run cleanup
+expect_rc 0 A-E12
+out_has A-E12 "$rec の後片付けを済ませました"
+[ ! -e "$state/$rec.json" ] && [ ! -e "$tmp/gh/runners/4242" ] || fail "A-E12: the registration and the record must be removed"
+reached A-E12 "gh:DELETE 4242"
+invariant A-E12
+converge A-E12
+# A-E20・A-E23: 同じ repo の once が動いている間 (serve の下の形) に、持ち主の居ない古い記録が 2 つある。n1 は container も
+# 登録も無く、n2 は container が動いている -> 動いている once の記録は残し、古い記録は repo の lock に止められずに扱う
+reset
+printf '30\n' > "$tmp/docker/run-seconds"
+start_once running
+rec=$(bg_record)
+put_record "$n1" 3600
+put_record "$n2" 3600
+printf '%s' "$n2" > "$tmp/gh/runners/7"
+touch "$tmp/docker/running-$n2"
+run cleanup
+expect_rc 0 A-E20
+out_has A-E20 "$n1 の後片付けを済ませました"
+out_has A-E20 "$(running_line "$n2")"
+out_has A-E23 "$(busy_line "$rec")"
+[ ! -e "$state/$n1.json" ] && [ -e "$state/$n2.json" ] && [ -e "$state/$rec.json" ] ||
+  fail "A-E20: only the old record without a container may be removed"
+kill -TERM "$bg"
+wait_bg
+invariant A-E20
+converge A-E20
+# A-E21・A-E22: 別の process (別の cleanup の形) が記録 n1 の lock を持つ -> n1 は扱わずに残し、n2 は扱う
+reset
+put_record "$n1" 3600
+printf '%s' "$n1" > "$tmp/gh/runners/7"
+put_record "$n2" 3600
+rm -f "$tmp/held"
+"$real_ruby" -e 'f = File.open(ARGV[0], File::RDONLY)
+abort "A-E21: the holder could not lock" unless f.flock(File::LOCK_EX | File::LOCK_NB)
+File.write(ARGV[1], "")
+sleep 30' -- "$state/$n1.json" "$tmp/held" &
+holder=$!
+wait_file "$tmp/held" A-E21
+run cleanup
+kill "$holder" 2>/dev/null || true
+wait "$holder" 2>/dev/null || true
+expect_rc 0 A-E21
+out_has A-E21 "$(busy_line "$n1")"
+out_has A-E22 "$n2 の後片付けを済ませました"
+[ -e "$state/$n1.json" ] && [ -e "$tmp/gh/runners/7" ] && [ ! -e "$state/$n2.json" ] ||
+  fail "A-E21: the locked record and its registration must be kept, the other record removed"
+! gh_event "DELETE 7" || fail "A-E21: the registration of a locked record must not be deleted"
+converge A-E21
+# A-E25: 記録の path が symlink -> 開かずに、読めない記録として知らせて残す (先の file も残す)
+reset
+put_record "$n1" 3600
+mv "$state/$n1.json" "$state/target.json"
+ln -s target.json "$state/$n1.json"
+run cleanup
+expect_rc 1 A-E25
+out_has A-E25 "読めない記録があります ($n1.json)"
+[ -L "$state/$n1.json" ] && [ -f "$state/target.json" ] || fail "A-E25: the symlink and its target must be kept"
+# A-E27: link の前に落ちた once の一時 file -> 記録として扱わない
+reset
+put_record "$n1" 3600
+mv "$state/$n1.json" "$state/$n1.json.tmp-12345"
+run cleanup
+expect_rc 0 A-E27
+[ ! -s "$tmp/out" ] || fail "A-E27: a temporary file must not be treated as a record: $(cat "$tmp/out")"
+[ -e "$state/$n1.json.tmp-12345" ] || fail "A-E27: the temporary file must be kept"
+# A-E28: once の一時 file と同じ名前の file がすでにある。D1: 記録と同じ名前の file がすでにある -> どちらも、その file を
+# 消さず書き換えず、POST の前に exit 1 で止まる (link は上書きしない)
+main_script='load ARGV.shift
+original = CiRunner.method(:write_record)
+CiRunner.define_singleton_method(:write_record) do |state, record|
+  path = CiRunner.record_path(state, record)
+  File.write(ENV.fetch("TEST_MARKER") == "tmp" ? "#{path}.tmp-#{Process.pid}" : path, "someone else\n")
+  original.call(state, record)
+end
+exit CiRunner.main(ARGV)'
+for form in tmp record; do
+  reset
+  test_marker=$form
+  start_once none
+  wait_bg
+  [ "$rc" -eq 1 ] || fail "A-E28 $form: expected exit 1, got $rc ($(cat "$tmp/out"))"
+  out_has "A-E28 $form" "state に記録できないので runner を作りません"
+  ! posted || fail "A-E28 $form: no runner may be created"
+  left=$(ls "$state" | grep '^agent-tools-ci-' || true)
+  case $form in
+    tmp) case $left in *.json.tmp-*) ;; *) fail "A-E28 tmp: the existing temporary file must be kept: $left" ;; esac ;;
+    record) case $left in *.json) ;; *) fail "A-E28 record: the existing record must be kept: $left" ;; esac ;;
+  esac
+  [ "$(printf '%s\n' "$left" | grep -c '')" -eq 1 ] || fail "A-E28 $form: nothing else may be left: $left"
+  [ "$(cat "$state/$left")" = "someone else" ] || fail "A-E28 $form: the existing file must not be rewritten"
+done
+main_script=
+test_marker=
+# A-E29: cleanup が記録を開いた後、lock を取る前に、path が別の file に替わる・消える -> 古い descriptor を根拠に扱わない
+reset
+put_record "$n1" 3600
+ruby -e '
+  load ARGV[0]
+  path = File.join(ARGV[1], "#{ARGV[2]}.json")
+  body = File.read(path)
+  original = CiRunner.method(:parse_record)
+  %w[replaced removed].each do |form|
+    File.write(path, body) unless File.exist?(path)
+    CiRunner.define_singleton_method(:parse_record) do |file, p|
+      record = original.call(file, p)
+      File.delete(p)
+      File.write(p, body) if form == "replaced"
+      record
+    end
+    called = false
+    result, = CiRunner.with_record(path) { called = true; :removed }
+    abort "A-E29 #{form}: expected :gone, got #{result.inspect}" unless result == :gone
+    abort "A-E29 #{form}: the block must not be called" if called
+    abort "A-E29 #{form}: the new file must be kept" if form == "replaced" && File.read(path) != body
+  end
+' -- "$src" "$state" "$n1" || fail "A-E29: a record replaced or removed before the lock"
 
 # ---- helper を直接呼ぶ case ----------------------------------------------------------------------------------------
 # R1: 動いている間の確かめの間隔は 40 秒が上限
