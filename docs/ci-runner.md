@@ -57,7 +57,8 @@ personal-ci-runner check | once <owner/repo> | cleanup
 - `docker_context` は `[A-Za-z0-9][A-Za-z0-9._-]{0,62}`。`image` は `ghcr.io/actions/actions-runner@sha256:<64 桁の小文字の hex>` の形
   だけを受けます (tag は受けない)。
 - `cpus` は 1〜16、`memory_mb` は 512〜65536、`pids` は 64〜65536 の整数です (境界を含む。bool・小数・文字列は受けない)。
-- `repos` は 1〜20 個の `owner/name` で、大文字小文字を除いて重ねません。
+- `repos` は 0〜20 個の `owner/name` で、大文字小文字を除いて重ねません。空は、repo が 1 つの設定で公開に切り替えるとき (外した
+  後に `cleanup` で片付ける) のためで、`check` は何も出さずに exit 0 です。
 - file は、symlink でない regular file で、自分の持ち物で、group と other が書けないこと。親の directory も、group と other が
   書けないこと。64 KiB まで。「無い」と扱うのは `lstat` の `ENOENT` だけで、無いときは exit 2 です。
 - 場所は env の `AGENT_TOOLS_CI_RUNNER_CONFIG` (絶対 path) で替えられます (test 用)。

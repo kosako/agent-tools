@@ -360,7 +360,8 @@ bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0].sub("ghcr.io/act
 for r in '"prism"' '"-x/prism"' '"kosako/.."' '"kosako/prism/extra"'; do
   bad_conf "{ \"docker_context\" => \"colima-ci\", \"image\" => ARGV[0], \"cpus\" => 2, \"memory_mb\" => 4096, \"pids\" => 1024, \"repos\" => [$r] }" "E07 repo=$r"
 done
-bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => [] }' "empty repos"
+# 21 個の repos は誤り (上限は 20)
+bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => (1..21).map { |i| "kosako/r#{i}" } }' "21 repos"
 bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/prism", "Kosako/Prism"] }' "duplicate repos"
 bad_conf '{ "docker_context" => "-bad", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/prism"] }' "bad context"
 # 境界の値は受ける
@@ -1176,6 +1177,23 @@ touch "$tmp/docker/running-$n1"
 run cleanup
 expect_rc 0 "E28"
 [ -e "$tmp/gh/runners/7" ] && [ -e "$state/$n1.json" ] || fail "E28: a running runner must be kept"
+# 空の repos は受ける (repo が 1 つの設定で、公開に切り替えるときに外した形)。check は何も出さず exit 0。gh を呼ばない
+reset
+write_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => [] }'
+run check
+expect_rc 0 "empty repos check"
+[ ! -s "$tmp/out" ] || fail "empty repos check: nothing may be printed: $(cat "$tmp/out")"
+[ "$(calls "$tmp/gh")" -eq 0 ] || fail "empty repos check: gh must not be called"
+run once kosako/prism
+expect_rc 2 "empty repos once"
+! posted || fail "empty repos once: no runner may be created"
+# 外した repo の残った記録は、空の repos のままの cleanup で片付く
+put_record "$n1" 3600
+printf '%s' "$n1" > "$tmp/gh/runners/7"
+run cleanup
+expect_rc 0 "empty repos cleanup"
+[ ! -e "$tmp/gh/runners/7" ] && [ ! -e "$state/$n1.json" ] || fail "empty repos cleanup: the leftover of the removed repo must be cleaned"
+reached "empty repos cleanup" docker:ps "gh:DELETE 7"
 # 名前で見つからない記録: 作ってから 10 分たつまで残し、たったら外す。ほかの名前の runner には触れない
 reset
 put_record "$n1" 0

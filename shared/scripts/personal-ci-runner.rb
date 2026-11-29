@@ -188,8 +188,9 @@ module CiRunner
   end
 
   def validate_repos(repos)
-    unless repos.is_a?(Array) && (1..MAX_REPOS).cover?(repos.length)
-      raise ConfigError, "repos は 1〜#{MAX_REPOS} 個の配列にします"
+    # 空を許す: repo が 1 つの設定でも、公開に切り替えるときに外してから cleanup で片付けられるように
+    unless repos.is_a?(Array) && (0..MAX_REPOS).cover?(repos.length)
+      raise ConfigError, "repos は 0〜#{MAX_REPOS} 個の配列にします"
     end
     repos.each do |repo|
       raise ConfigError, "repos に owner/name の形でない値があります" unless valid_repo?(repo)
