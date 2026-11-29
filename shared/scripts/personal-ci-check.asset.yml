@@ -15,7 +15,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:a529904eb9041767c6ebeaa0e9618f0b3a8f74db760b42f5052721f7e3e61a0e
+  approved_build_id: sha256:5e48c4cf419f078897f8948ef45003f0a37a7f19c449363c6f29e58e20597628
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-ci-check.rb
@@ -36,8 +36,9 @@ summary: >-
   確かめたか (events = checked / unchecked) を、FILE を新しく作って JSON で書く (在る path には書かない。sweep は scope の
   行ではなくこの値で判定する。#580)。対象は
   .github/workflows/ の直下の *.yml / *.yaml。規則は timeout-missing (job に timeout-minutes が無い。reusable workflow
-  を呼ぶ job は書けないので見ない) と concurrency-missing (pull_request で起動する workflow に、top level にもすべての
-  job にも concurrency が無い。proposal で判断が要る)。YAML は stream 全体を parse して文書が 1 つであることを求め、
+  を呼ぶ job は書けないので見ない)、concurrency-missing (pull_request で起動する workflow に、top level にもすべての
+  job にも concurrency が無い。proposal で判断が要る)、self-hosted-fixed と self-hosted-ungated (#803。runs-on が self-hosted の
+  runner を選ぶ形で、公開範囲で選ぶ決まった形の式でない。runs-on の値は出力に載せない)。YAML は stream 全体を parse して文書が 1 つであることを求め、
   AST を作る前に入れ子の深さ (64 段まで。parse の event で数える) を、load の前に明示の tag と scalar でない key と
   merge key を、load の後に書かれた key と load 後の key が 1 対 1 でない形 (重なる key、解決で衝突する key) を拒む。
   .github/workflows/ の subdirectory は名前によらず見ない。出力に載せるのは

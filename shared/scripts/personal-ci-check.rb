@@ -16,6 +16,12 @@
 #   `timeout-minutes` を書けない (GitHub の docs) ので見ず、not_problems に出す (呼ばれる側の file の job で見る)。
 # - concurrency-missing (proposal / low): pull_request で起動する workflow に `concurrency` が無い (workflow の top
 #   level にも、すべての job にも無い)。取り消してよいかは workflow によるので、判断が要るものとして出す。
+# - self-hosted-fixed (debt / medium、#803): job の `runs-on` が式を含まず、self-hosted の runner を選ぶ (`self-hosted` の
+#   label を含むか、personal-ci-runner の runner の label (self-hosted・linux・arm64) の部分集合)。public に切り替えると、
+#   他人の PR の job が手元の runner で動きうる。
+# - self-hosted-ungated (debt / medium、#803): job の `runs-on` が式を含み、公開範囲で選ぶ決まった形 (private なら
+#   fromJSON の self-hosted の label の配列、そうでなければ GitHub の runner の label) でなく、runs-on か参照する matrix の
+#   値に `self-hosted` の要素がある。runs-on の値 (label や式) は出力に載せない。
 #
 # 出力に載せる file の名前と job の名前は、規則の形 (SAFE_FILE_RE / JOB_ID_RE) に合うものだけ。repo の中の他の
 # 文字列 (`uses:` の値など) は出さない (所見は public な Issue の材料になる)。
@@ -50,6 +56,7 @@ require "date"
 require "digest"
 require "json"
 require "open3"
+require "strscan"
 require "time"
 require "yaml"
 
@@ -80,6 +87,15 @@ module CiCheck
   TREE_ENTRY_RE = /\A(\d{6}) (blob|tree|commit) ([0-9a-f]{40}|[0-9a-f]{64}) +(\d+|-)\t(.+)\z/m.freeze
   REGULAR_MODES = %w[100644 100755].freeze
   SEVERITY_ORDER = %w[high medium low].freeze
+  # ---- self-hosted の規則 (#803) ----
+  # personal-ci-runner の runner の label。式を含まない runs-on の label の組が、この部分集合なら、その runner が取りうる
+  # (配列の label は、全部の label を持つ runner だけが取る。GitHub の docs)。
+  RUNNER_LABELS = %w[self-hosted linux arm64].freeze
+  SELF_HOSTED = "self-hosted"
+  # 決まった形の式の fallback (`||` の後) に使える、GitHub の runner の label の形。
+  HOSTED_LABEL_RE = /\A(?:ubuntu|windows|macos)-[a-z0-9.-]+\z/i.freeze
+  PRIVATE_PATH = "github.event.repository.private"
+  RUNS_ON_KEYS = %w[group labels].freeze
   PRESCAN = "未実施 (決まった規則の検査で、下調べは要らない)"
 
   # ---- run の記録の点検の定数 ----
@@ -496,9 +512,11 @@ module CiCheck
       location = lines.key?(id) ? "#{path}:#{lines[id]}" : path
       if job.key?("uses")
         not_problems << reusable_caller(location, id)
-      elsif job["timeout-minutes"].nil?
-        findings << timeout_missing(path, location, id)
+        next
       end
+      findings << timeout_missing(path, location, id) if job["timeout-minutes"].nil?
+      topic = self_hosted_topic(job)
+      findings << self_hosted_finding(path, location, id, topic) if topic
     end
     if events.include?("pull_request") && !concurrency?(doc, jobs)
       findings << concurrency_missing(path)
@@ -962,6 +980,168 @@ module CiCheck
       "location" => location,
       "apparent_issue" => "job `#{id}` に timeout-minutes が無い",
       "reason" => "reusable workflow を呼ぶ job (uses) には timeout-minutes を書けない (GitHub の docs)。呼ばれる側の workflow の job で見る (呼ばれる側が repo の外なら、この検査では見ない)。",
+    }
+  end
+
+  # ---- self-hosted の規則 (#803) ----------------------------------------------------------------------------------
+
+  # job の runs-on が self-hosted の runner を選びうるか。:fixed (式を含まない) / :ungated (式を含み、決まった形でない) /
+  # nil。runs-on の形が違えば FileError (GitHub も受け付けない形)。判定は load した後の値で行う (anchor・引用・折り返しの
+  # scalar は同じ値になる)。値の前後の空白と改行は除く。
+  def self_hosted_topic(job)
+    return nil unless job.key?("runs-on")
+
+    labels = runs_on_labels(job["runs-on"])
+    return nil if labels.nil?
+
+    labels = labels.map(&:strip)
+    if labels.any? { |label| label.include?("${{") }
+      return nil if labels.length == 1 && gated_expression?(labels.first)
+      return :ungated if labels.any? { |label| self_hosted_in?(label) } || matrix_self_hosted?(job, labels)
+
+      return nil
+    end
+    labels = labels.reject(&:empty?).map(&:downcase)
+    # 空の組 (`[]`・空の文字列) は runner を選ぶ形ではないので、部分集合の規則を当てない
+    return nil if labels.empty?
+    return :fixed if labels.include?(SELF_HOSTED) || (labels - RUNNER_LABELS).empty?
+
+    nil
+  end
+
+  # runs-on の label の文字列の配列。group だけの mapping は nil (group の中身は見ない)。
+  def runs_on_labels(value)
+    case value
+    when String then [value]
+    when Array
+      raise FileError, "runs-on の形が違う" unless value.all? { |label| label.is_a?(String) }
+
+      value
+    when Hash
+      raise FileError, "runs-on の形が違う" if value.empty? || !(value.keys - RUNS_ON_KEYS).empty?
+      raise FileError, "runs-on の形が違う" if value.key?("group") && !value["group"].is_a?(String)
+      return nil unless value.key?("labels")
+
+      labels = value["labels"]
+      return [labels] if labels.is_a?(String)
+      raise FileError, "runs-on の形が違う" unless labels.is_a?(Array) && labels.all? { |label| label.is_a?(String) }
+
+      labels
+    else
+      raise FileError, "runs-on の形が違う"
+    end
+  end
+
+  # 文字列に self-hosted の要素があるか。式を含まなければ文字列全体、含めば式の中の単引用の文字列と、その文字列を JSON の
+  # 配列として読んだ要素を、完全一致 (大文字小文字を区別しない) で比べる。
+  def self_hosted_in?(text)
+    return text.strip.casecmp?(SELF_HOSTED) unless text.include?("${{")
+
+    text.scan(/'((?:[^']|'')*)'/).flatten.any? do |literal|
+      literal = literal.gsub("''", "'")
+      literal.strip.casecmp?(SELF_HOSTED) || json_strings(literal).any? { |label| label.strip.casecmp?(SELF_HOSTED) }
+    end
+  end
+
+  def json_strings(text)
+    value = JSON.parse(text)
+    return [value] if value.is_a?(String)
+
+    value.is_a?(Array) ? value.flatten.select { |label| label.is_a?(String) } : []
+  rescue JSON::ParserError
+    # 壊れた JSON (GitHub は run を失敗にする) でも、二重引用の文字列は要素として見る (見逃さないため)
+    text.scan(/"((?:[^"\\]|\\.)*)"/).flatten
+  end
+
+  # runs-on の式が参照する matrix の key の値 (include の各項目の、その key の値を含む。exclude は見ない) に、
+  # self-hosted の要素があるか。式で組む matrix (mapping でないもの) は見ない。
+  def matrix_self_hosted?(job, labels)
+    keys = labels.join(" ").scan(/\bmatrix\.([A-Za-z_][A-Za-z0-9_-]*)/).flatten.uniq
+    return false if keys.empty?
+
+    strategy = job["strategy"]
+    matrix = strategy.is_a?(Hash) ? strategy["matrix"] : nil
+    return false unless matrix.is_a?(Hash)
+
+    includes = matrix["include"].is_a?(Array) ? matrix["include"].select { |entry| entry.is_a?(Hash) } : []
+    values = keys.flat_map { |key| [matrix[key]] + includes.map { |entry| entry[key] } }
+    values.any? { |value| value_self_hosted?(value) }
+  end
+
+  def value_self_hosted?(value)
+    case value
+    when String then self_hosted_in?(value)
+    when Array then value.any? { |item| value_self_hosted?(item) }
+    when Hash then value.values.any? { |item| value_self_hosted?(item) }
+    else false
+    end
+  end
+
+  # 決まった形: `${{ github.event.repository.private && fromJSON('<JSON の文字列の配列>') ||
+  # '<GitHub の runner の label>' }}` だけ。字句に分けて並びを照合する (字句の間の空白は問わない。関数名は大文字小文字を
+  # 区別しない)。`!`・`==`・括弧・余計な項は字句の並びが合わないので、決まった形にならない。
+  def gated_expression?(text)
+    match = text.match(/\A\$\{\{(.*)\}\}\z/m)
+    return false unless match
+
+    tokens = expression_tokens(match[1])
+    return false unless tokens&.length == 8
+
+    path, op_and, function, open, array, close, op_or, fallback = tokens
+    return false unless path == [:word, PRIVATE_PATH] && op_and == [:op, "&&"] && function[0] == :word &&
+                        function[1].casecmp?("fromJSON") && open == [:op, "("] && array[0] == :str &&
+                        close == [:op, ")"] && op_or == [:op, "||"] && fallback[0] == :str
+
+    labels = JSON.parse(array[1])
+    # 配列に self-hosted が無くても所見にはならない (fallback は GitHub の runner の label で、self-hosted の要素がどこにも無い)
+    return false unless labels.is_a?(Array) && !labels.empty? && labels.all? { |label| label.is_a?(String) }
+
+    fallback[1].match?(HOSTED_LABEL_RE)
+  rescue JSON::ParserError
+    false
+  end
+
+  # GitHub の式の字句 (単引用の文字列・`&&`・`||`・括弧・名前と property の path)。ほかの文字があれば nil。
+  def expression_tokens(source)
+    scanner = StringScanner.new(source)
+    tokens = []
+    until scanner.eos?
+      next if scanner.skip(/\s+/)
+
+      if scanner.scan(/'((?:[^']|'')*)'/)
+        tokens << [:str, scanner[1].gsub("''", "'")]
+      elsif scanner.scan(/&&|\|\||[()]/)
+        tokens << [:op, scanner.matched]
+      elsif scanner.scan(/[A-Za-z_][A-Za-z0-9_.-]*/)
+        tokens << [:word, scanner.matched]
+      else
+        return nil
+      end
+    end
+    tokens
+  end
+
+  def self_hosted_finding(path, location, id, topic)
+    fixed = topic == :fixed
+    name = fixed ? "self-hosted-fixed" : "self-hosted-ungated"
+    {
+      "fingerprint" => "#{path}@#{id}##{name}",
+      "dimension" => "ci",
+      "kind" => "debt",
+      "severity" => "medium",
+      "confidence" => "確証",
+      "locations" => [location],
+      "claim" => fixed ? "job `#{id}` が、公開範囲によらず self-hosted の runner を選ぶ。" :
+                         "job `#{id}` の runs-on の式が、公開範囲で選ぶ決まった形でなく、self-hosted の runner を選びうる。",
+      "evidence" => if fixed
+                      "#{path} の jobs.#{id}.runs-on が式を含まず、self-hosted の label を含むか、personal-ci-runner の runner の label (self-hosted・linux・arm64) の部分集合になる。"
+                    else
+                      "#{path} の jobs.#{id}.runs-on が式を含み、公開範囲で選ぶ決まった形でなく、runs-on か参照する matrix の値に self-hosted の要素がある。"
+                    end,
+      "impact" => "repo を public に切り替えると、他人の PR の job が手元の machine の self-hosted の runner で動きうる。private の間も、公開の前に書き換えを忘れると同じになる。",
+      "recommendation" => "jobs.#{id}.runs-on を、公開範囲で選ぶ決まった形の式にする (docs/ci-runner.md の「workflow の書き方」。private なら fromJSON の self-hosted の label の配列、そうでなければ GitHub の runner の label)。",
+      "needs_decision" => false,
+      "decision_reason" => "",
     }
   end
 
