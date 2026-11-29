@@ -108,7 +108,8 @@ lock を取り、終わるまで持ちます。`cleanup` は記録の lock を�
 3. API で private を確かめます。`private` が `true`、`visibility` が `"private"`、`full_name` が設定の名前と大文字小文字を除いて
    一致する、の 3 つがそろったときだけ private です。ほかは `unknown` で (rename や redirect で名前が違うときを含む)、何も作らずに
    exit 1。起動の前の確かめは、判定できなくても確かめ直しません (container を起動していないので、job は落ちない)。`unknown` の
-   ときは、失敗の種類 (下の 8) を出力に足します。gh の error の本文は出しません。
+   ときは、失敗の種類 (下の 8) を出力に足し、public を示す値 (下の 8) があれば「public を示す返事」と出します。gh の error の
+   本文は出しません。作った直後の確かめ (下の 6) も同じです。
 4. runner の名前 (`agent-tools-ci-<16 桁の hex>`) を決め、記録 (repo・名前・container の名前・作った時刻) を state に置きます。記録を
    書くのはこの 1 回だけで、以後は書き換えません。記録の file の lock を取ってから見えるようにし、`once` が終わるまで持ちます
    (置き方は下の「state」)。置けなければ (同じ名前の file がすでにあるときを含む)、API を呼ばずに exit 1。

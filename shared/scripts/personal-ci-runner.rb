@@ -270,9 +270,9 @@ module CiRunner
   # 不変条件」): runner の登録か container が残りうるなら、記録が残る。
   def run_once(config, repo, state, out)
     install_traps
-    vis, failure, = check_visibility(repo, interruptible: true)
+    vis, failure, hint = check_visibility(repo, interruptible: true)
     unless vis == "private"
-      out.puts "once: #{repo}: #{vis}#{failure ? " (#{failure})" : ''} なので runner を作りません"
+      out.puts "once: #{repo}: #{visibility_phrase(vis, failure, hint)} なので runner を作りません"
       return EXIT_NOT_OK
     end
 
@@ -350,12 +350,19 @@ module CiRunner
     return "runner を作れませんでした" if jit.nil?
     return "JIT の設定の形が違います" unless jit.match?(JIT_RE)
 
-    vis, failure, = check_visibility(repo, interruptible: true)
+    vis, failure, hint = check_visibility(repo, interruptible: true)
     return "止める signal を受けました" if interrupted?
-    return "作った直後の確かめで public だったので止めます" if vis == "public"
-    return "作った直後の確かめで公開範囲を確かめられなかったので止めます (#{failure})" unless vis == "private"
+    return "作った直後の確かめで #{visibility_phrase(vis, failure, hint)} だったので止めます" unless vis == "private"
 
     nil
+  end
+
+  # 起動の前の確かめで private でなかったときの言い方。public を示す返事と、判定できないを分ける (#824 の Q5)。
+  def visibility_phrase(vis, failure, hint)
+    return "public" if vis == "public"
+    return "public を示す返事 (#{failure})" if hint
+
+    "unknown (#{failure})"
   end
 
   def status_label(status, record, ctx = {})
@@ -454,11 +461,14 @@ module CiRunner
           unknown_since ||= started
           unknown_count += 1
           ctx[:last_failure] = failure
+          line = "once: #{repo}: 公開範囲を確かめられませんでした (#{failure})"
           if unknown_count >= 2 && now - unknown_since >= unknown_give_up_seconds
+            # 止めると決めた答えも、確かめごとの 1 行を出す
+            say_quietly(out, line)
             reason = :visibility_unknown
           else
             wait = unknown_retry_seconds
-            say_quietly(out, "once: #{repo}: 公開範囲を確かめられませんでした (#{failure})。#{wait} 秒後に確かめ直します")
+            say_quietly(out, "#{line}。#{wait} 秒後に確かめ直します")
             next_poll = now + wait
           end
         end

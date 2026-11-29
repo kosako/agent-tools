@@ -751,15 +751,23 @@ converge M14
 # M15・M17: 動いている間の確かめが public / public を示す値のある形の違う返事 (mixed) -> 判定できない状態を許す秒を待たずに、
 # すぐ止めて消す (#824 の Q1・F1)。失敗 (M16) は、#824 の case (V-E…) が見る
 # (sh では `VAR=x 関数` の代入が関数の後も残るので、poll と short は代入してから戻す)
+# public を示す答え (偽の gh が起動した時刻) から、偽の container が止まって終わった時刻までが短いこと (答えの後に待たない)。
+# $1=case  $2=偽の gh の公開範囲の形
+public_stop_gap() {
+  ruby -e '
+    vis = File.readlines(ARGV[0]).map(&:split).find { |_, k, v| k == "VIS" && v == ARGV[2] } or abort "#{ARGV[3]}: no #{ARGV[2]} answer (the case did not reach its target state)"
+    exit_at = File.readlines(ARGV[1]).map(&:split).find { |t, k| k == "EXIT" && t.to_f > vis[0].to_f } or abort "#{ARGV[3]}: the container did not end"
+    gap = exit_at[0].to_f - vis[0].to_f
+    abort "#{ARGV[3]}: a public answer must stop at once (#{gap.round(1)}s from the answer to the end)" unless gap < 5
+  ' -- "$tmp/gh/events.log" "$tmp/docker/events.log" "$2" "$1" || fail "$1: timing"
+}
 poll=1
 for v in public mixed; do
   reset
   printf '30\n' > "$tmp/docker/run-seconds"
   printf 'private\nprivate\n%s\n' "$v" > "$tmp/gh/vis-seq"
-  t0=$(now_s)
   run_case "M15 $v" none
-  ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
-    abort "M15: a public answer must stop at once (took #{took.round(1)}s)" unless took < 15' -- "$t0" || fail "M15 $v: timing"
+  public_stop_gap "M15 $v" "$v"
   expect_rc 1 "M15 $v"
   case $(cat "$tmp/out") in *"public を示す返事が返ったので container を止めました"*) ;; *) fail "M15 $v: unexpected output: $(cat "$tmp/out")" ;; esac
   ls "$tmp/docker" | grep -q '^stop-' || fail "M15 $v: the container must be stopped"
@@ -780,8 +788,8 @@ ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
   -- "$t0" || fail "M22: timing"
 expect_rc 1 "M22"
 [ "$(grep -c -F -e ' VIS-HANG' "$tmp/gh/events.log")" -eq 2 ] || fail "M22: the second hanging check must be the one that stops"
-[ "$(grep -c -F -e '公開範囲を確かめられませんでした (gh が期限までに終わらない)' "$tmp/out")" -eq 1 ] ||
-  fail "M22: the first timeout must be reported once: $(cat "$tmp/out")"
+[ "$(grep -c -F -e '公開範囲を確かめられませんでした (gh が期限までに終わらない)' "$tmp/out")" -eq 2 ] ||
+  fail "M22: each timeout must be reported once: $(cat "$tmp/out")"
 case $(cat "$tmp/out") in *"公開範囲を 25 秒のあいだ確かめられなかったので container を止めました (最後は gh が期限までに終わらない)"*) ;;
   *) fail "M22: unexpected output: $(cat "$tmp/out")" ;; esac
 reached M22 "gh:VIS-HANG" docker:stop
@@ -1711,6 +1719,7 @@ ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
   abort "V-E15: a public answer must stop at once (took #{took.round(1)}s)" unless took < 15' -- "$t0" || fail "V-E15: timing"
 expect_rc 1 V-E15
 out_has V-E15 "public を示す返事が返ったので container を止めました"
+public_stop_gap V-E15 public
 reached V-E15 "gh:VIS fail" "gh:VIS public" docker:stop
 converge V-E15
 # F1: 名前の違う返事 (rename の後の redirect の形) でも、public を示す値があれば、許す秒を待たずにすぐ止める
@@ -1723,6 +1732,7 @@ ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
   abort "F1: a public-looking answer must stop at once (took #{took.round(1)}s)" unless took < 15' -- "$t0" || fail "F1: timing"
 expect_rc 1 F1
 out_has F1 "public を示す返事が返ったので container を止めました"
+public_stop_gap F1 public-renamed
 reached F1 "gh:VIS public-renamed" docker:stop
 converge F1
 unknown=
@@ -1748,9 +1758,9 @@ printf '60\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nfail\n' > "$tmp/gh/vis-seq"
 start_once running
 i=0
-until gh_event "VIS fail"; do
+until grep -F -e "公開範囲を確かめられませんでした (gh の exit 1)。" "$tmp/out" >/dev/null 2>&1; do
   i=$((i + 1))
-  [ "$i" -lt 400 ] || fail "V-E23: the failed check was not reached (the case did not reach its target state)"
+  [ "$i" -lt 400 ] || fail "V-E23: the failed answer was not received (the case did not reach its target state)"
   sleep 0.05
 done
 t0=$(now_s)
@@ -1788,7 +1798,7 @@ reset
 printf 'private\nfail\n' > "$tmp/gh/vis-seq"
 run once kosako/prism
 expect_rc 1 V-E05
-out_has V-E05 "作った直後の確かめで公開範囲を確かめられなかったので止めます (gh の exit 1)"
+out_has V-E05 "作った直後の確かめで unknown (gh の exit 1) だったので止めます"
 ! docker_ran || fail "V-E05: no container may start"
 converge V-E05
 reset
@@ -1797,6 +1807,20 @@ run once kosako/prism
 expect_rc 1 "V-E05 public"
 out_has "V-E05 public" "作った直後の確かめで public だったので止めます"
 converge "V-E05 public"
+# V-E03・V-E05 (#825 の review): 起動の前の確かめで、名前の違う public の返事 -> 判定できないでなく、public を示す返事と出す
+reset
+printf 'public-renamed\n' > "$tmp/gh/vis-seq"
+run once kosako/prism
+expect_rc 1 "V-E03 hint"
+out_has "V-E03 hint" "public を示す返事 (返事の名前が違う) なので runner を作りません"
+! posted || fail "V-E03 hint: no runner may be created"
+reset
+printf 'private\npublic-renamed\n' > "$tmp/gh/vis-seq"
+run once kosako/prism
+expect_rc 1 "V-E05 hint"
+out_has "V-E05 hint" "作った直後の確かめで public を示す返事 (返事の名前が違う) だったので止めます"
+! docker_ran || fail "V-E05 hint: no container may start"
+converge "V-E05 hint"
 # V-E23 (作る前): 作る前の確かめの最中に TERM -> 確かめを止め、種類を「signal で gh を止めた」として出し、runner を作らない
 reset
 printf 'hang\n' > "$tmp/gh/vis-seq"
@@ -1807,20 +1831,21 @@ wait_bg
 out_has "V-E23 before" "unknown (signal で gh を止めた) なので runner を作りません"
 ! posted || fail "V-E23 before: no runner may be created"
 # V-E19: 判定できない答えの後は、確かめの間隔 (12 秒に縮める) より短い 10 秒で確かめ直す。間は、判定できない答えを受けた
-# 時から数える (偽の gh の記録の時刻は、gh を起動した時。差は gh の 1 回分の時間だけ 10 秒より長い)
+# 時から数える。偽の gh は 2 秒かかって失敗するので、gh を起動した時刻の差は約 12 秒になる (確かめを始めた時から数えると
+# 約 10 秒、確かめの間隔で確かめ直すと約 14 秒)
 poll=12
 reset
 printf '28\n' > "$tmp/docker/run-seconds"
-printf 'private\nprivate\nfail\nprivate\n' > "$tmp/gh/vis-seq"
+printf 'private\nprivate\nslow-fail\nprivate\n' > "$tmp/gh/vis-seq"
 run once kosako/prism
 expect_rc 0 V-E19
 out_has V-E19 "公開範囲を確かめられませんでした (gh の exit 1)。10 秒後に確かめ直します"
 ruby -e '
   ev = File.readlines(ARGV[0]).map(&:split).select { |_, k, _| k == "VIS" }
-  at = ev.index { |e| e[2] == "fail" } or abort "V-E19: no failed check (the case did not reach its target state)"
+  at = ev.index { |e| e[2] == "slow-fail" } or abort "V-E19: no failed check (the case did not reach its target state)"
   abort "V-E19: no retry after the failed check" unless ev[at + 1]
   gap = ev[at + 1][0].to_f - ev[at][0].to_f
-  abort "V-E19: the retry must start about 10 seconds after the failed answer (gap #{gap.round(1)}s)" unless gap > 9.5 && gap < 11.5
+  abort "V-E19: the retry must start about 10 seconds after the failed answer (gap #{gap.round(1)}s)" unless gap > 11.5 && gap < 13.5
 ' -- "$tmp/gh/events.log" || fail "V-E19: the retry interval"
 converge V-E19
 poll=
