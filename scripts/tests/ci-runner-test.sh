@@ -1376,12 +1376,23 @@ out_has A-E01 "$(busy_line "$rec")"
 [ -e "$state/$rec.json" ] || fail "A-E01: the record must be kept"
 [ "$(gh_list_count)" -eq "$lists" ] && [ "$(docker_count ps)" -eq 0 ] ||
   fail "A-E01: cleanup must not look up the runner or the container of a record whose once is alive"
+# A-E31 (review で足した組): 持ち主が動いたまま、記録が 10 分より古く、登録も一覧に無い -> 古さで lock を飛ばさず残す。
+# 作った時刻は同じ file の中で書き換える (inode が変わらないので、once の lock は付いたまま)
+ruby -rjson -e 'r = JSON.parse(File.read(ARGV[0])); r["created_at"] -= 3600; File.write(ARGV[0], JSON.generate(r))' -- "$state/$rec.json"
+run cleanup
+expect_rc 0 A-E31
+out_has A-E31 "$(busy_line "$rec")"
+[ -e "$state/$rec.json" ] || fail "A-E31: an old record whose once is alive must be kept"
+[ "$(gh_list_count)" -eq "$lists" ] && [ "$(docker_count ps)" -eq 0 ] ||
+  fail "A-E31: cleanup must not look at an old record whose once is alive"
 kill -KILL "$bg"
 wait "$bg" 2>/dev/null || true
 run cleanup
 expect_rc 0 A-E08
-out_has A-E08 "$rec は名前で見つからないので、作ってから 10 分たつまで残します"
-[ -e "$state/$rec.json" ] || fail "A-E08: a young record must be kept"
+# A-E31 で作った時刻を 10 分より前にしてあるので、lock が外れれば、名前で見つからない記録として外す
+out_has A-E08 "$rec の後片付けを済ませました"
+[ ! -e "$state/$rec.json" ] || fail "A-E08: the old record must be removed once its once is gone"
+reached A-E08 "gh:LIST"
 invariant A-E08
 converge A-E08
 # A-E02: POST の途中 (偽の gh が返らない) -> cleanup は lock を取れない。once を KILL で落とすと、POST の gh が動いたままでも
@@ -1509,6 +1520,31 @@ out_has A-E22 "$n2 の後片付けを済ませました"
   fail "A-E21: the locked record and its registration must be kept, the other record removed"
 ! gh_event "DELETE 7" || fail "A-E21: the registration of a locked record must not be deleted"
 converge A-E21
+# A-E32 (review で足した組): 2 つの cleanup が同時に動く。1 つ目が同じ記録の DELETE の途中 (遅い DELETE) に 2 つ目を流す ->
+# 2 つ目は lock を取れずに残し、DELETE は 1 回だけ
+reset
+put_record "$n1" 3600
+printf '%s' "$n1" > "$tmp/gh/runners/7"
+printf '3\n' > "$tmp/gh/delete-delay"
+env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
+  GH_REPO= GH_HOST= "$real_ruby" "$src" cleanup > "$tmp/out-first" 2> "$tmp/err-first" < /dev/null &
+first=$!
+i=0
+until gh_event "DELETE-DELAY"; do
+  i=$((i + 1))
+  [ "$i" -lt 400 ] || fail "A-E32: the first cleanup did not reach its DELETE (the case did not reach its target state)"
+  sleep 0.05
+done
+run cleanup
+expect_rc 0 "A-E32 second"
+out_has A-E32 "$(busy_line "$n1")"
+first_rc=0
+wait "$first" || first_rc=$?
+[ "$first_rc" -eq 0 ] || fail "A-E32: the first cleanup must succeed, got $first_rc ($(cat "$tmp/out-first"))"
+grep -F -e "$n1 の後片付けを済ませました" "$tmp/out-first" >/dev/null || fail "A-E32: the first cleanup must clean the record: $(cat "$tmp/out-first")"
+[ "$(grep -c -E ' DELETE [0-9]+$' "$tmp/gh/events.log")" -eq 1 ] || fail "A-E32: the registration must be deleted only once"
+[ ! -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "A-E32: the record and the registration must be removed"
+converge A-E32
 # A-E25: 記録の path が symlink -> 開かずに、読めない記録として知らせて残す (先の file も残す)
 reset
 put_record "$n1" 3600

@@ -399,10 +399,11 @@ exit code (と、自分への KILL、TERM の無視) で終わり、起動・TER
 起こし直し、container が動いている間の TERM で、`once` が container を止めて登録を消してから、`serve` が戻ります。RS2 は、
 `once` を KILL で落として docker の client だけが残ったときに、次の `once` が repo の lock を取れることを見ます。
 
-記録ごとの lock (#803 の PR A) は、A-E01〜A-E29 が見ます (ID は PR A の期待値の表と同じ)。
+記録ごとの lock (#803 の PR A) は、A-E01〜A-E32 が見ます (ID は PR A の期待値の表と同じ。A-E31 と A-E32 は review で足した組)。
 
 - 記録を書いた `once` が動いている間 (POST の前、POST の途中、container が動いている間、自分の DELETE の途中) は、`cleanup` が
-  lock を取れず、一覧も docker も見ずに残すこと (A-E01〜A-E04)。
+  lock を取れず、一覧も docker も見ずに残すこと (A-E01〜A-E04)。記録が 10 分より古く、登録が一覧に無くても同じこと (A-E31)。
+- 2 つの `cleanup` が同時に動くと、1 つ目が DELETE の途中の記録を、2 つ目は扱わないこと (A-E32)。
 - その `once` を KILL で落とすと、POST の gh や docker の client が動いたままでも lock が外れ、`cleanup` が扱えること
   (A-E02・A-E08・A-E10)。container が動いていれば残し (止めない)、止まった後は登録を消して記録を外すこと (A-E10・A-E12・A-E14)。
 - 同じ repo の `once` が動いていても、持ち主の居ない古い記録を扱えること (A-E20・A-E23)。別の process が lock を持つ記録だけを
