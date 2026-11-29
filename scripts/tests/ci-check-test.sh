@@ -289,6 +289,19 @@ check("E25 include with self-hosted for the referenced key",
 check("E25 exclude is not read",
       sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [ubuntu-latest]\n        exclude:\n          - runner: self-hosted\n")).empty?)
 check("E26 value from vars", sh_topics(sh_wf('"${{ vars.runner }}"')).empty?)
+# review の round 1 (must 1): fromJSON が mapping (labels を持つ object) を返す式も、要素を見る
+check("R1 fromJSON object with labels",
+      sh_topics(sh_wf(%q{"${{ fromJSON('{\"labels\":[\"self-hosted\"]}') }}"})) == UNGATED)
+check("R1 fromJSON nested object",
+      sh_topics(sh_wf(%q{"${{ fromJSON('{\"x\":{\"labels\":[[\"self-hosted\"]]}}') }}"})) == UNGATED)
+# review の round 1 (must 2): 単引用の文字列の中の matrix.<key> は参照ではない。index の形 (matrix['key']) は参照
+check("R1 matrix.<key> inside a string literal is not a reference",
+      sh_topics(sh_wf(%q{"${{ contains('matrix.runner', 'runner') && 'ubuntu-latest' || 'windows-latest' }}"},
+                      "    strategy:\n      matrix:\n        runner: [self-hosted]\n")).empty?)
+check("R1 matrix index form is a reference",
+      sh_topics(sh_wf(%q{"${{ matrix['runner'] }}"}, "    strategy:\n      matrix:\n        runner: [self-hosted]\n")) == UNGATED)
+check("R1 matrix reference outside the expression is not a reference",
+      sh_topics(sh_wf(%q{"matrix.runner ${{ inputs.x }}"}, "    strategy:\n      matrix:\n        runner: [self-hosted]\n")).empty?)
 check("E26 substring is not the self-hosted element", sh_topics(sh_wf("my-self-hosted-runner")).empty? && sh_topics(sh_wf("self-hosted2")).empty?)
 check("E26 substring in a matrix value",
       sh_topics(sh_wf('"${{ matrix.runner }}"', "    strategy:\n      matrix:\n        runner: [my-self-hosted-runner]\n")).empty?)

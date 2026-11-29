@@ -1043,20 +1043,39 @@ module CiCheck
     end
   end
 
+  # JSON の文字列の葉を全部集める (配列と object の値を辿る。`{"labels": [...]}` の mapping を返す式も見る)。
   def json_strings(text)
-    value = JSON.parse(text)
-    return [value] if value.is_a?(String)
-
-    value.is_a?(Array) ? value.flatten.select { |label| label.is_a?(String) } : []
+    json_leaves(JSON.parse(text))
   rescue JSON::ParserError
     # 壊れた JSON (GitHub は run を失敗にする) でも、二重引用の文字列は要素として見る (見逃さないため)
     text.scan(/"((?:[^"\\]|\\.)*)"/).flatten
   end
 
+  def json_leaves(value)
+    case value
+    when String then [value]
+    when Array then value.flat_map { |item| json_leaves(item) }
+    when Hash then value.values.flat_map { |item| json_leaves(item) }
+    else []
+    end
+  end
+
+  # runs-on の式が参照する matrix の key。`${{ }}` の中だけを見て、単引用の文字列の中は参照として扱わない。index の形
+  # (`matrix['runner']`) は、文字列を除く前に拾う。
+  def matrix_keys(labels)
+    labels.flat_map do |label|
+      label.scan(/\$\{\{(.*?)\}\}/m).flatten.flat_map do |expression|
+        indexed = expression.scan(/\bmatrix\s*\[\s*'((?:[^']|'')*)'\s*\]/).flatten.map { |key| key.gsub("''", "'") }
+        bare = expression.gsub(/'(?:[^']|'')*'/, "''").scan(/\bmatrix\.([A-Za-z_][A-Za-z0-9_-]*)/).flatten
+        indexed + bare
+      end
+    end.uniq
+  end
+
   # runs-on の式が参照する matrix の key の値 (include の各項目の、その key の値を含む。exclude は見ない) に、
   # self-hosted の要素があるか。式で組む matrix (mapping でないもの) は見ない。
   def matrix_self_hosted?(job, labels)
-    keys = labels.join(" ").scan(/\bmatrix\.([A-Za-z_][A-Za-z0-9_-]*)/).flatten.uniq
+    keys = matrix_keys(labels)
     return false if keys.empty?
 
     strategy = job["strategy"]
