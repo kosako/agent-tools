@@ -464,10 +464,12 @@ last_sr_has "$(bash_line "$plain/heredoc-bash.sh")" "T01 noexec"
 
 # T02〜T17・T21: shebang の判定の境目。中身は通る 1 行にして、どちらの既定が走ったかだけを見る。env の形は、人の判断で
 # `env bash` だけを bash と読む (#821 の review の round 4 と 5。T03 の -S、T04 の代入の形は sh の扱いに変えた)。interpreter は
-# `/` で始まる絶対 path に限る (T08 の相対の `bash` は sh の扱いに変えた)。t31〜t42 は review で足した組
+# 決まった path の一覧 (/bin/bash・/usr/bin/bash・/usr/local/bin/bash・/opt/homebrew/bin/bash と、env の /usr/bin/env) と
+# 照合する (review の round 6。T08 の相対の `bash` は sh の扱いに変えた)。t31〜t47 は review で足した組
 ruby -e '
   dir = ARGV[0]
-  cut = "#!" + "/" * (256 - 2 - 8) + "bin/bash"
+  # 256 byte ちょうどで /bin/bash が終わる行 (区切りの空白で詰める。interpreter は決まった path の一覧と照合するため)
+  cut = "#!" + " " * (256 - 2 - 9) + "/bin/bash"
   {
     "t02" => "#!/usr/bin/env bash\n", "t03" => "#!/usr/bin/env -S bash -e\n", "t04" => "#!/usr/bin/env VAR=1 bash\n",
     "t05" => "#!/usr/bin/env -u NAME bash\n", "t06" => "#!/usr/bin/env -u bash zsh\n", "t07" => "#!/opt/homebrew/bin/bash\n",
@@ -479,7 +481,8 @@ ruby -e '
     "t34" => "#!/usr/bin/env -i bash\n", "t35" => "#!/usr/bin/env -- A=1 bash\n", "t36" => "#!/usr/bin/env -S ${HOME}/bin/bash\n",
     "t37" => "#!/usr/bin/env -S /bin/bash -e\n", "t38" => "#!/usr/bin/env PATH= bash\n",
     "t39" => "#!/usr/bin/env FOO=/bin/bash\n", "t40" => "#!/usr/bin/env -i/bin/bash\n", "t41" => "#!/usr/bin/env /bin/bash\n",
-    "t42" => "#!FOO=/bin/bash\n",
+    "t42" => "#!FOO=/bin/bash\n", "t43" => "#!/tmp/env bash\n", "t44" => "#!/tmp/bash\n", "t45" => "#!/usr/bin/bash\n",
+    "t46" => "#!/usr/local/bin/bash -e\n", "t47" => "#!/tmp/a=/bash\n",
   }.each { |name, head| File.binwrite(File.join(dir, "#{name}.sh"), head + "echo ok\n") }
   # 改行の無い shebang だけの file と、256 byte ちょうどで終わる file (切れていない)
   File.binwrite(File.join(dir, "t12.sh"), "#!/bin/bash")
@@ -488,7 +491,7 @@ ruby -e '
 ' -- "$plain" || fail "T02: fixtures"
 for spec in t02:bash t03:sh t04:sh t05:sh t06:sh t07:bash t08:sh t09:bash t10:bash t10b:bash t11:bash t12:bash t13:sh t14:sh \
   t15:sh t16:bash t17:sh t17b:bash t21:sh t31:sh t32:sh t33:sh t34:sh t35:sh t36:sh t37:sh t38:sh t39:sh t40:sh t41:sh \
-  t42:sh; do
+  t42:sh t43:sh t44:sh t45:bash t46:bash t47:sh; do
   name=${spec%%:*}
   kind=${spec#*:}
   before=$(sr_count)

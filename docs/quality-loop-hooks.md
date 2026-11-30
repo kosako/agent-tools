@@ -74,15 +74,14 @@
 | `bash-syntax (既定)` | `\.sh\z` で、shebang が bash のもの (#821) | `/bin/bash -O extglob -n` |
 
 - **shebang の判定 (#821)**: `.sh` の file の先頭の最大 256 byte の、最初の行が `#!` で始まるときだけ見る。区切りは space と
-  tab (macOS の kernel は shebang の引数を空白で分けて渡す) で、`#!` の後の最初の語は、`/` で始まり英数字と `_./+-` だけで
-  できた絶対 path に限る (`#!bash` のような相対の path は bash としない)。その basename が `bash` なら bash。basename が `env`
-  なら、次の語がちょうど `bash` のとき (`#!/usr/bin/env bash ...`) だけ bash (人の判断)。`-S`、path (`env /bin/bash`)、代入
-  (`VAR=1 bash`、`PATH= bash`、`FOO=/bin/bash`)、`--`、ほかの option (`-i`・`-u NAME` など) は bash としない (sh の扱いで、
-  今のまま)。受ける形は、test が本物の `/usr/bin/env` と突き合わせる。先頭の 256 byte に改行が無く file が続くときは、切れた最後の語を使わない。
-  末尾の `\r` は、行の終わりにあるときだけ除く。basename は語の最後の `/` の後ろで、末尾が `/` の語 (`#!/bin/bash/`) は、その
-  path で interpreter を起動できないので bash としない。最初の行に NUL があれば bash としない。BOM で始まる file、大文字の
-  `Bash`、`bash5` も bash としない。shebang の
-  interpreter の path は使わず (`#!/opt/homebrew/bin/bash` も固定の `/bin/bash` で読む)、判定にだけ使う。
+  tab (macOS の kernel は shebang の引数を空白で分けて渡す)。`#!` の後の最初の語が、決まった path の一覧 (`/bin/bash`・
+  `/usr/bin/bash`・`/usr/local/bin/bash`・`/opt/homebrew/bin/bash`) のどれかと完全に一致すれば bash。`/usr/bin/env` で、次の語が
+  ちょうど `bash` のとき (`#!/usr/bin/env bash ...`) も bash (人の判断)。ほかはすべて sh の扱い (今のまま)。一覧に無い path
+  (`/tmp/bash`、`/tmp/env bash`)、相対の `bash`、`env` の `-S`・path・代入 (`VAR=1 bash`・`PATH= bash`)・option (`-i` など)、
+  大文字の `Bash`、`bash5`、末尾が `/` の `/bin/bash/` を含む。先頭の 256 byte に改行が無く file が続くときは、切れた最後の
+  語を使わない。末尾の `\r` は、行の終わりにあるときだけ除く。最初の行に NUL があれば bash としない。BOM で始まる file も
+  bash としない。shebang に書かれた interpreter で起動せず (`#!/opt/homebrew/bin/bash` も固定の `/bin/bash` で読む)、判定に
+  だけ使う。`env` の形は、test が本物の `/usr/bin/env` と突き合わせる。
 - **読み方 (#821)**: 先頭は、既定を走らせると決めた後 (宣言が一致せず、止める設定が無く、実 path が repo root の中) だけ
   読む。repo root の中と確かめた実 path を引き直さず、symlink を辿らず (`O_NOFOLLOW`)、止まらない形 (`O_NONBLOCK`) で開き、
   開いた descriptor で regular file と確かめてから、256 byte まで読む (先が続くかは descriptor の size で知る)。開けない、

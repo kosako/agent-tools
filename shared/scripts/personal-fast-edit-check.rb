@@ -86,9 +86,10 @@ module FastEditCheck
                                    "command" => [RbConfig.ruby, "--disable=all", "-c"].freeze }.freeze },
     { pattern: /\.sh\z/, check: SH_DEFAULT },
   ].freeze
-  # shebang を読む上限 (byte)。interpreter の語に受ける形 (`/` で始まる、path の字だけの絶対 path)。
+  # shebang を読む上限 (byte)。bash と読む interpreter の path と、env の path (決まった一覧と完全に一致するときだけ)。
   SHEBANG_BYTES = 256
-  INTERPRETER_PATH = %r{\A/[A-Za-z0-9_./+-]*\z}.freeze
+  BASH_PATHS = %w[/bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash].freeze
+  ENV_PATH = "/usr/bin/env"
 
   # ---- safe-run 経由の check の起動 (#467。personal-fast-edit-check と personal-changed-scope-qa に同じ本文で置き、
   # test が一致を確かめる) ------------------------------------------------------------------------------------------
@@ -516,12 +517,11 @@ module FastEditCheck
   end
 
   # 先頭の byte 列 (SHEBANG_BYTES まで) の最初の行が、bash を起動する shebang か。continues は、file がその先に続くか。
-  # 区切りは space と tab (macOS の kernel は shebang の引数を空白で分けて渡す)。`#!` の後の最初の語は INTERPRETER_PATH の
-  # 絶対 path に限り、その basename が bash なら true。basename が env なら、次の語がちょうど `bash` のときだけ true
-  # (人の判断、#821。`-S`、path、代入、option は bash としない)。受ける形は、test が本物の /usr/bin/env と突き合わせる。
-  # 改行が無く file が続くときは、切れた最後の語を使わない。末尾の \r は、行の
-  # 終わりにあるときだけ除く。最初の行に NUL があれば false。basename は最後の "/" の後ろで、File.basename を使わない (NUL
-  # で例外を出さない)。末尾が "/" の語は basename が空になり、bash としない (その path では interpreter を起動できない)。
+  # 区切りは space と tab (macOS の kernel は shebang の引数を空白で分けて渡す)。`#!` の後の最初の語が BASH_PATHS のどれか
+  # と完全に一致すれば true。ENV_PATH と一致し、次の語がちょうど `bash` なら true (人の判断、#821。`-S`、path、代入、option
+  # は bash としない)。ほかの path (`/tmp/bash`、`/tmp/env`、相対の `bash`) は、何を起動するか分からないので false。受ける
+  # env の形は、test が本物の /usr/bin/env と突き合わせる。改行が無く file が続くときは、切れた最後の語を使わない。末尾の
+  # \r は、行の終わりにあるときだけ除く。最初の行に NUL があれば false。
   def shebang_names_bash?(head, continues)
     head = head.b.byteslice(0, SHEBANG_BYTES)
     return false unless head.start_with?("#!")
@@ -534,13 +534,9 @@ module FastEditCheck
     words = line.byteslice(2, line.bytesize).split(/[ \t]+/).reject(&:empty?)
     words.pop if truncated && !line.end_with?(" ", "\t")
     interpreter = words.shift
-    return false if interpreter.nil? || !interpreter.match?(INTERPRETER_PATH)
+    return true if BASH_PATHS.include?(interpreter)
 
-    name = interpreter.rpartition("/").last
-    return true if name == "bash"
-    return false unless name == "env"
-
-    words.first == "bash"
+    interpreter == ENV_PATH && words.first == "bash"
   end
 
   # default_edit_checks の値を [既定を走らせるか, 値が不正か] で返す。key が無ければ走らせる。true / false 以外は
