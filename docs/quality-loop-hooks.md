@@ -74,11 +74,11 @@
 | `bash-syntax (既定)` | `\.sh\z` で、shebang が bash のもの (#821) | `/bin/bash -O extglob -n` |
 
 - **shebang の判定 (#821)**: `.sh` の file の先頭の最大 256 byte の、最初の行が `#!` で始まるときだけ見る。区切りは space と
-  tab (macOS の kernel は shebang の引数を空白で分けて渡す) で、`#!` の後の最初の語の basename が `bash` なら bash。basename
-  が `env` なら、受ける形を `#!/usr/bin/env bash ...` と `#!/usr/bin/env -S bash ...` の 2 つに閉じる (人の判断)。代入
-  (`VAR=1 bash`、`PATH= bash`)、`--`、ほかの option (`-i`・`-u NAME` など) は bash としない (sh の扱いで、今のまま)。`-S` の
-  後の語は、英数字と `_./+-` だけのときに限る (`env -S` が展開する `${NAME}`、escape、引用を含めば bash としない)。受ける形は、
-  test が本物の `/usr/bin/env` と突き合わせる。先頭の 256 byte に改行が無く file が続くときは、切れた最後の語を使わない。
+  tab (macOS の kernel は shebang の引数を空白で分けて渡す) で、`#!` の後の最初の語は、`/` で始まり英数字と `_./+-` だけで
+  できた絶対 path に限る (`#!bash` のような相対の path は bash としない)。その basename が `bash` なら bash。basename が `env`
+  なら、次の語がちょうど `bash` のとき (`#!/usr/bin/env bash ...`) だけ bash (人の判断)。`-S`、path (`env /bin/bash`)、代入
+  (`VAR=1 bash`、`PATH= bash`、`FOO=/bin/bash`)、`--`、ほかの option (`-i`・`-u NAME` など) は bash としない (sh の扱いで、
+  今のまま)。受ける形は、test が本物の `/usr/bin/env` と突き合わせる。先頭の 256 byte に改行が無く file が続くときは、切れた最後の語を使わない。
   末尾の `\r` は、行の終わりにあるときだけ除く。basename は語の最後の `/` の後ろで、末尾が `/` の語 (`#!/bin/bash/`) は、その
   path で interpreter を起動できないので bash としない。最初の行に NUL があれば bash としない。BOM で始まる file、大文字の
   `Bash`、`bash5` も bash としない。shebang の
@@ -392,7 +392,7 @@ M13 / M14 / M17 (OpenCode 1.18.30)。
   process substitution と extglob の形が通ること、本物の構文エラーが `bash-syntax (既定)` で届くこと、中身と `BASH_ENV` を
   実行しないこと、shebang の判定の境目 (env の形、空白と tab、`\r`、改行の無い file、BOM、`bash5`、`Bash`、256 byte の境目)、
   symlink、読めない file、宣言と止め方との重ね方、`/bin/bash` が無いとき、PATH の bash を使わないことを確かめる (T01〜T30)。
-  `env` の後の語の並びは、11 個の語の 1〜3 個の並び (1463 通り) で本物の `/usr/bin/env` を起動し、bash と判定した並びでは
+  `env` の後の語の並びは、13 個の語の 1〜3 個の並び (2379 通り) で本物の `/usr/bin/env` を起動し、bash と判定した並びでは
   `env` が本当に bash を起動することを確かめる (逆向きは、今の `/bin/sh -n` のままなので許す)。
   OpenCode の plugin の入口は
   `scripts/tests/opencode-plugin-test.sh` の E9 が確かめる。

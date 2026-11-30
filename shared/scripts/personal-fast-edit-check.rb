@@ -86,9 +86,9 @@ module FastEditCheck
                                    "command" => [RbConfig.ruby, "--disable=all", "-c"].freeze }.freeze },
     { pattern: /\.sh\z/, check: SH_DEFAULT },
   ].freeze
-  # shebang を読む上限 (byte)。env -S の後の語に使える字 (env -S は ${NAME} や escape、引用を読むので、path の字だけに限る)。
+  # shebang を読む上限 (byte)。interpreter の語に受ける形 (`/` で始まる、path の字だけの絶対 path)。
   SHEBANG_BYTES = 256
-  ENV_SPLIT_PLAIN = %r{\A[A-Za-z0-9_./+-]+\z}.freeze
+  INTERPRETER_PATH = %r{\A/[A-Za-z0-9_./+-]*\z}.freeze
 
   # ---- safe-run 経由の check の起動 (#467。personal-fast-edit-check と personal-changed-scope-qa に同じ本文で置き、
   # test が一致を確かめる) ------------------------------------------------------------------------------------------
@@ -516,10 +516,9 @@ module FastEditCheck
   end
 
   # 先頭の byte 列 (SHEBANG_BYTES まで) の最初の行が、bash を起動する shebang か。continues は、file がその先に続くか。
-  # 区切りは space と tab (macOS の kernel は shebang の引数を空白で分けて渡す)。`#!` の後の最初の語の basename が bash
-  # なら true。env なら、受ける形を `env bash ...` と `env -S bash ...` の 2 つに閉じる (人の判断、#821。代入、`--`、ほかの
-  # option は bash としない)。`-S` の後の語は ENV_SPLIT_PLAIN の字だけ (env -S が展開する字を含めば bash としない)。
-  # 受ける形は、test が本物の /usr/bin/env と突き合わせる。
+  # 区切りは space と tab (macOS の kernel は shebang の引数を空白で分けて渡す)。`#!` の後の最初の語は INTERPRETER_PATH の
+  # 絶対 path に限り、その basename が bash なら true。basename が env なら、次の語がちょうど `bash` のときだけ true
+  # (人の判断、#821。`-S`、path、代入、option は bash としない)。受ける形は、test が本物の /usr/bin/env と突き合わせる。
   # 改行が無く file が続くときは、切れた最後の語を使わない。末尾の \r は、行の
   # 終わりにあるときだけ除く。最初の行に NUL があれば false。basename は最後の "/" の後ろで、File.basename を使わない (NUL
   # で例外を出さない)。末尾が "/" の語は basename が空になり、bash としない (その path では interpreter を起動できない)。
@@ -535,17 +534,13 @@ module FastEditCheck
     words = line.byteslice(2, line.bytesize).split(/[ \t]+/).reject(&:empty?)
     words.pop if truncated && !line.end_with?(" ", "\t")
     interpreter = words.shift
-    return false if interpreter.nil?
+    return false if interpreter.nil? || !interpreter.match?(INTERPRETER_PATH)
+
     name = interpreter.rpartition("/").last
     return true if name == "bash"
     return false unless name == "env"
 
-    split = words.first == "-S"
-    words.shift if split
-    command = words.first
-    return false if command.nil? || (split && !command.match?(ENV_SPLIT_PLAIN))
-
-    command.rpartition("/").last == "bash"
+    words.first == "bash"
   end
 
   # default_edit_checks の値を [既定を走らせるか, 値が不正か] で返す。key が無ければ走らせる。true / false 以外は

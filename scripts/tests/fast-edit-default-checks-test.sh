@@ -463,8 +463,8 @@ last_sr_has "$(bash_line "$plain/heredoc-bash.sh")" "T01 noexec"
 [ ! -e "$tmp/bash-env-ran" ] || fail "T01 noexec: bash -n must not run the BASH_ENV file"
 
 # T02〜T17・T21: shebang の判定の境目。中身は通る 1 行にして、どちらの既定が走ったかだけを見る。env の形は、人の判断で
-# `env bash` と `env -S bash` だけを bash と読む (#821 の review の round 4。T04 の代入の形は sh の扱いに変えた)。t31〜t38 は
-# review で足した組
+# `env bash` だけを bash と読む (#821 の review の round 4 と 5。T03 の -S、T04 の代入の形は sh の扱いに変えた)。interpreter は
+# `/` で始まる絶対 path に限る (T08 の相対の `bash` は sh の扱いに変えた)。t31〜t42 は review で足した組
 ruby -e '
   dir = ARGV[0]
   cut = "#!" + "/" * (256 - 2 - 8) + "bin/bash"
@@ -478,14 +478,17 @@ ruby -e '
     "t31" => "#!/bin/bash/\n", "t32" => "#!/usr/bin/env bash/\n", "t33" => "#!/usr/bin/env = bash\n",
     "t34" => "#!/usr/bin/env -i bash\n", "t35" => "#!/usr/bin/env -- A=1 bash\n", "t36" => "#!/usr/bin/env -S ${HOME}/bin/bash\n",
     "t37" => "#!/usr/bin/env -S /bin/bash -e\n", "t38" => "#!/usr/bin/env PATH= bash\n",
+    "t39" => "#!/usr/bin/env FOO=/bin/bash\n", "t40" => "#!/usr/bin/env -i/bin/bash\n", "t41" => "#!/usr/bin/env /bin/bash\n",
+    "t42" => "#!FOO=/bin/bash\n",
   }.each { |name, head| File.binwrite(File.join(dir, "#{name}.sh"), head + "echo ok\n") }
   # 改行の無い shebang だけの file と、256 byte ちょうどで終わる file (切れていない)
   File.binwrite(File.join(dir, "t12.sh"), "#!/bin/bash")
   File.binwrite(File.join(dir, "t17b.sh"), cut)
   abort "cut length" unless cut.bytesize == 256
 ' -- "$plain" || fail "T02: fixtures"
-for spec in t02:bash t03:bash t04:sh t05:sh t06:sh t07:bash t08:bash t09:bash t10:bash t10b:bash t11:bash t12:bash t13:sh t14:sh \
-  t15:sh t16:bash t17:sh t17b:bash t21:sh t31:sh t32:sh t33:sh t34:sh t35:sh t36:sh t37:bash t38:sh; do
+for spec in t02:bash t03:sh t04:sh t05:sh t06:sh t07:bash t08:sh t09:bash t10:bash t10b:bash t11:bash t12:bash t13:sh t14:sh \
+  t15:sh t16:bash t17:sh t17b:bash t21:sh t31:sh t32:sh t33:sh t34:sh t35:sh t36:sh t37:sh t38:sh t39:sh t40:sh t41:sh \
+  t42:sh; do
   name=${spec%%:*}
   kind=${spec#*:}
   before=$(sr_count)
@@ -622,8 +625,8 @@ out=$(patch_payload "$plain" "$patch" "$(printf 'Exit code: 0\nOutput:\nSuccess.
 grep -F -e "$(sh_line "$plain/nul.sh")" "$sr_log" >/dev/null || fail "NUL: the file with NUL must be checked with /bin/sh -n"
 assert_has "$out" "after-nul.rb への編集が check に失敗しました" "NUL"
 
-# env (review の round 3・4): env の後の語の並びを、本物の /usr/bin/env と突き合わせる。11 個の語 (代入、空の PATH、escape と
-# 引用、${X} を含む) の 1〜3 個の並び (1463 通り) で、
+# env (review の round 3〜5): env の後の語の並びを、本物の /usr/bin/env と突き合わせる。13 個の語 (代入、空の PATH、escape と
+# 引用、${X}、basename が bash の代入と option を含む) の 1〜3 個の並び (2379 通り) で、
 # kernel が「#!/usr/bin/env <並び>」の file に対して行う起動 (/usr/bin/env <並び> <file>。macOS の kernel は shebang の引数を
 # 空白で分けて渡す。2026-11-30 に測った) を、probe の file で直接行う。PATH の先頭に、引数に関わらず IS-BASH と出す偽の
 # bash を置く。bash と判定した並びは、本当に env が bash を起動することを確かめる。逆向き (bash で動くのに sh の扱い) は、今の /bin/sh -n のままなので許し、数だけを
@@ -637,7 +640,8 @@ ruby -rtimeout -e '
   load ARGV[0]
   probe = ARGV[1]
   # path の語は偽の bash の絶対 path (本物の /bin/bash は、後ろの語を script として読み、probe を読まないため)
-  tokens = ["bash", "#{File.dirname(probe)}/bin/bash", "zsh", "A=1", "PATH=", "-i", "-S", "--", "A=1\\", "\x27x", "${X}bash"]
+  fake = "#{File.dirname(probe)}/bin/bash"
+  tokens = ["bash", fake, "zsh", "A=1", "PATH=", "-i", "-S", "--", "A=1\\", "\x27x", "${X}bash", "FOO=#{fake}", "-i#{fake}"]
   seqs = tokens.map { |t| [t] } + tokens.product(tokens) + tokens.product(tokens, tokens)
   wrong = []
   missed = 0
