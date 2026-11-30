@@ -58,4 +58,5 @@ engine (Claude Code・Codex・herdr) の版が変わると、前に通した受�
 | --- | --- | --- | --- | --- | --- |
 | hook-claude | claude-code 2.1.332 | 1573376 | fd4e22a | 2026-11-28 | #812 |
 | hook-codex | codex 0.171.0 | 1573376 | fd4e22a | 2026-11-28 | #812 |
+| worker-run | codex 0.171.0; herdr 0.9.5 | 6ded07e | 7612032 | 2026-12-01 | #812 |
 | notify | claude-code 2.1.332; herdr 0.9.5 | c731653 | fd4e22a | 2026-11-28 | #725 |
