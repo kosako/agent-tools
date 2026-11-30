@@ -70,11 +70,23 @@
 | 名前 | 対象 (payload の path、大文字小文字を区別) | command (末尾に file の path) |
 | --- | --- | --- |
 | `ruby-syntax (既定)` | `\.rb\z` | hook 自身を動かしている Ruby (`RbConfig.ruby`) の `--disable=all -c` |
-| `sh-syntax (既定)` | `\.sh\z` | `/bin/sh -n` |
+| `sh-syntax (既定)` | `\.sh\z` (shebang が bash でないもの) | `/bin/sh -n` |
+| `bash-syntax (既定)` | `\.sh\z` で、shebang が bash のもの (#821) | `/bin/bash -O extglob -n` |
 
+- **shebang の判定 (#821)**: `.sh` の file の先頭の最大 256 byte の、最初の行が `#!` で始まるときだけ見る。区切りは space と
+  tab で、`#!` の後の最初の語の basename が `bash` なら bash。basename が `env` なら、`NAME=value` の語と、値を取らない
+  option (`-i`・`-S`・`-v`・`--`) を飛ばした最初の語の basename が `bash` なら bash で、ほかの option が先に来れば bash と
+  しない (`env -u NAME bash` は sh の扱い)。先頭の 256 byte に改行が無く file が続くときは、切れた最後の語を使わない。
+  末尾の `\r` は、行の終わりにあるときだけ除く。BOM で始まる file、大文字の `Bash`、`bash5` は bash としない。shebang の
+  interpreter の path は使わず (`#!/opt/homebrew/bin/bash` も固定の `/bin/bash` で読む)、判定にだけ使う。
+- **読み方 (#821)**: 先頭は、既定を走らせると決めた後 (宣言が一致せず、止める設定が無く、実 path が repo root の中) だけ
+  読む。実 path を symlink を辿らず (`O_NOFOLLOW`)、止まらない形 (`O_NONBLOCK`) で開き、開いた descriptor で regular file と
+  確かめてから読む。開けない、regular file でない、読めないときは sh の扱い。読んだ byte は出力に出さない。
 - **守る性質**: repo の中の file と設定は、既定の command と interpreter を変えない。既定の check は PATH から新しく
   実行 file を引かない。既定の check は、編集した file の中身を実行しない (`ruby -c` は `BEGIN` を、`sh -n` は command も
-  here document の中の command substitution も実行しない。`--disable=all` は RUBYOPT と gem を読まないため)。
+  here document の中の command substitution も実行しない。`bash -n` は、env の `BASH_ENV` が指す file も、here document の中の
+  command substitution も実行しない (2026-11-30 に macOS の `/bin/bash` 3.2.57 で測った)。`--disable=all` は RUBYOPT と gem を
+  読まないため)。
 - **対象**: 絶対 path の file で、実 path (link の参照先) が、その file の置き場所の repo root の中にあるものだけ。
   相対 path には当てない (先頭が `-` の名前を interpreter が option として読まないように)。repo の外を指す symlink にも
   当てない。git の repo の外の file には何もしない。worker の clone と linked worktree も git の repo なので、既定が効く。
@@ -101,6 +113,11 @@
   hook を動かしている Ruby と同じで、hook の起動と同じ信頼に留まる。PATH に相対の entry (`./bin` など) があると、hook
   自身が repo の中の実行 file で動きうる (既定の check に限らず、hook 全体の限界)。総予算 (120 秒) は今までどおりで、
   予算が尽きた check は「実行できません」として要約に出し、要約の上限 (2000 文字) で後ろの file の失敗が切れうる。
+- **bash の既定の限界 (#821)**: macOS の `/bin/bash` は 3.2 なので、bash 4 以降だけの構文 (`|&`、`;&`、`;;&`、`[[ -v`、
+  `&>>`、名前つきの `coproc`) は構文エラーと知らせる (`/bin/sh -n` でも同じ)。`-O extglob` は、実行の時に extglob を有効に
+  しない script の extglob の形も、構文として受け入れる。`/bin/bash` が無い machine では「実行できません」と知らせ、PATH の
+  bash にも `/bin/sh` にも切り替えない。zsh など、ほかの shell の shebang の `.sh` は `/bin/sh -n` のまま。check は今までどおり
+  payload の path を読むので、先頭を読んだ後に file が替わる形は、宣言の check と同じ限界のまま。
 - **既定を足す条件**: command を hook の中で固定できること、file の中身を実行しないこと、1 file で 1 秒未満で終わること、
   interpreter を PATH と repo から引かないこと。
 
@@ -365,7 +382,11 @@ M13 / M14 / M17 (OpenCode 1.18.30)。
   `ruby -c` と `/bin/sh -n` を、起動の引数を記録する safe-run の wrapper の下で走らせ、宣言の無い repo での成否、拡張子、
   中身を実行しないこと (`BEGIN`・here document)、repo の外・`.git` の中・repo の外を指す symlink・相対 path、apply_patch の
   Add と Move、`default_edit_checks` の 16 の組、読めない設定、宣言との重ね方、PATH の `git` と `ruby` を使わないこと、
-  safe-run が無いとき、changed-scope-qa が新しい key で変わらないことを確かめる。OpenCode の plugin の入口は
+  safe-run が無いとき、changed-scope-qa が新しい key で変わらないことを確かめる。shebang が bash の `.sh` (#821) は、
+  process substitution と extglob の形が通ること、本物の構文エラーが `bash-syntax (既定)` で届くこと、中身と `BASH_ENV` を
+  実行しないこと、shebang の判定の境目 (env の形、空白と tab、`\r`、改行の無い file、BOM、`bash5`、`Bash`、256 byte の境目)、
+  symlink、読めない file、宣言と止め方との重ね方、`/bin/bash` が無いとき、PATH の bash を使わないことを確かめる (T01〜T30)。
+  OpenCode の plugin の入口は
   `scripts/tests/opencode-plugin-test.sh` の E9 が確かめる。
 - changed-scope-qa の読み取りの口 (#815) は `scripts/tests/qa-declaration-status-test.sh` が検証する。6 つの語の区分、
   下位の directory・symlink 越しの cwd・linked worktree、git の env と git の失敗、書き込み側を開けたままの stdin を

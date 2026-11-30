@@ -426,6 +426,159 @@ set -e
 assert_has "$err" "suite failed" "E30"
 [ -n "$(ls "$tmp/qa-state")" ] || fail "E30: changed-scope-qa must still write its state"
 
+# ---- shebang が bash の .sh (#821) -----------------------------------------------------
+# case の ID は、#821 の期待値の表 (T01〜T30) と同じ番号。shebang が bash の .sh には /bin/bash -O extglob -n を、ほかの
+# .sh には今までどおり /bin/sh -n をかける。shebang は「bash か」の判定にだけ使い、interpreter の path は使わない。
+bash_line() { printf '%s' "-- /bin/bash -O extglob -n $1"; }
+sh_line() { printf '%s' "-- /bin/sh -n $1"; }
+last_sr_has() { # $1=含むべき文字列  $2=case
+  tail -n 1 "$sr_log" | grep -F -e "$1" >/dev/null || fail "$2: the default must run [$1]: $(tail -n 1 "$sr_log")"
+}
+# T01: bash の shebang で process substitution -> bash の既定が 1 回だけ走って通り、何も出さない (/bin/sh -n では落ちる形)
+printf '#!/bin/bash\nwhile read -r l; do :; done < <(printf a)\n' > "$plain/procsub.sh"
+if /bin/sh -n "$plain/procsub.sh" 2>/dev/null; then fail "T01: /bin/sh -n must reject the fixture (fixture assumption)"; fi
+before=$(sr_count)
+out=$(run_edit "$plain/procsub.sh" "$no_config") || fail "T01: hook must exit 0"
+assert_silent "$out" "T01"
+[ "$(sr_count)" -eq $((before + 1)) ] || fail "T01: exactly one default must run: $(cat "$sr_log")"
+last_sr_has "$(bash_line "$plain/procsub.sh")" T01
+# T01 (Q1): 実行の時に extglob を入れる script の extglob の形も、構文エラーにしない
+printf '#!/usr/bin/env bash\nshopt -s extglob\ncase x in +(a|b)) :;; esac\n' > "$plain/extglob.sh"
+out=$(run_edit "$plain/extglob.sh" "$no_config") || fail "T01 extglob: hook must exit 0"
+assert_silent "$out" "T01 extglob"
+last_sr_has "$(bash_line "$plain/extglob.sh")" "T01 extglob"
+# T01 (Q1): bash の shebang の本物の構文エラーは、bash の既定の名前で model に届く
+printf '#!/bin/bash\nif true; then\n' > "$plain/bad-bash.sh"
+out=$(run_edit "$plain/bad-bash.sh" "$no_config") || fail "T01 bad: hook must exit 0"
+assert_has "$out" "[bash-syntax (既定)] exit" "T01 bad"
+assert_has "$out" "bad-bash.sh への編集が check に失敗しました" "T01 bad"
+# T01 (Q4): bash の既定も中身を実行しない (here document の中の command substitution と、env の BASH_ENV の file)
+printf '#!/usr/bin/env bash\ncat <<EOF\n$(touch %s)\nEOF\n' "$tmp/bash-heredoc-ran" > "$plain/heredoc-bash.sh"
+printf 'touch %s\n' "$tmp/bash-env-ran" > "$tmp/bash-env.sh"
+out=$(edit_payload "$plain/heredoc-bash.sh" | env BASH_ENV="$tmp/bash-env.sh" AGENT_TOOLS_CHECKS_CONFIG="$no_config" \
+  HOME="$tmp/home" "$real_ruby" "$hook") || fail "T01 noexec: hook must exit 0"
+assert_silent "$out" "T01 noexec"
+last_sr_has "$(bash_line "$plain/heredoc-bash.sh")" "T01 noexec"
+[ ! -e "$tmp/bash-heredoc-ran" ] || fail "T01 noexec: bash -n must not run the command substitution in a here document"
+[ ! -e "$tmp/bash-env-ran" ] || fail "T01 noexec: bash -n must not run the BASH_ENV file"
+
+# T02〜T17・T21: shebang の判定の境目。中身は通る 1 行にして、どちらの既定が走ったかだけを見る
+ruby -e '
+  dir = ARGV[0]
+  cut = "#!" + "/" * (256 - 2 - 8) + "bin/bash"
+  {
+    "t02" => "#!/usr/bin/env bash\n", "t03" => "#!/usr/bin/env -S bash -e\n", "t04" => "#!/usr/bin/env VAR=1 bash\n",
+    "t05" => "#!/usr/bin/env -u NAME bash\n", "t06" => "#!/usr/bin/env -u bash zsh\n", "t07" => "#!/opt/homebrew/bin/bash\n",
+    "t08" => "#!bash\n", "t09" => "#! /bin/bash\n", "t10" => "#!\t/bin/bash\n", "t10b" => "#!/usr/bin/env\tbash\n",
+    "t11" => "#!/bin/bash\r\n",
+    "t13" => "\xEF\xBB\xBF#!/bin/bash\n".b, "t14" => "#!/bin/bash5\n", "t15" => "#!/bin/Bash\n",
+    "t16" => "#!/bin/bash " + "x" * 300 + "\n", "t17" => cut + "5\n", "t21" => "#!/bin/zsh\n",
+  }.each { |name, head| File.binwrite(File.join(dir, "#{name}.sh"), head + "echo ok\n") }
+  # 改行の無い shebang だけの file と、256 byte ちょうどで終わる file (切れていない)
+  File.binwrite(File.join(dir, "t12.sh"), "#!/bin/bash")
+  File.binwrite(File.join(dir, "t17b.sh"), cut)
+  abort "cut length" unless cut.bytesize == 256
+' -- "$plain" || fail "T02: fixtures"
+for spec in t02:bash t03:bash t04:bash t05:sh t06:sh t07:bash t08:bash t09:bash t10:bash t10b:bash t11:bash t12:bash t13:sh t14:sh \
+  t15:sh t16:bash t17:sh t17b:bash t21:sh; do
+  name=${spec%%:*}
+  kind=${spec#*:}
+  before=$(sr_count)
+  out=$(run_edit "$plain/$name.sh" "$no_config") || fail "$name: hook must exit 0"
+  assert_silent "$out" "$name"
+  [ "$(sr_count)" -eq $((before + 1)) ] || fail "$name: exactly one default must run"
+  if [ "$kind" = bash ]; then
+    last_sr_has "$(bash_line "$plain/$name.sh")" "$name"
+  else
+    last_sr_has "$(sh_line "$plain/$name.sh")" "$name"
+  fi
+done
+
+# T18: 空の .sh -> sh の既定で見て、何も出さない
+: > "$plain/empty.sh"
+out=$(run_edit "$plain/empty.sh" "$no_config") || fail "T18: hook must exit 0"
+assert_silent "$out" "T18"
+last_sr_has "$(sh_line "$plain/empty.sh")" T18
+# T19: shebang が sh の構文エラー -> sh の既定の名前で model に届く (bash へ切り替えない)
+printf '#!/bin/sh\nif true; then\n' > "$plain/bad-sh-shebang.sh"
+out=$(run_edit "$plain/bad-sh-shebang.sh" "$no_config") || fail "T19: hook must exit 0"
+assert_has "$out" "[sh-syntax (既定)] exit" "T19"
+last_sr_has "$(sh_line "$plain/bad-sh-shebang.sh")" T19
+# T22: repo の中を指す symlink -> 参照先の shebang で判定し、payload の path で bash の既定を走らせる
+ln -s procsub.sh "$plain/link-bash.sh"
+out=$(run_edit "$plain/link-bash.sh" "$no_config") || fail "T22: hook must exit 0"
+assert_silent "$out" "T22"
+last_sr_has "$(bash_line "$plain/link-bash.sh")" T22
+# T25: 読めない regular file (先頭を読めない) -> sh の扱い。check も読めないので、失敗が model に届く
+printf '#!/bin/bash\nwhile read -r l; do :; done < <(printf a)\n' > "$plain/noread.sh"
+chmod 000 "$plain/noread.sh"
+out=$(run_edit "$plain/noread.sh" "$no_config") || fail "T25: hook must exit 0"
+chmod 644 "$plain/noread.sh"
+assert_has "$out" "[sh-syntax (既定)] exit" "T25"
+last_sr_has "$(sh_line "$plain/noread.sh")" T25
+# T26: その file に一致する有効な宣言 -> 宣言だけが走る (bash の既定は走らない)
+write_json "$tmp/d821-decl.json" '{ ARGV[1] => { "edit_checks" => [{ "name" => "pass", "pattern" => "\\.sh$", "command" => [ARGV[2]] }] } }' \
+  "$plain_real" "$tmp/pass-check"
+before=$(sr_count)
+out=$(run_edit "$plain/procsub.sh" "$tmp/d821-decl.json") || fail "T26: hook must exit 0"
+assert_silent "$out" "T26"
+[ "$(sr_count)" -eq $((before + 1)) ] || fail "T26: exactly one check (the declared one) must run"
+last_sr_has "-- $tmp/pass-check $plain/procsub.sh" T26
+# T27: 既定を止めた repo -> bash の既定も走らない
+write_json "$tmp/d821-off.json" '{ ARGV[1] => { "default_edit_checks" => false } }' "$plain_real"
+before=$(sr_count)
+out=$(run_edit "$plain/bad-bash.sh" "$tmp/d821-off.json") || fail "T27: hook must exit 0"
+assert_silent "$out" "T27"
+[ "$(sr_count)" -eq "$before" ] || fail "T27: no default may run when the defaults are off"
+# T28: 一致するのが不正な宣言だけ -> 設定エラーを知らせ、shebang に応じた既定 (bash) を走らせる
+write_json "$tmp/d821-bad.json" '{ ARGV[1] => { "edit_checks" => [{ "name" => "broken", "pattern" => "\\.sh$" }] } }' "$plain_real"
+out=$(run_edit "$plain/bad-bash.sh" "$tmp/d821-bad.json") || fail "T28: hook must exit 0"
+assert_has "$out" "設定エラー" "T28"
+assert_has "$out" "[bash-syntax (既定)] exit" "T28"
+last_sr_has "$(bash_line "$plain/bad-bash.sh")" T28
+# T29: /bin/bash が無い machine -> bash の既定を選んだうえで「実行できません」を知らせ、PATH の bash にも /bin/sh にも
+# 切り替えない (hook の写しの固定の path を、無い path に替えて流す)
+make_deploy "$tmp/deploy-nobash" yes
+ruby -e 'f = ARGV[0]; s = File.read(f); n = s.sub!(%q("/bin/bash", "-O"), %Q("#{ARGV[1]}", "-O")); abort "T29: no fixed bash path" unless n
+  File.write(f, s)' -- "$tmp/deploy-nobash/personal-fast-edit-check" "$tmp/no-such-dir/bash"
+before=$(sr_count)
+out=$(edit_payload "$plain/procsub.sh" | env AGENT_TOOLS_CHECKS_CONFIG="$no_config" HOME="$tmp/home" \
+  "$real_ruby" "$tmp/deploy-nobash/personal-fast-edit-check") || fail "T29: hook must exit 0"
+assert_has "$out" "[bash-syntax (既定)] check を実行できません" "T29"
+[ "$(sr_count)" -eq $((before + 1)) ] || fail "T29: exactly one start must be tried"
+last_sr_has "-- $tmp/no-such-dir/bash -O extglob -n $plain/procsub.sh" T29
+# T30: PATH の bash を使わない (固定の /bin/bash だけ)
+{
+  printf '#!/bin/sh\n'
+  printf 'printf %%s\\\\n "$*" >> %s\n' "$(shq "$tmp/fake-bash.log")"
+  printf 'exit 1\n'
+} > "$fake_bin/bash"
+chmod +x "$fake_bin/bash"
+out=$(edit_payload "$plain/procsub.sh" | env PATH="$fake_bin:$PATH" AGENT_TOOLS_CHECKS_CONFIG="$no_config" HOME="$tmp/home" \
+  "$real_ruby" "$hook") || fail "T30: hook must exit 0"
+assert_silent "$out" "T30"
+last_sr_has "$(bash_line "$plain/procsub.sh")" T30
+[ ! -e "$tmp/fake-bash.log" ] || fail "T30: the default must not run bash from PATH: $(cat "$tmp/fake-bash.log")"
+# D5: 先頭は、止まらない形で開き、regular file と確かめてから読む (FIFO・directory は bash としない。symlink は実 path で読む)
+mkfifo "$tmp/fifo.sh"
+ruby -e '
+  load ARGV[0]
+  t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  abort "D5: a FIFO must not count as bash" if FastEditCheck.bash_shebang?(ARGV[1])
+  abort "D5: reading a FIFO must not block" if Process.clock_gettime(Process::CLOCK_MONOTONIC) - t > 2
+  abort "D5: a directory must not count as bash" if FastEditCheck.bash_shebang?(ARGV[2])
+  abort "D5: a symlink to a bash file must be read through its real path" unless FastEditCheck.bash_shebang?(ARGV[3])
+  abort "D5: a missing file must not count as bash" if FastEditCheck.bash_shebang?(ARGV[4])
+  # 書き手が bash の shebang を書き込んだ FIFO も、regular file でないので bash としない (読めば bash に見える形)
+  hold = File.open(ARGV[1], File::RDONLY | File::NONBLOCK)
+  writer = File.open(ARGV[1], File::WRONLY)
+  writer.write("#!/bin/bash\n")
+  writer.flush
+  abort "D5: a FIFO holding a bash shebang must not count as bash" if FastEditCheck.bash_shebang?(ARGV[1])
+  writer.close
+  hold.close
+' -- "$edit_src" "$tmp/fifo.sh" "$tmp" "$plain/link-bash.sh" "$tmp/no-such.sh" || fail "D5: how the head is read"
+
 # X04: 設定はあるが、どの repo の entry にも当たらない .txt -> 何も起動しない (repo root の探索は process を使わない)
 write_json "$tmp/other.json" '{ ARGV[1] => { "edit_checks" => [{ "name" => "any", "pattern" => ".", "command" => [ARGV[2]] }] } }' \
   "$tmp/elsewhere" "$tmp/pass-check"
