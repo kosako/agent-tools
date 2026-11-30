@@ -4,8 +4,8 @@
 # - 「個人 project の CI の runner」に、private の repo の CI は手元の self-hosted runner で走らせる句、public の repo では
 #   self-hosted runner を使わない句、公開に切り替えたら GitHub の runner に戻す句、`runs-on` を公開範囲で選ぶ式にする句、
 #   runner を動かす repo は人が設定に書いて認める句、手順の正本を docs/ci-runner.md とする句がある。
-# - docs/ci-runner.md に、その正本が持つ節 (「workflow の書き方」「公開に切り替えるとき」「限界」) があり、冒頭の段落が運用
-#   instruction の節の名前を指す。
+# - docs/ci-runner.md に、その正本が持つ節 (「workflow の書き方」「公開に切り替えるとき」「限界」) があり、冒頭 (# の題から
+#   最初の ## まで) の段落が運用 instruction の節の名前を指す。
 # 句は、文か項目のどれか 1 つの単位の中で探す (節の全体からは探さない)。単位の分け方は lib/markdown_units.rb が持つ。
 # 引数で repo root を差し替えられる (変異での確認用)。
 set -eu
@@ -50,7 +50,10 @@ text = read.call(docs)
 %w[workflow\ の書き方 公開に切り替えるとき 限界].each do |part|
   errors << "#{docs} に「#{part}」の節が無い" if MU.section(text, "## #{part}").nil?
 end
-intro = MU.paragraphs(text).find { |p| p.include?("運用 instruction の") }
+# 冒頭 (# の題から最初の ## まで) の段落だけを見る (ほかの節へ移した参照文を通さないため)
+title = text.each_line.find { |l| l.start_with?("# ") }.to_s.chomp
+lead = title.empty? ? nil : MU.lead(text, title)
+intro = lead && MU.paragraphs(lead).find { |p| p.include?("運用 instruction の") }
 if intro.nil? || !intro.include?("「#{name}」")
   errors << "#{docs} に、運用 instruction の「#{name}」を指す段落が無い"
 end
