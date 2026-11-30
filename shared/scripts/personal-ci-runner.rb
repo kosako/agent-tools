@@ -14,8 +14,9 @@
 # 使い方: personal-ci-runner check | once <owner/repo> | cleanup | serve
 # - check: 設定を検査し、repo ごとに公開範囲 (private / public / unknown) を 1 行ずつ出す。runner は作らない。
 # - once: 1 job の runner を 1 つ動かし、container が終わるまで待つ。終わったら、残った登録を消す。
-# - cleanup: state に記録した runner のうち、記録を書いた once が終わり (記録の lock を取れる)、container が動いていないものの
-#   登録を消し、記録を外す (途中で止まった once の後片付けと、ふつうに終わった once が残した記録の片付けを兼ねる)。
+# - cleanup: state に記録した runner のうち、記録を書いた once が終わったもの (記録の lock を取れる) を扱う。container が
+#   動いていれば止め、止まったと確かめてから登録を消し、記録を外す (途中で止まった once の後片付けと、ふつうに終わった once
+#   が残した記録の片付けを兼ねる)。
 # - serve: 常駐の loop。repo ごとに once の子を 1 つ保ち、cleanup の子を定期的に起こす。記録と登録には触れない。
 # exit: 0 = 成功 / 1 = private でない・判定できない・起動や後片付けの失敗 / 2 = 使い方・設定の誤り / 3 = 同じ repo の once か、
 #       同じ state の serve が動いている
@@ -341,7 +342,7 @@ module CiRunner
     result = settle(record, state, alive: ctx[:alive], deleted: ctx[:deleted])
     report_settle(result, record, out)
     # job を終えた JIT の runner は GitHub の側で消えるので、名前で見つからずに記録を残した場合 (10 分後に cleanup が外す) も成功
-    status == :started && %i[removed kept_pending].include?(result) ? EXIT_OK : EXIT_NOT_OK
+    status == :started && %i[removed removed_absent kept_pending].include?(result) ? EXIT_OK : EXIT_NOT_OK
   end
 
   # JIT の設定を作った後で、container を起動しない理由 (無ければ nil)。
@@ -372,8 +373,8 @@ module CiRunner
                           "(最後は #{ctx[:last_failure]})",
       interrupted: "signal を受けたので container を止めました",
       client_lost: "docker の client だけが終わったので container を止めました",
-      stop_failed: "container が止まったと確かめられませんでした (動いていれば docker で手で止めてください: " \
-                   "#{record['container']})" }.fetch(status)
+      stop_failed: "container が止まったと確かめられませんでした (後の cleanup が止め直します。止まらなければ docker で " \
+                   "手で止めてください: #{record['container']})" }.fetch(status)
   end
 
   # container を起動し、終わるまで待つ。JIT の設定は stdin で渡す。戻り値: :started / :start_failed / :made_public /
@@ -548,16 +549,26 @@ module CiRunner
   # docker stop (失敗したら docker kill) を STOP_RETRY_SECONDS ごとに繰り返す。確かめられれば ctx[:alive] を下ろして
   # :exited。期限の ABANDON_SECONDS 前までに確かめられなければ、ctx[:alive] は立ったままで :abandoned。
   def stop_until_gone(config, ctx)
-    loop do
-      left = remaining - ABANDON_SECONDS
-      return :abandoned if left <= 0
+    return :abandoned unless stop_by_name(config, ctx[:record], now + remaining - ABANDON_SECONDS)
 
-      stop_container(config, ctx[:record], left)
-      unless container_running?(config, ctx[:record])
-        ctx[:alive] = false
-        return :exited
-      end
-      sleep [STOP_RETRY_SECONDS, [remaining - ABANDON_SECONDS, 0].max].min
+    ctx[:alive] = false
+    :exited
+  end
+
+  # 名前で docker stop (失敗したら docker kill) を、止まったと docker ps で確かめられるまで STOP_RETRY_SECONDS ごとに
+  # 繰り返す。until_time は単調な時計の絶対の期限 (once は検知の期限の ABANDON_SECONDS 前、cleanup は記録ごとに止め始めて
+  # から STOP_GIVE_UP_SECONDS)。docker ps も期限までの残りで切る (下限 1 秒)。問い合わせの失敗は「止まったと確かめられない」
+  # として、期限まで確かめ直す。止まったと確かめられれば true、期限までに確かめられなければ false。
+  def stop_by_name(config, record, until_time)
+    loop do
+      left = until_time - now
+      return false if left <= 0
+
+      stop_container(config, record, left)
+      return true if container_state(config, record, timeout: [[until_time - now, 1].max, CHILD_TIMEOUT_SECONDS].min) ==
+                     :stopped
+
+      sleep [STOP_RETRY_SECONDS, [until_time - now, 0].max].min
     end
   end
 
@@ -608,8 +619,9 @@ module CiRunner
   # ---- 後片付け: 記録を外してよいとき ----------------------------------------------------------------------------
 
   # 登録を名前で引いて消し、記録を外してよいときだけ外す。once と cleanup が共有する。戻り値:
-  # :removed (記録を外した) / :kept_failed (一覧や DELETE の失敗) / :kept_pending (名前で見つからないが、まだ外さない) /
-  # :kept_alive (container が動いているかもしれない) / :kept_record (登録は消せたが記録を消せない)。
+  # :removed (登録を消し、記録を外した) / :removed_absent (名前で見つからず、10 分たっていたので記録を外した) / :kept_failed
+  # (一覧や DELETE の失敗、名前で 1 つに決まらない) / :kept_pending (名前で見つからないが、まだ外さない) /
+  # :kept_alive (container が動いているかもしれない) / :kept_record (登録は消したか名前で見つからないが、記録を消せない)。
   # 不変条件: 登録か container が残りうるなら、記録を残す。ここで記録を外す根拠は 2 つだけ (3 つ目の「gh の POST を起動して
   # いない」は launch_and_wait):
   # - この process の DELETE が成功した (deleted: once の途中で消せたとき。そうでなければ、ここで名前で引いて消す)。
@@ -620,8 +632,9 @@ module CiRunner
     return :kept_failed if result == :failed
     return :kept_alive if alive
     return :kept_pending if result == :absent && !aged?(record)
+    return :kept_record unless remove_record(state, record)
 
-    remove_record(state, record) ? :removed : :kept_record
+    result == :absent ? :removed_absent : :removed
   end
 
   def report_settle(result, record, out)
@@ -629,7 +642,7 @@ module CiRunner
       kept_failed: "runner の登録を消せませんでした (記録を残します。cleanup で消します)",
       kept_pending: "runner が名前で見つからないので、記録を残します (作ってから 10 分たてば cleanup が外します)",
       kept_alive: "container が動いているかもしれないので、記録を残します",
-      kept_record: "runner の登録は消しましたが、記録を消せませんでした",
+      kept_record: "runner の登録は、消したか、名前で見つからないが、記録を消せませんでした",
     }[result]
     out.puts "once: #{record['repo']}: #{message}" if message
   end
@@ -657,13 +670,19 @@ module CiRunner
   # ---- cleanup ---------------------------------------------------------------------------------------------------
 
   # 記録ごとに、その記録の lock を取れたものだけを扱う (記録を書いた once が終わった後だけ。docs の「cleanup」)。repo の
-  # lock は取らない (serve の下では、同じ repo の次の once がいつも持つため)。
+  # lock は取らない (serve の下では、同じ repo の次の once がいつも持つため)。lock を取れた記録の container が動いていれば、
+  # 止めてから後片付けをする (#803 の PR B)。container が動いていなくても、記録を作ってから 10 分たつまでは記録を残す。
   def cleanup(config, out)
     state = state_dir
     ok = true
     record_paths(state).each do |path|
+      container = nil
       result, record = with_record(path) do |held|
-        container_running?(config, held) ? :running : settle(held, state)
+        container = stop_orphan_container(config, held)
+        # 記録を作ってから 10 分たつまでは、「動いていない」を信じない (KILL された once の docker の client が、後から
+        # container を作りうる。docs の「前提と不変条件」)。登録は消すのを試み、記録は残す
+        container = :not_running_young if container == :not_running && !aged?(held)
+        settle(held, state, alive: !%i[not_running stopped].include?(container))
       end
       next if result == :gone
 
@@ -673,11 +692,33 @@ module CiRunner
         next
       end
       label = "cleanup: #{record['repo']}: #{record['name']}"
+      case container
+      when :stopped then out.puts "#{label} は記録を書いた once が居ないのに container が動いていたので、止めるのを試み、" \
+                                  "止まったと確かめました"
+      when :stop_failed then out.puts "#{label} の container が止まったと確かめられませんでした"
+      when :unknown then out.puts "#{label} は docker に container を問い合わせられませんでした"
+      end
       case result
-      when :removed then out.puts "#{label} の後片付けを済ませました"
+      when :removed then out.puts "#{label} の後片付けを済ませました (runner の登録を消し、記録を外した)"
+      when :removed_absent then out.puts "#{label} は名前で見つからず、作ってから 10 分たっているので、記録を外しました"
       when :busy then out.puts "#{label} は once か別の cleanup が扱っているので残します"
-      when :running then out.puts "#{label} は container が動いているので残します"
       when :kept_pending then out.puts "#{label} は名前で見つからないので、作ってから 10 分たつまで残します"
+      when :kept_alive
+        if container == :not_running_young
+          out.puts "#{label} は container が動いていませんが、後から現れうるので、作ってから 10 分たつまで残します"
+        else
+          out.puts "#{label} は container が動いているかもしれないので、記録を残します (後の cleanup が続きをします)"
+          ok = false
+        end
+      when :kept_failed
+        out.puts "#{label} は runner の登録を消せませんでした (一覧で確かめられないか、DELETE の失敗。記録を残します)"
+        ok = false
+      when :kept_record
+        out.puts "#{label} の記録を外せませんでした (runner の登録は、消したか、名前で見つからない)"
+        ok = false
+      when :lock_failed
+        out.puts "#{label} は記録の lock を確かめられないので残します"
+        ok = false
       else
         out.puts "#{label} の後片付けができませんでした"
         ok = false
@@ -686,10 +727,21 @@ module CiRunner
     ok ? EXIT_OK : EXIT_NOT_OK
   end
 
+  # 持ち主の居ない記録 (lock を取れた記録) の container を確かめ、動いていれば止める。戻り値: :not_running (動いていない) /
+  # :stopped (止めて、止まったと確かめた) / :stop_failed (止め始めてから STOP_GIVE_UP_SECONDS のうちに確かめられない) /
+  # :unknown (docker に問い合わせられない。止めるのを試さない: container の有無が分からないまま stop と kill を重ねない)。
+  def stop_orphan_container(config, record)
+    case container_state(config, record)
+    when :stopped then :not_running
+    when :unknown then :unknown
+    else stop_by_name(config, record, now + STOP_GIVE_UP_SECONDS) ? :stopped : :stop_failed
+    end
+  end
+
   # 記録を 1 回だけ開き (symlink は開かない)、その descriptor で中身を読んで、lock を待たずに試す。lock を取れたら、path が
   # まだ同じ file を指すかを確かめてから block を呼ぶ (記録は置いた後に書き換えないので、読んだ中身はその file のもの)。
   # 戻り値: [結果, 記録]。結果は :gone (開く前に無くなった・別の file に替わった) / :unreadable (開けない・形の違う記録) /
-  # :busy (持ち主の once か別の cleanup が lock を持つ) / :kept_failed (lock を確かめられない) / block の値。
+  # :busy (持ち主の once か別の cleanup が lock を持つ) / :lock_failed (lock を確かめられない) / block の値。
   def with_record(path)
     file = begin
       File.open(path, File::RDONLY | File::NOFOLLOW)
@@ -705,14 +757,14 @@ module CiRunner
       locked = begin
         file.flock(File::LOCK_EX | File::LOCK_NB)
       rescue SystemCallError
-        return [:kept_failed, record]
+        return [:lock_failed, record]
       end
       return [:busy, record] unless locked
 
       same = begin
         same_file?(file, path)
       rescue SystemCallError
-        return [:kept_failed, record]
+        return [:lock_failed, record]
       end
       return [:gone, record] unless same
 
@@ -731,13 +783,19 @@ module CiRunner
     false
   end
 
+  # container が動いているかもしれないか。docker に問い合わせられないときは、動いているかもしれないので true (消さない)。
   def container_running?(config, record)
-    stdout, _err, status = run_child([*docker(config), "ps", "--quiet", "--filter", "name=^/?#{record['container']}$",
-                                      "--filter", "label=#{CONTAINER_LABEL}"])
-    # docker に問い合わせられないときは、動いているかもしれないので消さない
-    return true unless status&.success?
+    container_state(config, record) != :stopped
+  end
 
-    !stdout.strip.empty?
+  # 名前と label で container を探す。戻り値: :running / :stopped (docker ps が成功し、出さなかった) / :unknown (問い合わせ
+  # られない)。
+  def container_state(config, record, timeout: CHILD_TIMEOUT_SECONDS)
+    stdout, _err, status = run_child([*docker(config), "ps", "--quiet", "--filter", "name=^/?#{record['container']}$",
+                                      "--filter", "label=#{CONTAINER_LABEL}"], timeout: timeout)
+    return :unknown unless status&.success?
+
+    stdout.strip.empty? ? :stopped : :running
   end
 
   # 名前で runner を探す。見つかれば id、無ければ :none、判定できなければ nil (一覧の失敗、形の違い、同じ名前が 2 つ)。

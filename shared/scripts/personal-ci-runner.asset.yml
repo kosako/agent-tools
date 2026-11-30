@@ -14,7 +14,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:2afcaef5c8f2b762ed9f0e3abad6492042ec73a3f74a178dd58159372c8354dc
+  approved_build_id: sha256:c63e7c48449c476ecf2591a4a76675a886e07e8537b95400bcf21e2e359727a2
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-ci-runner.rb
@@ -22,7 +22,7 @@ source:
 summary: >-
   個人 project の private の repo の CI を、手元の machine の self-hosted runner で走らせる本体 (#803)。1 job ごとに GitHub の
   just-in-time の runner を作り、新しい container で動かし、終わったら登録を消す。check (公開範囲の検査) / once (1 job の runner) /
-  cleanup (残った登録の後片付け。記録を書いた once が終わったもの (記録の lock を取れたもの) だけを扱う) / serve (常駐の loop。repo ごとに once の子を 1 つ保ち、cleanup を 10 分ごとに起こす。記録と登録には
+  cleanup (残った登録の後片付け。記録を書いた once が終わったもの (記録の lock を取れたもの) だけを扱い、その container が動いていれば止める) / serve (常駐の loop。repo ごとに once の子を 1 つ保ち、cleanup を 10 分ごとに起こす。記録と登録には
   触れず、TERM で子に TERM を送って最大 75 秒待つ)。起動のたびに API で private を確かめ (private・visibility・full_name の 3 つがそろったときだけ)、
   人が設定 (~/.config/agent-tools/ci-runner.json) に書いた repo だけを扱う。container には host の mount・docker の socket・gh の token を
   渡さず、CPU・memory・process の数に上限を付け、no-new-privileges と cap-drop ALL を付ける。JIT の設定は container の stdin で渡し、
