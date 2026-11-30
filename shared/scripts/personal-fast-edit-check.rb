@@ -86,9 +86,10 @@ module FastEditCheck
                                    "command" => [RbConfig.ruby, "--disable=all", "-c"].freeze }.freeze },
     { pattern: /\.sh\z/, check: SH_DEFAULT },
   ].freeze
-  # shebang を読む上限 (byte)。env の後で飛ばす、値を取らない option。
+  # shebang を読む上限 (byte)。env の後の最初に置ける option (これで option は終わる)。env の代入の語 (名前のある NAME=value)。
   SHEBANG_BYTES = 256
-  ENV_FLAGS = %w[-i -S -v --].freeze
+  ENV_OPTIONS = %w[-- -S].freeze
+  ENV_ASSIGNMENT = /\A[A-Za-z_][A-Za-z0-9_]*=/.freeze
 
   # ---- safe-run 経由の check の起動 (#467。personal-fast-edit-check と personal-changed-scope-qa に同じ本文で置き、
   # test が一致を確かめる) ------------------------------------------------------------------------------------------
@@ -516,9 +517,11 @@ module FastEditCheck
   end
 
   # 先頭の byte 列 (SHEBANG_BYTES まで) の最初の行が、bash を起動する shebang か。continues は、file がその先に続くか。
-  # 区切りは space と tab。`#!` の後の最初の語の basename が bash なら true。env なら、NAME=value の語と値を取らない
-  # option (ENV_FLAGS) を飛ばした最初の語の basename が bash なら true で、ほかの option が先に来れば false (値を取る
-  # option の値を command と読まない)。改行が無く file が続くときは、切れた最後の語を使わない。末尾の \r は、行の
+  # 区切りは space と tab (macOS の kernel は shebang の引数を空白で分けて渡す)。`#!` の後の最初の語の basename が bash
+  # なら true。env なら、受ける形を閉じる: 最初の語に `--` か `-S` を 1 つだけ置ける (ほかの option が先に来れば false)。
+  # その後に名前のある NAME=value の代入の語を飛ばし、次の語が command で、その basename が bash なら true。値を取る
+  # option の値や、名前の無い `=x` を command と読まない (受ける形は、test が本物の /usr/bin/env と突き合わせる)。
+  # 改行が無く file が続くときは、切れた最後の語を使わない。末尾の \r は、行の
   # 終わりにあるときだけ除く。最初の行に NUL があれば false。basename は最後の "/" の後ろで、File.basename を使わない (NUL
   # で例外を出さない)。末尾が "/" の語は basename が空になり、bash としない (その path では interpreter を起動できない)。
   def shebang_names_bash?(head, continues)
@@ -538,9 +541,9 @@ module FastEditCheck
     return true if name == "bash"
     return false unless name == "env"
 
+    words.shift if ENV_OPTIONS.include?(words.first)
     words.each do |word|
-      next if ENV_FLAGS.include?(word) || (!word.start_with?("-") && word.include?("="))
-      return false if word.start_with?("-")
+      next if word.match?(ENV_ASSIGNMENT)
 
       return word.rpartition("/").last == "bash"
     end

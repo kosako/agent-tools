@@ -473,7 +473,8 @@ ruby -e '
     "t11" => "#!/bin/bash\r\n",
     "t13" => "\xEF\xBB\xBF#!/bin/bash\n".b, "t14" => "#!/bin/bash5\n", "t15" => "#!/bin/Bash\n",
     "t16" => "#!/bin/bash " + "x" * 300 + "\n", "t17" => cut + "5\n", "t21" => "#!/bin/zsh\n",
-    "t31" => "#!/bin/bash/\n", "t32" => "#!/usr/bin/env bash/\n",
+    "t31" => "#!/bin/bash/\n", "t32" => "#!/usr/bin/env bash/\n", "t33" => "#!/usr/bin/env = bash\n",
+    "t34" => "#!/usr/bin/env -i bash\n", "t35" => "#!/usr/bin/env -- A=1 bash\n",
   }.each { |name, head| File.binwrite(File.join(dir, "#{name}.sh"), head + "echo ok\n") }
   # 改行の無い shebang だけの file と、256 byte ちょうどで終わる file (切れていない)
   File.binwrite(File.join(dir, "t12.sh"), "#!/bin/bash")
@@ -481,7 +482,7 @@ ruby -e '
   abort "cut length" unless cut.bytesize == 256
 ' -- "$plain" || fail "T02: fixtures"
 for spec in t02:bash t03:bash t04:bash t05:sh t06:sh t07:bash t08:bash t09:bash t10:bash t10b:bash t11:bash t12:bash t13:sh t14:sh \
-  t15:sh t16:bash t17:sh t17b:bash t21:sh t31:sh t32:sh; do
+  t15:sh t16:bash t17:sh t17b:bash t21:sh t31:sh t32:sh t33:sh t34:sh t35:bash; do
   name=${spec%%:*}
   kind=${spec#*:}
   before=$(sr_count)
@@ -617,6 +618,46 @@ out=$(patch_payload "$plain" "$patch" "$(printf 'Exit code: 0\nOutput:\nSuccess.
 [ "$(sr_count)" -eq $((before + 2)) ] || fail "NUL: both files must be checked: $(tail -n 3 "$sr_log")"
 grep -F -e "$(sh_line "$plain/nul.sh")" "$sr_log" >/dev/null || fail "NUL: the file with NUL must be checked with /bin/sh -n"
 assert_has "$out" "after-nul.rb への編集が check に失敗しました" "NUL"
+
+# env (review の round 3): env の後の語の並びを、本物の /usr/bin/env と突き合わせる。10 個の語の 1〜3 個の並び (1110 通り) で、
+# kernel が「#!/usr/bin/env <並び>」の file に対して行う起動 (/usr/bin/env <並び> <file>。macOS の kernel は shebang の引数を
+# 空白で分けて渡す。2026-11-30 に測った) を、probe の file で直接行う。PATH の先頭に、引数に関わらず IS-BASH と出す偽の
+# bash を置く。bash と判定した並びは、本当に env が bash を起動することを確かめる。逆向き (bash で動くのに sh の扱い) は、今の /bin/sh -n のままなので許し、数だけを
+# 出す。probe の shebang は zsh にして、env が command を受け取らずに probe を起動しても回らず、bash とも出ないようにする
+mkdir -p "$tmp/oracle"
+printf '#!/bin/zsh\n[ -n "$BASH_VERSION" ] && echo IS-BASH\n' > "$tmp/oracle/probe"
+mkdir -p "$tmp/oracle/bin"
+printf '#!/bin/sh\necho IS-BASH\n' > "$tmp/oracle/bin/bash"
+chmod 700 "$tmp/oracle/probe" "$tmp/oracle/bin/bash"
+ruby -rtimeout -e '
+  load ARGV[0]
+  probe = ARGV[1]
+  tokens = %w[bash zsh = A=1 1A=3 -i -v -S -- -u]
+  seqs = tokens.map { |t| [t] } + tokens.product(tokens) + tokens.product(tokens, tokens)
+  wrong = []
+  missed = 0
+  seqs.each do |seq|
+    said = FastEditCheck.shebang_names_bash?("#!/usr/bin/env #{seq.join(" ")}\n", false)
+    reader, writer = IO.pipe
+    pid = Process.spawn({ "PATH" => "#{File.dirname(probe)}/bin:/usr/bin:/bin" }, "/usr/bin/env", *seq, probe,
+                        in: File::NULL, out: writer, err: File::NULL)
+    writer.close
+    ran = begin
+      Timeout.timeout(5) { Process.wait(pid) }
+      reader.read.include?("IS-BASH")
+    rescue Timeout::Error
+      Process.kill("KILL", pid)
+      Process.wait(pid)
+      false
+    ensure
+      reader.close
+    end
+    wrong << seq.join(" ") if said && !ran
+    missed += 1 if ran && !said
+  end
+  abort "env: classified as bash but env does not run bash: #{wrong.first(5).inspect} (#{wrong.size})" unless wrong.empty?
+  warn "env: #{seqs.size} sequences checked, #{missed} run bash but are left to /bin/sh -n"
+' -- "$edit_src" "$tmp/oracle/probe" || fail "env: the bash classification must agree with the real env"
 
 # T24 (review の round 1): .sh という名前の FIFO は、今の対象の選び方で対象外 (先頭も読まず、check も起動しない)
 mkfifo "$plain/fifo.sh"
