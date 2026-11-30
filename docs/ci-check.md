@@ -80,7 +80,10 @@ option を 2 回、形の違う時刻は usage の誤り (exit 2) です。
     取るので (GitHub の docs)、`[linux, arm64]` も手元の runner が取りえます。大文字小文字は区別しません。空の配列と、空の
     label (前後の空白を除いて空) を含む組は、どの runner も持たない label を求めるので見ません。`group` と `labels` の両方があれば `labels` を見て、`group` だけなら見ません。
   - 式を含む `runs-on` (`group` を含むどこかに `${{` がある) は見ません。公開範囲で選ぶ決まった形の式も、そうでない式も
-    同じです。式で runner を選ぶ形の規則は #822 で決めます (#820 の review で、式を評価せずに判定する形に指摘が続いたため)。
+    同じです。式で runner を選ぶ形の規則は作りません (#822 の判断)。#820 の review で、式を評価せずに判定する形に指摘が
+    続きました。守りの本体は上のとおり runner の側にあります。決まった形でない式が self-hosted を選んでいても、この検査は
+    知らせません。公開に切り替えるときは、[ci-runner.md](ci-runner.md) の「公開に切り替えるとき」の 4 で、workflow が
+    GitHub の runner を選ぶことを確かめます。
   - `runs-on` の形が違う (label が文字列でない、入れ子の配列、`labels` が文字列でも配列でもない、知らない key の mapping、
     値が null) file は、確かめられない file です。
   - 出力に `runs-on` の値 (label や式) は載せません。
