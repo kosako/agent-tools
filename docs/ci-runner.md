@@ -252,8 +252,9 @@ container で測った)。そのまま 20 秒の間で起こし直すと、JIT �
 
 launchd で起動するときは、`serve` が戻るまでの 75 秒より長く待つように設定します。launchd の `ExitTimeOut` (TERM から KILL
 までの待ち) の既定は system が決め、`man launchd.plist` に数はありません。launchd は、job が終わった後に同じ process group に
-残った process を止めます (`AbandonProcessGroup` が false の既定)。75 秒を過ぎた子を止めずに残すには、true にします。どちらも、
-dotfiles#656 で実物で確かめてから決めます。
+残った process を止めます (`AbandonProcessGroup` が false の既定)。dotfiles#656 の plist は、`ExitTimeOut` を 90 秒、
+`AbandonProcessGroup` を true にしています。75 秒を過ぎても終わらない子は、止められずに残ります (子に KILL を送らない上の約束と
+同じ)。
 
 ## state
 
@@ -334,9 +335,12 @@ container に stop と kill を重ねるだけで、後片付けは止まった�
 - GitHub の runner は x64 の Ubuntu で、手元は arm64 の Linux です。x64 にしか無い道具は、repo の workflow の側で代わりを用意します。
 - container は、GitHub への通信のために外へ出られます。2026-11-28 の実機の smoke (colima の default の profile) では、container から
   lima の host の gateway (`host.lima.internal`) を通して、host の loopback で待ち受ける service (4318 番の otel-lgtm) に届きました
-  (HTTP 404 が返った)。docker の bridge の gateway (`172.17.0.1:4318`) には届きませんでした。CI の job から host の loopback の
-  service に届かないよう、runner 専用の colima の profile (dotfiles#656) の側で、container から host の gateway への通信を塞ぎます。
-  塞ぐまでは、この限界があります。
+  (HTTP 404 が返った)。docker の bridge の gateway (`172.17.0.1:4318`) には届きませんでした。runner 専用の colima の profile
+  (VM `ci`。dotfiles#656) では、起動のたびに VM の中の nftables の規則が、container から host の gateway への転送と、IPv6 の
+  転送を落とします。2026-11-29 に、同じ測り方で `host.lima.internal:4318` が timeout になることを確かめました (dotfiles#656 の
+  コメント)。IPv4 で塞ぐ宛先は host の gateway だけで、LAN の機器や、host の全 interface で待ち受ける service には届きえます。
+  規則を作る script が失敗すると、VM は規則なしで起動します。dotfiles の doctor が、動いている VM に規則がかかっているかを見ます
+  (どちらも dotfiles の側の限界)。
 - `docker_context` の名前から、接続先が専用の VM であることまでは確かめられません。
 - `cleanup` は、今の設定の `docker_context` で container を探します (記録には context を書かない)。`docker_context` を変える前に、
   動いている `once` を止め、`cleanup` で記録を無くしてください。
@@ -351,8 +355,9 @@ container に stop と kill を重ねるだけで、後片付けは止まった�
   上限 (2026-11-29 に `gh api rate_limit` で測って 1 時間に 5,000 回) は、ほかの gh の利用と共有です。container が 10 秒から 20 秒の
   間に exit 0 で終わる誤りが続くと、repo ごとに 1 分に 3 回 runner を作り直し、1 時間に約 1,100 回を使います。
 - `serve` を起動し直すと、待機の runner は全部作り直しになります (job の途中なら、その job は取り消し)。
-- `once` が KILL で落ちる (launchd が process group を止めたときなど) と、container は動き続け、その runner は、次の `cleanup` が
-  止めるまで、公開範囲の見張りの無いまま job を待ちます。`serve` の下では、`cleanup` は `serve` の起動の直後と 10 分ごとに流れます。
+- `once` が手で KILL されるなどして落ちると、container は動き続け、その runner は、次の `cleanup` が止めるまで、公開範囲の
+  見張りの無いまま job を待ちます (machine の強制終了では VM も止まるので、container は残らない)。`serve` の下では、`cleanup` は
+  `serve` の起動の直後と 10 分ごとに流れます。
   job の途中なら、その job は取り消しになります。`serve` は子に KILL を送らないので、この形を新しく作りません。
 - KILL された `once` の docker の client が、記録を作ってから 10 分より後に container を作る形 (image の取り込みが長い、docker の
   daemon が返らない、など) は、上の前提の外です。そのとき記録はもう外れていて、container は見張りも後片付けも無いまま動きえます
