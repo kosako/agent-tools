@@ -9,6 +9,8 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 src="$repo_root/shared/scripts/personal-merged-branch-cleanup.rb"
 [ -f "$src" ] || fail "missing $src"
+pr_limit=$(sed -n 's/^  PR_LIMIT = "\([0-9][0-9]*\)"$/\1/p' "$src")
+[ -n "$pr_limit" ] && [ "$pr_limit" -gt 1 ] || fail "could not read PR_LIMIT"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -90,6 +92,24 @@ prs() { # $1=name $2=oid  $3=base (既定 main) $4=cross (既定 false) $5=merge
   printf '[{"number":7,"headRefName":"%s","headRefOid":"%s","baseRefName":"%s","isCrossRepository":%s,"mergedAt":%s}]' \
     "$1" "$2" "${3:-main}" "${4:-false}" "${5:-\"2026-11-01T00:00:00Z\"}" > "$FX/prs.json"
 }
+prs_many() { # $1=行数 $2=name $3=tip $4=最後の行を一致させるか (yes/no)
+  count=$1
+  name=$2
+  tip=$3
+  match_last=$4
+  wrong_oid=$(printf '%040d' 0)
+  row=1
+  printf '[' > "$FX/prs.json"
+  while [ "$row" -le "$count" ]; do
+    [ "$row" -eq 1 ] || printf ',' >> "$FX/prs.json"
+    row_oid=$wrong_oid
+    if [ "$match_last" = yes ] && [ "$row" -eq "$count" ]; then row_oid=$tip; fi
+    printf '{"number":%s,"headRefName":"%s","headRefOid":"%s","baseRefName":"main","isCrossRepository":false,"mergedAt":"2026-11-01T00:00:00Z"}' \
+      "$row" "$name" "$row_oid" >> "$FX/prs.json"
+    row=$((row + 1))
+  done
+  printf ']' >> "$FX/prs.json"
+}
 has_local() { g rev-parse --verify --quiet "refs/heads/$1" > /dev/null; }
 has_remote() { [ -n "$(g ls-remote --refs origin "refs/heads/$1")" ]; }
 # 実行して exit code を $rc に、stdout を $tmp/out に、stderr を $tmp/err に残す。
@@ -149,6 +169,27 @@ has_local feat/e || fail "dry-run must keep local"
 has_remote feat/e || fail "dry-run must keep remote"
 
 # ---- 条件を外す: どれも branch を残して exit 1 ----------------------------------------------------
+# PR 一覧が上限に届くと、後ろに一致候補があるか確かめられない。
+oid=$(mkbranch feat/limit)
+prs_many "$pr_limit" feat/limit "$oid" no
+run feat/limit
+[ "$rc" = 2 ] || fail "full PR list without match: expected exit 2, got $rc: $(cat "$tmp/out") $(cat "$tmp/err")"
+has_local feat/limit || fail "full PR list without match: branch must stay"
+! grep -q '^refused:' "$tmp/out" || fail "full PR list without match: must not refuse: $(cat "$tmp/out")"
+[ "$(wc -l < "$tmp/err" | tr -d ' ')" = 1 ] || fail "full PR list without match: expected one stderr line"
+
+prs_many "$((pr_limit - 1))" feat/limit "$oid" no
+run feat/limit
+expect 1 "refused: feat/limit (tip-is-not-merged-head)" "short PR list without match"
+has_local feat/limit || fail "short PR list without match: branch must stay"
+
+prs_many "$pr_limit" feat/limit "$oid" yes
+run --dry-run feat/limit
+expect 0 "would-delete: feat/limit (merged in #$pr_limit)" "full PR list with match"
+has_local feat/limit || fail "full PR list with match: dry-run must keep branch"
+grep -qxF "pr list --repo github.com/me/proj --head feat/limit --state merged --json number,headRefName,headRefOid,baseRefName,isCrossRepository,mergedAt --limit $pr_limit" "$FX/gh.log" \
+  || fail "PR query must keep its argv"
+
 # merge の後に commit を足した
 oid=$(mkbranch feat/f); prs feat/f "$oid"
 g switch -q feat/f; g commit -q --allow-empty -m later; g switch -q main

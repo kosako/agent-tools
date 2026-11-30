@@ -175,13 +175,17 @@ module MergedBranchCleanup
                    "--json", PR_FIELDS, "--limit", PR_LIMIT)
     raise Undecidable, "unexpected response shape from gh pr list" unless rows.is_a?(Array) && rows.all? { |r| valid_pr?(r) }
 
+    limit_reached = rows.length >= PR_LIMIT.to_i
     own = rows.select { |r| r["headRefName"] == branch && r["isCrossRepository"] == false && r["mergedAt"].is_a?(String) }
+    raise Undecidable, "merged PR list reached the limit without a matching PR" if own.empty? && limit_reached
     return { refusal: "no-merged-pr" } if own.empty?
 
     same = own.select { |r| r["headRefOid"] == oid }
+    raise Undecidable, "merged PR list reached the limit without a matching PR" if same.empty? && limit_reached
     return { refusal: "tip-is-not-merged-head" } if same.empty?
 
     hit = same.find { |r| r["baseRefName"] == target[:default] }
+    raise Undecidable, "merged PR list reached the limit without a matching PR" if hit.nil? && limit_reached
     return { refusal: "base-is-not-default-branch" } if hit.nil?
 
     { number: hit["number"] }

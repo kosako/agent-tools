@@ -14,7 +14,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:5fca7dec90f8baeb499f525a8124b7d4d2379863244efd9741a001348136e8d3
+  approved_build_id: sha256:e93d50b57e287b59214ba53028739decf8d95c0da935db4ab6e388e94cfa5b2d
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-merged-branch-cleanup.rb
@@ -26,4 +26,4 @@ summary: >-
   PR の head の OID が local の tip と一致し、その PR の base が default branch であること。--remote なら remote の branch の OID が同じか、branch が
   無いこと。削除は期待する OID を指定した比較つきで行う (local は update-ref、remote は --force-with-lease)。host の ask 規則はそのまま残し、この
   script だけを allow に置く前提。手順の守りであって境界ではない。exit 0 = すべて消した (または消す branch が無い) / 1 = 消さなかった branch が
-  ある (理由は stdout の label) / 2 = usage・gh か git の失敗・判定できない。(docs/merged-branch-cleanup.md)
+  ある (理由は stdout の label) / 2 = usage・gh か git の失敗・判定できない (PR 一覧が上限に届き、条件に合う PR を確かめられないときを含む)。(docs/merged-branch-cleanup.md)
