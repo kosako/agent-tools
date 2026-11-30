@@ -336,10 +336,11 @@ container に stop と kill を重ねるだけで、後片付けは止まった�
 - container は、GitHub への通信のために外へ出られます。2026-11-28 の実機の smoke (colima の default の profile) では、container から
   lima の host の gateway (`host.lima.internal`) を通して、host の loopback で待ち受ける service (4318 番の otel-lgtm) に届きました
   (HTTP 404 が返った)。docker の bridge の gateway (`172.17.0.1:4318`) には届きませんでした。runner 専用の colima の profile
-  (VM `ci`。dotfiles#656) では、起動のたびに VM の中の nftables の規則が、container から host の gateway への転送を落とします。
-  2026-11-29 に、同じ測り方で `host.lima.internal:4318` が timeout になることを確かめました (dotfiles#656 のコメント)。塞ぐのは
-  host の gateway だけで、LAN の機器や、host の全 interface で待ち受ける service には届きえます。規則を作る script が失敗すると、
-  VM は規則なしで起動します。dotfiles の doctor が、動いている VM に規則がかかっているかを見ます (どちらも dotfiles の側の限界)。
+  (VM `ci`。dotfiles#656) では、起動のたびに VM の中の nftables の規則が、container から host の gateway への転送と、IPv6 の
+  転送を落とします。2026-11-29 に、同じ測り方で `host.lima.internal:4318` が timeout になることを確かめました (dotfiles#656 の
+  コメント)。IPv4 で塞ぐ宛先は host の gateway だけで、LAN の機器や、host の全 interface で待ち受ける service には届きえます。
+  規則を作る script が失敗すると、VM は規則なしで起動します。dotfiles の doctor が、動いている VM に規則がかかっているかを見ます
+  (どちらも dotfiles の側の限界)。
 - `docker_context` の名前から、接続先が専用の VM であることまでは確かめられません。
 - `cleanup` は、今の設定の `docker_context` で container を探します (記録には context を書かない)。`docker_context` を変える前に、
   動いている `once` を止め、`cleanup` で記録を無くしてください。
