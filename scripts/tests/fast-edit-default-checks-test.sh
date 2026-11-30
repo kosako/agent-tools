@@ -505,6 +505,28 @@ for spec in t02:bash t03:sh t04:sh t05:sh t06:sh t07:bash t08:sh t09:bash t10:ba
   fi
 done
 
+# near (review の round 8): interpreter の path は、一覧と完全に一致するときだけ受ける。一覧の path ごと (と env の後の
+# `bash` の語) に、近いが違う形 (末尾を 1 字削る、1 字足す、前に足す、大文字を混ぜる、末尾に / を付ける) を作り、どれも
+# bash としないことを確かめる (前方一致・逆向きの前方一致・後方一致・大文字小文字を無視する照合を落とす)
+ruby -e '
+  load ARGV[0]
+  near = ->(p) { [p[0...-1], "#{p}x", "/x#{p}", p.sub(/[a-z](?=[^a-z]*\z)/) { |c| c.upcase }, "#{p}/"] }
+  FastEditCheck::BASH_PATHS.each do |path|
+    abort "near: #{path} must count as bash" unless FastEditCheck.shebang_names_bash?("#!#{path}\n", false)
+    near.call(path).each do |other|
+      abort "near: #{other} must not count as bash" if FastEditCheck.shebang_names_bash?("#!#{other}\n", false)
+    end
+  end
+  env = FastEditCheck::ENV_PATH
+  abort "near: #{env} bash must count as bash" unless FastEditCheck.shebang_names_bash?("#!#{env} bash\n", false)
+  near.call(env).each do |other|
+    abort "near: #{other} bash must not count as bash" if FastEditCheck.shebang_names_bash?("#!#{other} bash\n", false)
+  end
+  near.call("bash").each do |word|
+    abort "near: #{env} #{word} must not count as bash" if FastEditCheck.shebang_names_bash?("#!#{env} #{word}\n", false)
+  end
+' -- "$edit_src" || fail "near: the interpreter must match the list exactly"
+
 # T18: 空の .sh -> sh の既定で見て、何も出さない
 : > "$plain/empty.sh"
 out=$(run_edit "$plain/empty.sh" "$no_config") || fail "T18: hook must exit 0"
