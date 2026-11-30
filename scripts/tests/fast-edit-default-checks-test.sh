@@ -473,6 +473,7 @@ ruby -e '
     "t11" => "#!/bin/bash\r\n",
     "t13" => "\xEF\xBB\xBF#!/bin/bash\n".b, "t14" => "#!/bin/bash5\n", "t15" => "#!/bin/Bash\n",
     "t16" => "#!/bin/bash " + "x" * 300 + "\n", "t17" => cut + "5\n", "t21" => "#!/bin/zsh\n",
+    "t31" => "#!/bin/bash/\n", "t32" => "#!/usr/bin/env bash/\n",
   }.each { |name, head| File.binwrite(File.join(dir, "#{name}.sh"), head + "echo ok\n") }
   # 改行の無い shebang だけの file と、256 byte ちょうどで終わる file (切れていない)
   File.binwrite(File.join(dir, "t12.sh"), "#!/bin/bash")
@@ -480,7 +481,7 @@ ruby -e '
   abort "cut length" unless cut.bytesize == 256
 ' -- "$plain" || fail "T02: fixtures"
 for spec in t02:bash t03:bash t04:bash t05:sh t06:sh t07:bash t08:bash t09:bash t10:bash t10b:bash t11:bash t12:bash t13:sh t14:sh \
-  t15:sh t16:bash t17:sh t17b:bash t21:sh; do
+  t15:sh t16:bash t17:sh t17b:bash t21:sh t31:sh t32:sh; do
   name=${spec%%:*}
   kind=${spec#*:}
   before=$(sr_count)
@@ -601,7 +602,8 @@ ruby -e '
 # の後ろの file も検査する
 ruby -e '
   load ARGV[0]
-  ["#!/bin/ba\0sh\n", "#!/usr/bin/env ba\0sh\n", "#!\0\n", "#!/usr/bin/env -S\0 bash\n"].each do |head|
+  ["#!/bin/ba\0sh\n", "#!/usr/bin/env ba\0sh\n", "#!\0\n", "#!/usr/bin/env -S\0 bash\n", "#!/usr/bin/env A=\0 bash\n",
+   "#!/bin/bash \0\n"].each do |head|
     got = FastEditCheck.shebang_names_bash?(head, false)
     abort "NUL: #{head.inspect} must not count as bash" unless got == false
   end

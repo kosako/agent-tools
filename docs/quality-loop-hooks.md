@@ -77,7 +77,9 @@
   tab で、`#!` の後の最初の語の basename が `bash` なら bash。basename が `env` なら、`NAME=value` の語と、値を取らない
   option (`-i`・`-S`・`-v`・`--`) を飛ばした最初の語の basename が `bash` なら bash で、ほかの option が先に来れば bash と
   しない (`env -u NAME bash` は sh の扱い)。先頭の 256 byte に改行が無く file が続くときは、切れた最後の語を使わない。
-  末尾の `\r` は、行の終わりにあるときだけ除く。BOM で始まる file、大文字の `Bash`、`bash5` は bash としない。shebang の
+  末尾の `\r` は、行の終わりにあるときだけ除く。basename は語の最後の `/` の後ろで、末尾が `/` の語 (`#!/bin/bash/`) は、その
+  path で interpreter を起動できないので bash としない。最初の行に NUL があれば bash としない。BOM で始まる file、大文字の
+  `Bash`、`bash5` も bash としない。shebang の
   interpreter の path は使わず (`#!/opt/homebrew/bin/bash` も固定の `/bin/bash` で読む)、判定にだけ使う。
 - **読み方 (#821)**: 先頭は、既定を走らせると決めた後 (宣言が一致せず、止める設定が無く、実 path が repo root の中) だけ
   読む。repo root の中と確かめた実 path を引き直さず、symlink を辿らず (`O_NOFOLLOW`)、止まらない形 (`O_NONBLOCK`) で開き、

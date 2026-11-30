@@ -519,7 +519,8 @@ module FastEditCheck
   # 区切りは space と tab。`#!` の後の最初の語の basename が bash なら true。env なら、NAME=value の語と値を取らない
   # option (ENV_FLAGS) を飛ばした最初の語の basename が bash なら true で、ほかの option が先に来れば false (値を取る
   # option の値を command と読まない)。改行が無く file が続くときは、切れた最後の語を使わない。末尾の \r は、行の
-  # 終わりにあるときだけ除く。basename は最後の "/" の後ろで、File.basename を使わない (NUL を含む語で例外を出さない)。
+  # 終わりにあるときだけ除く。最初の行に NUL があれば false。basename は最後の "/" の後ろで、File.basename を使わない (NUL
+  # で例外を出さない)。末尾が "/" の語は basename が空になり、bash としない (その path では interpreter を起動できない)。
   def shebang_names_bash?(head, continues)
     head = head.b.byteslice(0, SHEBANG_BYTES)
     return false unless head.start_with?("#!")
@@ -528,6 +529,7 @@ module FastEditCheck
     line = newline ? head.byteslice(0, newline) : head
     truncated = newline.nil? && continues
     line = line.delete_suffix("\r") unless truncated
+    return false if line.include?("\0")
     words = line.byteslice(2, line.bytesize).split(/[ \t]+/).reject(&:empty?)
     words.pop if truncated && !line.end_with?(" ", "\t")
     interpreter = words.shift
