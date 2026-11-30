@@ -510,8 +510,12 @@ done
 # bash としないことを確かめる (前方一致・逆向きの前方一致・後方一致・大文字小文字を無視する照合を落とす)
 ruby -e '
   load ARGV[0]
+  # 許す path は test の側で固定する (実装の一覧に path を足す変更を通さない。review の round 9)
+  bash_paths = %w[/bin/bash /usr/bin/bash /usr/local/bin/bash /opt/homebrew/bin/bash]
+  abort "near: BASH_PATHS must be exactly #{bash_paths}" unless FastEditCheck::BASH_PATHS == bash_paths
+  abort "near: ENV_PATH must be /usr/bin/env" unless FastEditCheck::ENV_PATH == "/usr/bin/env"
   near = ->(p) { [p[0...-1], "#{p}x", "/x#{p}", p.sub(/[a-z](?=[^a-z]*\z)/) { |c| c.upcase }, "#{p}/"] }
-  FastEditCheck::BASH_PATHS.each do |path|
+  bash_paths.each do |path|
     abort "near: #{path} must count as bash" unless FastEditCheck.shebang_names_bash?("#!#{path}\n", false)
     near.call(path).each do |other|
       abort "near: #{other} must not count as bash" if FastEditCheck.shebang_names_bash?("#!#{other}\n", false)
