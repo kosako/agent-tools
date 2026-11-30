@@ -619,7 +619,8 @@ module CiRunner
   # ---- 後片付け: 記録を外してよいとき ----------------------------------------------------------------------------
 
   # 登録を名前で引いて消し、記録を外してよいときだけ外す。once と cleanup が共有する。戻り値:
-  # :removed (記録を外した) / :kept_failed (一覧や DELETE の失敗) / :kept_pending (名前で見つからないが、まだ外さない) /
+  # :removed (記録を外した) / :kept_failed (一覧や DELETE の失敗、名前で 1 つに決まらない) / :kept_pending (名前で見つからないが、
+  # まだ外さない) /
   # :kept_alive (container が動いているかもしれない) / :kept_record (登録は消せたが記録を消せない)。
   # 不変条件: 登録か container が残りうるなら、記録を残す。ここで記録を外す根拠は 2 つだけ (3 つ目の「gh の POST を起動して
   # いない」は launch_and_wait):
@@ -640,7 +641,7 @@ module CiRunner
       kept_failed: "runner の登録を消せませんでした (記録を残します。cleanup で消します)",
       kept_pending: "runner が名前で見つからないので、記録を残します (作ってから 10 分たてば cleanup が外します)",
       kept_alive: "container が動いているかもしれないので、記録を残します",
-      kept_record: "runner の登録は消しましたが、記録を消せませんでした",
+      kept_record: "runner の登録はもう無いが、記録を消せませんでした",
     }[result]
     out.puts "once: #{record['repo']}: #{message}" if message
   end
@@ -707,10 +708,10 @@ module CiRunner
           ok = false
         end
       when :kept_failed
-        out.puts "#{label} は runner の登録を消せませんでした (一覧か DELETE の失敗。記録を残します)"
+        out.puts "#{label} は runner の登録を消せませんでした (一覧で確かめられないか、DELETE の失敗。記録を残します)"
         ok = false
       when :kept_record
-        out.puts "#{label} は runner の登録を消しましたが、記録を外せませんでした"
+        out.puts "#{label} の記録を外せませんでした (runner の登録はもう無い)"
         ok = false
       when :lock_failed
         out.puts "#{label} は記録の lock を確かめられないので残します"

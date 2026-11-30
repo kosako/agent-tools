@@ -1886,12 +1886,31 @@ printf '99\n' > "$tmp/docker/stop-fail"
 printf 'fail\n' > "$tmp/gh/mode-delete"
 run_short_cleanup
 expect_rc 1 "B-E13 delete"
-out_has "B-E13 delete" "$(unconfirmed_line "$n1")"
-out_has "B-E13 delete" "$n1 は runner の登録を消せませんでした"
+# 2 つは別の行 (行の全体で照合する)
+grep -F -x -e "cleanup: kosako/prism: $(unconfirmed_line "$n1")" "$tmp/out" >/dev/null ||
+  fail "B-E13 delete: the stop must be reported on its own line: $(cat "$tmp/out")"
+grep -F -x -e "cleanup: kosako/prism: $n1 は runner の登録を消せませんでした (一覧で確かめられないか、DELETE の失敗。記録を残します)" "$tmp/out" >/dev/null ||
+  fail "B-E13 delete: the failed DELETE must be reported on its own line: $(cat "$tmp/out")"
 [ -e "$state/$n1.json" ] && [ -e "$tmp/gh/runners/7" ] || fail "B-E13 delete: the record and the registration must be kept"
 reached "B-E13 delete" docker:kill "gh:DELETE-MODE fail"
 invariant "B-E13 delete"
 converge "B-E13 delete"
+# kept record (review の round 3 で足した組): 登録は無い (消せた・名前で見つからない古い記録) が、記録を外せない -> 登録を消した
+# とは断定せず、記録を外せなかったと出して exit 1
+for form in deleted absent; do
+  reset
+  put_record "$n1" 3600
+  if [ "$form" = deleted ]; then printf '%s' "$n1" > "$tmp/gh/runners/7"; fi
+  chmod 500 "$state"
+  run cleanup
+  chmod 700 "$state"
+  expect_rc 1 "kept record $form"
+  grep -F -x -e "cleanup: kosako/prism: $n1 の記録を外せませんでした (runner の登録はもう無い)" "$tmp/out" >/dev/null ||
+    fail "kept record $form: unexpected output: $(cat "$tmp/out")"
+  [ -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "kept record $form: the record must be kept and no registration left"
+  reached "kept record $form" gh:LIST
+  if [ "$form" = deleted ]; then reached "kept record $form" "gh:DELETE 7"; fi
+done
 # lock fails (review の round 2 で足した組): 記録の lock を確かめられない (flock が失敗する) -> 扱わずに残し、そう出して exit 1。
 # docker と gh は呼ばない
 reset

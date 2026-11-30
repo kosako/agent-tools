@@ -14,7 +14,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:12876a0c822f3c62a08e998db06b6a6fbd79147c8e7a967e27e3105435186e80
+  approved_build_id: sha256:fa9899d6645814124e46eca4ced897409ec63af24e8703e5c9554dbb8d5348fe
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-ci-runner.rb
