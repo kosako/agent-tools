@@ -669,7 +669,7 @@ module CiRunner
 
   # 記録ごとに、その記録の lock を取れたものだけを扱う (記録を書いた once が終わった後だけ。docs の「cleanup」)。repo の
   # lock は取らない (serve の下では、同じ repo の次の once がいつも持つため)。lock を取れた記録の container が動いていれば、
-  # 止めてから後片付けをする (#803 の PR B)。
+  # 止めてから後片付けをする (#803 の PR B)。container が動いていなくても、記録を作ってから 10 分たつまでは記録を残す。
   def cleanup(config, out)
     state = state_dir
     ok = true
@@ -677,6 +677,9 @@ module CiRunner
       container = nil
       result, record = with_record(path) do |held|
         container = stop_orphan_container(config, held)
+        # 記録を作ってから 10 分たつまでは、「動いていない」を信じない (KILL された once の docker の client が、後から
+        # container を作りうる。docs の「前提と不変条件」)。登録は消すのを試み、記録は残す
+        container = :not_running_young if container == :not_running && !aged?(held)
         settle(held, state, alive: !%i[not_running stopped].include?(container))
       end
       next if result == :gone
@@ -697,8 +700,12 @@ module CiRunner
       when :busy then out.puts "#{label} は once か別の cleanup が扱っているので残します"
       when :kept_pending then out.puts "#{label} は名前で見つからないので、作ってから 10 分たつまで残します"
       when :kept_alive
-        out.puts "#{label} は container が動いているかもしれないので、記録を残します (後の cleanup が続きをします)"
-        ok = false
+        if container == :not_running_young
+          out.puts "#{label} は container が動いていませんが、後から現れうるので、作ってから 10 分たつまで残します"
+        else
+          out.puts "#{label} は container が動いているかもしれないので、記録を残します (後の cleanup が続きをします)"
+          ok = false
+        end
       else
         out.puts "#{label} の後片付けができませんでした"
         ok = false

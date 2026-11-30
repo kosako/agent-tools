@@ -231,6 +231,11 @@ when "run"
   code = File.exist?(File.join(dir, "run-exit")) ? File.read(File.join(dir, "run-exit")).to_i : 0
   exit code if code == 125
   running = File.join(dir, "running-#{name}")
+  # run-delay: container が現れる (動いている印を置く) までの秒。入った印を RUN-DELAY で書く (client を KILL する case 用)
+  if File.exist?(File.join(dir, "run-delay"))
+    event.call("RUN-DELAY")
+    sleep File.read(File.join(dir, "run-delay")).to_f
+  end
   File.write(running, "")
   seconds = File.exist?(File.join(dir, "run-seconds")) ? File.read(File.join(dir, "run-seconds")).to_f : 0
   deadline = Time.now + seconds
@@ -604,7 +609,7 @@ invariant() { # $1=case
 converge() { # $1=case
   rm -f "$tmp/gh"/mode-* "$tmp/gh/post-body" "$tmp/gh/vis-seq" "$tmp/gh/chmod-state-on-post" "$tmp/gh/list-delay" \
     "$tmp/gh/delete-delay" "$tmp/gh/list-lag" "$tmp/docker/stop-fail" "$tmp/docker"/stop-fail-* "$tmp/docker/stop-hang" \
-    "$tmp/docker/stop-delay" "$tmp/docker/ps-fail" "$tmp/docker/ps-seq"
+    "$tmp/docker/stop-delay" "$tmp/docker/run-delay" "$tmp/docker/ps-fail" "$tmp/docker/ps-seq"
   [ -d "$state" ] && chmod 700 "$state"
   for f in "$state"/agent-tools-ci-*.json; do
     [ -f "$f" ] || continue
@@ -1313,9 +1318,9 @@ put_record() { # $1=名前  $2=何秒前に作ったか
   ' -- "$state" "$1" "$2"
 }
 n1=agent-tools-ci-0000000000000001
-# E27: 動いていない container の記録 -> 名前で見つけて消す
+# E27: 動いていない container の記録 (作ってから 10 分より後) -> 名前で見つけて消す
 reset
-put_record "$n1" 0
+put_record "$n1" 3600
 printf '%s' "$n1" > "$tmp/gh/runners/7"
 run cleanup
 expect_rc 0 "E27"
@@ -1371,6 +1376,7 @@ printf 'someone-else' > "$tmp/gh/runners/9"
 run cleanup
 expect_rc 0 "young absent"
 [ -e "$state/$n1.json" ] && [ -e "$tmp/gh/runners/9" ] || fail "young absent: the record and the other runner must be kept"
+case $(cat "$tmp/out") in *"$n1 は container が動いていませんが、後から現れうるので、作ってから 10 分たつまで残します"*) ;; *) fail "young absent: unexpected output: $(cat "$tmp/out")" ;; esac
 # B-E22: container が動いていない記録は、止めない
 ! docker_called stop && ! docker_called kill || fail "B-E22: a container that is not running must not be stopped"
 reset
@@ -1538,7 +1544,7 @@ wait "$bg" 2>/dev/null || true
 pgrep -f -- "$tmp/fake/gh" >/dev/null || fail "A-E02: the POST of the killed once must still be running (the case did not reach its target state)"
 run cleanup
 expect_rc 0 "A-E02 after KILL"
-out_has "A-E02 after KILL" "$rec は名前で見つからないので"
+out_has "A-E02 after KILL" "$rec は container が動いていませんが、後から現れうるので、作ってから 10 分たつまで残します"
 pkill -f -- "$tmp/fake/gh" || true
 invariant A-E02
 converge A-E02
@@ -1610,6 +1616,8 @@ kill -KILL "$bg"
 wait "$bg" 2>/dev/null || true
 kill_client || fail "A-E12: the orphaned docker client must still be running (the case did not reach its target state)"
 rm -f "$tmp/docker/running-$rec"
+# 若い記録は、container が後から現れうるので残す (B-E31)。ここでは作った時刻を 10 分より前にする
+ruby -rjson -e 'r = JSON.parse(File.read(ARGV[0])); r["created_at"] -= 3600; File.write(ARGV[0], JSON.generate(r))' -- "$state/$rec.json"
 run cleanup
 expect_rc 0 A-E12
 out_has A-E12 "$rec の後片付けを済ませました"
@@ -1802,6 +1810,37 @@ wait_docker_event() { # $1=偽の docker の記録の語  $2=case
     sleep 0.05
   done
 }
+# B-E31 (review の round 1 で足した組): once が docker run の client を起動した後、container が現れる前に KILL される -> client は
+# 残って、後から container を作る。cleanup は、作ってから 10 分たつまでは「動いていない」を信じず、登録は消し、記録を残す
+# (exit 0)。後から現れた container は、10 分たった後の cleanup が止めて片付ける
+reset
+printf '30\n' > "$tmp/docker/run-seconds"
+printf '3\n' > "$tmp/docker/run-delay"
+start_once none
+wait_docker_event RUN-DELAY B-E31
+rec=$(bg_record)
+[ -n "$rec" ] || fail "B-E31: the record must be visible"
+kill -KILL "$bg"
+wait "$bg" 2>/dev/null || true
+pgrep -f -- "$tmp/fake/docker --context colima-ci run" >/dev/null ||
+  fail "B-E31: the docker client must still be running (the case did not reach its target state)"
+[ ! -e "$tmp/docker/running-$rec" ] || fail "B-E31: the container must not be there yet (the case did not reach its target state)"
+run cleanup
+expect_rc 0 B-E31
+out_has B-E31 "$rec は container が動いていませんが、後から現れうるので、作ってから 10 分たつまで残します"
+[ -e "$state/$rec.json" ] && [ ! -e "$tmp/gh/runners/4242" ] || fail "B-E31: the registration must be deleted and the record kept"
+! docker_called stop && ! docker_called kill || fail "B-E31: nothing may be stopped yet"
+wait_file "$tmp/docker/running-$rec" B-E31
+[ -e "$state/$rec.json" ] || fail "B-E31: the record must still be there when the container appears"
+ruby -rjson -e 'r = JSON.parse(File.read(ARGV[0])); r["created_at"] -= 3600; File.write(ARGV[0], JSON.generate(r))' -- "$state/$rec.json"
+run cleanup
+expect_rc 0 "B-E31 later"
+out_has "B-E31 later" "$(stopped_line "$rec")"
+out_has "B-E31 later" "$rec の後片付けを済ませました"
+[ ! -e "$state/$rec.json" ] && [ ! -e "$tmp/docker/running-$rec" ] || fail "B-E31: the late container must be stopped and the record removed"
+reached B-E31 dockerlog:RUN-DELAY "gh:DELETE 4242" docker:stop
+invariant B-E31
+converge B-E31
 # B-E11: docker stop は成功するが、次の docker ps はまだ動いていると返す -> 止まったと確かめるまで止め直す
 reset
 orphan "$n1" 7
@@ -1845,6 +1884,7 @@ orphan "$n1" 7
 touch "$tmp/docker/stop-hang"
 t0=$(now_s)
 run_short_cleanup
+# 上限は、期限 6 秒 + 期限の直前の docker ps の 1 秒 + 期限を過ぎた子を止める猶予 5 秒 + 起動の分 (docs の「約 66 秒」の縮めた形)
 took_under B-E14 "$t0" 14
 expect_rc 1 B-E14
 out_has B-E14 "$(unconfirmed_line "$n1")"
