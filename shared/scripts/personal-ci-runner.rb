@@ -641,7 +641,7 @@ module CiRunner
       kept_failed: "runner の登録を消せませんでした (記録を残します。cleanup で消します)",
       kept_pending: "runner が名前で見つからないので、記録を残します (作ってから 10 分たてば cleanup が外します)",
       kept_alive: "container が動いているかもしれないので、記録を残します",
-      kept_record: "runner の登録はもう無いが、記録を消せませんでした",
+      kept_record: "runner の登録は、消したか、名前で見つからないが、記録を消せませんでした",
     }[result]
     out.puts "once: #{record['repo']}: #{message}" if message
   end
@@ -692,7 +692,8 @@ module CiRunner
       end
       label = "cleanup: #{record['repo']}: #{record['name']}"
       case container
-      when :stopped then out.puts "#{label} は記録を書いた once が居ないのに container が動いていたので止めました"
+      when :stopped then out.puts "#{label} は記録を書いた once が居ないのに container が動いていたので、止めるのを試み、" \
+                                  "止まったと確かめました"
       when :stop_failed then out.puts "#{label} の container が止まったと確かめられませんでした"
       when :unknown then out.puts "#{label} は docker に container を問い合わせられませんでした"
       end
@@ -711,7 +712,7 @@ module CiRunner
         out.puts "#{label} は runner の登録を消せませんでした (一覧で確かめられないか、DELETE の失敗。記録を残します)"
         ok = false
       when :kept_record
-        out.puts "#{label} の記録を外せませんでした (runner の登録はもう無い)"
+        out.puts "#{label} の記録を外せませんでした (runner の登録は、消したか、名前で見つからない)"
         ok = false
       when :lock_failed
         out.puts "#{label} は記録の lock を確かめられないので残します"

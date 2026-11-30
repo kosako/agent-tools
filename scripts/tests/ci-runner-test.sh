@@ -1334,7 +1334,7 @@ printf '%s' "$n1" > "$tmp/gh/runners/7"
 touch "$tmp/docker/running-$n1"
 run cleanup
 expect_rc 0 "E28"
-case $(cat "$tmp/out") in *"$n1 は記録を書いた once が居ないのに container が動いていたので止めました"*) ;; *) fail "E28: unexpected output: $(cat "$tmp/out")" ;; esac
+case $(cat "$tmp/out") in *"$n1 は記録を書いた once が居ないのに container が動いていたので、止めるのを試み、止まったと確かめました"*) ;; *) fail "E28: unexpected output: $(cat "$tmp/out")" ;; esac
 case $(cat "$tmp/out") in *"$n1 の後片付けを済ませました"*) ;; *) fail "E28: unexpected output: $(cat "$tmp/out")" ;; esac
 [ ! -e "$tmp/docker/running-$n1" ] && [ ! -e "$tmp/gh/runners/7" ] && [ ! -e "$state/$n1.json" ] ||
   fail "E28: the container must be stopped, then the registration and the record removed"
@@ -1460,7 +1460,7 @@ expect_rc 1 "B-E06 container"
 # 持つ。cleanup は、記録の lock を取れたもの (記録を書いた once が終わったもの) だけを扱い、repo の lock は取らない。
 n2=agent-tools-ci-0000000000000002
 busy_line() { printf '%s は once か別の cleanup が扱っているので残します' "$1"; }
-stopped_line() { printf '%s は記録を書いた once が居ないのに container が動いていたので止めました' "$1"; }
+stopped_line() { printf '%s は記録を書いた once が居ないのに container が動いていたので、止めるのを試み、止まったと確かめました' "$1"; }
 out_has() { # $1=case  $2=出力にあるはずの語
   case $(cat "$tmp/out") in *"$2"*) ;; *) fail "$1: expected '$2' in the output: $(cat "$tmp/out")" ;; esac
 }
@@ -1905,7 +1905,7 @@ for form in deleted absent; do
   run cleanup
   chmod 700 "$state"
   expect_rc 1 "kept record $form"
-  grep -F -x -e "cleanup: kosako/prism: $n1 の記録を外せませんでした (runner の登録はもう無い)" "$tmp/out" >/dev/null ||
+  grep -F -x -e "cleanup: kosako/prism: $n1 の記録を外せませんでした (runner の登録は、消したか、名前で見つからない)" "$tmp/out" >/dev/null ||
     fail "kept record $form: unexpected output: $(cat "$tmp/out")"
   [ -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "kept record $form: the record must be kept and no registration left"
   reached "kept record $form" gh:LIST
@@ -1964,6 +1964,8 @@ printf '99\n' > "$tmp/docker/stop-fail"
 printf 'running gone' > "$tmp/docker/ps-seq"
 run_short_cleanup
 expect_rc 0 B-E15
+# 止めるのが失敗し、container が自分で終わった形でも、確かめた事実だけを出す (止めたとは断定しない。review の round 4)
+grep -F -x -e "cleanup: kosako/prism: $(stopped_line "$n1")" "$tmp/out" >/dev/null || fail "B-E15: unexpected output: $(cat "$tmp/out")"
 [ ! -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E15: the registration and the record must be removed"
 reached B-E15 "dockerlog:PS gone"
 invariant B-E15
