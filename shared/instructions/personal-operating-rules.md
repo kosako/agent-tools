@@ -171,6 +171,13 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
 - worktree は `--force` なしの `git worktree remove` で外す。止まったら `git status --short` で残りを見て、自分が作ったものだけを
   file の単位で片付ける。判断のつかない変更が残るときは、確認を受けてから外す。
 
+## 個人 project の CI の runner
+
+- private の repo の CI は、手元の machine の self-hosted runner (`personal-ci-runner`) で走らせる。public の repo では
+  self-hosted runner を使わない (他人の PR がこの machine の上で動くため)。公開に切り替えたら GitHub の runner に戻す (#803)。
+- workflow の `runs-on` は、repo の公開範囲で選ぶ式にする。runner を動かす repo は、人が設定に書いて認める。式の形、公開に
+  切り替える手順、限界の正本は agent-tools の `docs/ci-runner.md`。
+
 ## public safety
 
 - secret / local path / 外部ナレッジツールの参照先 / client 材料を tracked file に

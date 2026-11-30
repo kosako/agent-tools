@@ -7,7 +7,7 @@ container で動かし、終わったら登録を消します。実体は `share
 
 置き場所は、hook と同じく分けています。本体は agent-tools、runner 専用の colima の profile と login のときの自動起動は dotfiles
 (dotfiles#656)、各 repo の workflow の `runs-on` はその repo です。public の repo には使いません (公開に切り替えたら GitHub の
-runner に戻す)。
+runner に戻す)。この方針は、運用 instruction の「個人 project の CI の runner」に短く書いてあり、手順と限界の正本はこの文書です。
 
 ## 強度ラベル (偽らない)
 
