@@ -342,7 +342,7 @@ module CiRunner
     result = settle(record, state, alive: ctx[:alive], deleted: ctx[:deleted])
     report_settle(result, record, out)
     # job を終えた JIT の runner は GitHub の側で消えるので、名前で見つからずに記録を残した場合 (10 分後に cleanup が外す) も成功
-    status == :started && %i[removed kept_pending].include?(result) ? EXIT_OK : EXIT_NOT_OK
+    status == :started && %i[removed removed_absent kept_pending].include?(result) ? EXIT_OK : EXIT_NOT_OK
   end
 
   # JIT の設定を作った後で、container を起動しない理由 (無ければ nil)。
@@ -619,9 +619,9 @@ module CiRunner
   # ---- 後片付け: 記録を外してよいとき ----------------------------------------------------------------------------
 
   # 登録を名前で引いて消し、記録を外してよいときだけ外す。once と cleanup が共有する。戻り値:
-  # :removed (記録を外した) / :kept_failed (一覧や DELETE の失敗、名前で 1 つに決まらない) / :kept_pending (名前で見つからないが、
-  # まだ外さない) /
-  # :kept_alive (container が動いているかもしれない) / :kept_record (登録は消せたが記録を消せない)。
+  # :removed (登録を消し、記録を外した) / :removed_absent (名前で見つからず、10 分たっていたので記録を外した) / :kept_failed
+  # (一覧や DELETE の失敗、名前で 1 つに決まらない) / :kept_pending (名前で見つからないが、まだ外さない) /
+  # :kept_alive (container が動いているかもしれない) / :kept_record (登録は消したか名前で見つからないが、記録を消せない)。
   # 不変条件: 登録か container が残りうるなら、記録を残す。ここで記録を外す根拠は 2 つだけ (3 つ目の「gh の POST を起動して
   # いない」は launch_and_wait):
   # - この process の DELETE が成功した (deleted: once の途中で消せたとき。そうでなければ、ここで名前で引いて消す)。
@@ -632,8 +632,9 @@ module CiRunner
     return :kept_failed if result == :failed
     return :kept_alive if alive
     return :kept_pending if result == :absent && !aged?(record)
+    return :kept_record unless remove_record(state, record)
 
-    remove_record(state, record) ? :removed : :kept_record
+    result == :absent ? :removed_absent : :removed
   end
 
   def report_settle(result, record, out)
@@ -698,7 +699,8 @@ module CiRunner
       when :unknown then out.puts "#{label} は docker に container を問い合わせられませんでした"
       end
       case result
-      when :removed then out.puts "#{label} の後片付けを済ませました"
+      when :removed then out.puts "#{label} の後片付けを済ませました (runner の登録を消し、記録を外した)"
+      when :removed_absent then out.puts "#{label} は名前で見つからず、作ってから 10 分たっているので、記録を外しました"
       when :busy then out.puts "#{label} は once か別の cleanup が扱っているので残します"
       when :kept_pending then out.puts "#{label} は名前で見つからないので、作ってから 10 分たつまで残します"
       when :kept_alive

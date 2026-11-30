@@ -1335,7 +1335,8 @@ touch "$tmp/docker/running-$n1"
 run cleanup
 expect_rc 0 "E28"
 case $(cat "$tmp/out") in *"$n1 は記録を書いた once が居ないのに container が動いていたので、止めるのを試み、止まったと確かめました"*) ;; *) fail "E28: unexpected output: $(cat "$tmp/out")" ;; esac
-case $(cat "$tmp/out") in *"$n1 の後片付けを済ませました"*) ;; *) fail "E28: unexpected output: $(cat "$tmp/out")" ;; esac
+grep -F -x -e "cleanup: kosako/prism: $n1 の後片付けを済ませました (runner の登録を消し、記録を外した)" "$tmp/out" >/dev/null ||
+  fail "E28: unexpected output: $(cat "$tmp/out")"
 [ ! -e "$tmp/docker/running-$n1" ] && [ ! -e "$tmp/gh/runners/7" ] && [ ! -e "$state/$n1.json" ] ||
   fail "E28: the container must be stopped, then the registration and the record removed"
 # 止めた後の docker ps (止まったと確かめる) が、DELETE より前にある
@@ -1523,7 +1524,7 @@ wait "$bg" 2>/dev/null || true
 run cleanup
 expect_rc 0 A-E08
 # A-E31 で作った時刻を 10 分より前にしてあるので、lock が外れれば、名前で見つからない記録として外す
-out_has A-E08 "$rec の後片付けを済ませました"
+out_has A-E08 "$rec は名前で見つからず、作ってから 10 分たっているので、記録を外しました"
 [ ! -e "$state/$rec.json" ] || fail "A-E08: the old record must be removed once its once is gone"
 reached A-E08 "gh:LIST"
 invariant A-E08
@@ -1640,7 +1641,7 @@ printf '%s' "$n2" > "$tmp/gh/runners/7"
 touch "$tmp/docker/running-$n2"
 run cleanup
 expect_rc 0 A-E20
-out_has A-E20 "$n1 の後片付けを済ませました"
+out_has A-E20 "$n1 は名前で見つからず、作ってから 10 分たっているので、記録を外しました"
 out_has B-E25 "$(stopped_line "$n2")"
 out_has B-E25 "$n2 の後片付けを済ませました"
 out_has A-E23 "$(busy_line "$rec")"
@@ -1670,7 +1671,7 @@ kill "$holder" 2>/dev/null || true
 wait "$holder" 2>/dev/null || true
 expect_rc 0 A-E21
 out_has A-E21 "$(busy_line "$n1")"
-out_has A-E22 "$n2 の後片付けを済ませました"
+out_has A-E22 "$n2 は名前で見つからず、作ってから 10 分たっているので、記録を外しました"
 [ -e "$state/$n1.json" ] && [ -e "$tmp/gh/runners/7" ] && [ ! -e "$state/$n2.json" ] ||
   fail "A-E21: the locked record and its registration must be kept, the other record removed"
 ! gh_event "DELETE 7" || fail "A-E21: the registration of a locked record must not be deleted"
@@ -1836,11 +1837,29 @@ ruby -rjson -e 'r = JSON.parse(File.read(ARGV[0])); r["created_at"] -= 3600; Fil
 run cleanup
 expect_rc 0 "B-E31 later"
 out_has "B-E31 later" "$(stopped_line "$rec")"
-out_has "B-E31 later" "$rec の後片付けを済ませました"
+out_has "B-E31 later" "$rec は名前で見つからず、作ってから 10 分たっているので、記録を外しました"
 [ ! -e "$state/$rec.json" ] && [ ! -e "$tmp/docker/running-$rec" ] || fail "B-E31: the late container must be stopped and the record removed"
 reached B-E31 dockerlog:RUN-DELAY "gh:DELETE 4242" docker:stop
 invariant B-E31
 converge B-E31
+# long job (review の round 5 で足した組): 10 分より長く動いた once。登録は job の後に GitHub の側で消え (auto-remove)、名前で
+# 見つからず、作ってから 10 分たっている -> 記録を外して exit 0 (ふつうの成功)。10 分を 2 秒に縮め、container を 3 秒動かす
+# (once は自分の記録の時刻を memory に持つので、file を書き換えても効かない)
+reset
+printf '3\n' > "$tmp/docker/run-seconds"
+touch "$tmp/docker/auto-remove"
+main_script='load ARGV.shift
+CiRunner.send(:remove_const, :RECORD_GRACE_SECONDS)
+CiRunner.const_set(:RECORD_GRACE_SECONDS, 2)
+exit CiRunner.main(ARGV)'
+start_once running
+main_script=
+rec=$(bg_record)
+wait_bg
+expect_rc 0 "long job"
+[ ! -e "$state/$rec.json" ] || fail "long job: the record must be removed"
+reached "long job" "gh:LIST"
+invariant "long job"
 # B-E11: docker stop は成功するが、次の docker ps はまだ動いていると返す -> 止まったと確かめるまで止め直す
 reset
 orphan "$n1" 7
@@ -2009,7 +2028,7 @@ expect_rc 1 B-E18
 out_has B-E18 "$(unconfirmed_line "$n1")"
 out_has B-E18 "$(stopped_line "$n2")"
 out_has B-E18 "$n2 の後片付けを済ませました"
-out_has B-E24 "$n3 の後片付けを済ませました"
+out_has B-E24 "$n3 は名前で見つからず、作ってから 10 分たっているので、記録を外しました"
 [ -e "$state/$n1.json" ] && [ ! -e "$state/$n2.json" ] && [ ! -e "$state/$n3.json" ] ||
   fail "B-E18: only the record of the container that could not be stopped may be kept"
 [ -e "$tmp/docker/running-$n1" ] && [ ! -e "$tmp/docker/running-$n2" ] || fail "B-E18: n2 must be stopped even after n1 used up its deadline"
