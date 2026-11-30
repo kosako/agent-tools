@@ -1878,6 +1878,39 @@ out_has B-E13 "$(maybe_alive_line "$n1")"
 reached B-E13 docker:kill "gh:DELETE 7"
 invariant B-E13
 converge B-E13
+# B-E13 delete (review の round 2 で足した組): 止まったと確かめられず、登録の DELETE も失敗する -> 2 つを別の行で出し (D7)、
+# 登録と記録を残して exit 1
+reset
+orphan "$n1" 7
+printf '99\n' > "$tmp/docker/stop-fail"
+printf 'fail\n' > "$tmp/gh/mode-delete"
+run_short_cleanup
+expect_rc 1 "B-E13 delete"
+out_has "B-E13 delete" "$(unconfirmed_line "$n1")"
+out_has "B-E13 delete" "$n1 は runner の登録を消せませんでした"
+[ -e "$state/$n1.json" ] && [ -e "$tmp/gh/runners/7" ] || fail "B-E13 delete: the record and the registration must be kept"
+reached "B-E13 delete" docker:kill "gh:DELETE-MODE fail"
+invariant "B-E13 delete"
+converge "B-E13 delete"
+# lock fails (review の round 2 で足した組): 記録の lock を確かめられない (flock が失敗する) -> 扱わずに残し、そう出して exit 1。
+# docker と gh は呼ばない
+reset
+orphan "$n1" 7
+rc=0
+env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
+  GH_REPO= GH_HOST= "$real_ruby" -e '
+  load ARGV[0]
+  File.prepend(Module.new do
+    def flock(*)
+      raise Errno::ENOLCK
+    end
+  end)
+  exit CiRunner.main(["cleanup"])
+' -- "$src" > "$tmp/out" 2> "$tmp/err" < /dev/null || rc=$?
+expect_rc 1 "lock fails"
+out_has "lock fails" "$n1 は記録の lock を確かめられないので残します"
+[ -e "$state/$n1.json" ] && [ -e "$tmp/gh/runners/7" ] || fail "lock fails: the record and the registration must be kept"
+[ "$(calls "$tmp/docker")" -eq 0 ] && [ "$(calls "$tmp/gh")" -eq 0 ] || fail "lock fails: docker and gh must not be called"
 # B-E14: docker stop が返らない -> 子の期限で切り、止める期限のうちに exit 1 で戻る
 reset
 orphan "$n1" 7
@@ -1968,7 +2001,7 @@ printf 'fail\n' > "$tmp/gh/mode-delete"
 run_short_cleanup
 expect_rc 1 B-E19
 out_has B-E19 "$(stopped_line "$n1")"
-out_has B-E19 "$n1 の後片付けができませんでした"
+out_has B-E19 "$n1 は runner の登録を消せませんでした"
 [ -e "$state/$n1.json" ] && [ -e "$tmp/gh/runners/7" ] && [ ! -e "$tmp/docker/running-$n1" ] ||
   fail "B-E19: the record and the registration must be kept after a failed DELETE"
 invariant B-E19

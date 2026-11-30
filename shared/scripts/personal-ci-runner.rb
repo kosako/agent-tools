@@ -706,6 +706,15 @@ module CiRunner
           out.puts "#{label} は container が動いているかもしれないので、記録を残します (後の cleanup が続きをします)"
           ok = false
         end
+      when :kept_failed
+        out.puts "#{label} は runner の登録を消せませんでした (一覧か DELETE の失敗。記録を残します)"
+        ok = false
+      when :kept_record
+        out.puts "#{label} は runner の登録を消しましたが、記録を外せませんでした"
+        ok = false
+      when :lock_failed
+        out.puts "#{label} は記録の lock を確かめられないので残します"
+        ok = false
       else
         out.puts "#{label} の後片付けができませんでした"
         ok = false
@@ -728,7 +737,7 @@ module CiRunner
   # 記録を 1 回だけ開き (symlink は開かない)、その descriptor で中身を読んで、lock を待たずに試す。lock を取れたら、path が
   # まだ同じ file を指すかを確かめてから block を呼ぶ (記録は置いた後に書き換えないので、読んだ中身はその file のもの)。
   # 戻り値: [結果, 記録]。結果は :gone (開く前に無くなった・別の file に替わった) / :unreadable (開けない・形の違う記録) /
-  # :busy (持ち主の once か別の cleanup が lock を持つ) / :kept_failed (lock を確かめられない) / block の値。
+  # :busy (持ち主の once か別の cleanup が lock を持つ) / :lock_failed (lock を確かめられない) / block の値。
   def with_record(path)
     file = begin
       File.open(path, File::RDONLY | File::NOFOLLOW)
@@ -744,14 +753,14 @@ module CiRunner
       locked = begin
         file.flock(File::LOCK_EX | File::LOCK_NB)
       rescue SystemCallError
-        return [:kept_failed, record]
+        return [:lock_failed, record]
       end
       return [:busy, record] unless locked
 
       same = begin
         same_file?(file, path)
       rescue SystemCallError
-        return [:kept_failed, record]
+        return [:lock_failed, record]
       end
       return [:gone, record] unless same
 
