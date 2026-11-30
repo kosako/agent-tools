@@ -80,8 +80,10 @@
   末尾の `\r` は、行の終わりにあるときだけ除く。BOM で始まる file、大文字の `Bash`、`bash5` は bash としない。shebang の
   interpreter の path は使わず (`#!/opt/homebrew/bin/bash` も固定の `/bin/bash` で読む)、判定にだけ使う。
 - **読み方 (#821)**: 先頭は、既定を走らせると決めた後 (宣言が一致せず、止める設定が無く、実 path が repo root の中) だけ
-  読む。実 path を symlink を辿らず (`O_NOFOLLOW`)、止まらない形 (`O_NONBLOCK`) で開き、開いた descriptor で regular file と
-  確かめてから読む。開けない、regular file でない、読めないときは sh の扱い。読んだ byte は出力に出さない。
+  読む。repo root の中と確かめた実 path を引き直さず、symlink を辿らず (`O_NOFOLLOW`)、止まらない形 (`O_NONBLOCK`) で開き、
+  開いた descriptor で regular file と確かめてから、256 byte まで読む (先が続くかは descriptor の size で知る)。開けない、
+  regular file でない、読めないときは sh の扱い。NUL を含む語のような形の違う shebang も、例外を出さずに sh の扱いにする。
+  読んだ byte は出力に出さない。
 - **守る性質**: repo の中の file と設定は、既定の command と interpreter を変えない。既定の check は PATH から新しく
   実行 file を引かない。既定の check は、編集した file の中身を実行しない (`ruby -c` は `BEGIN` を、`sh -n` は command も
   here document の中の command substitution も実行しない。`bash -n` は、env の `BASH_ENV` が指す file も、here document の中の

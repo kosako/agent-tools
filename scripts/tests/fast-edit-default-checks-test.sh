@@ -366,10 +366,10 @@ ruby -e '
   load ARGV[0]
   file = File.realpath(ARGV[1])
   abort "R4: root_prefix(\"/\") must be \"/\"" unless FastEditCheck.root_prefix("/") == "/"
-  abort "R4: a file under / must be inside the root /" unless FastEditCheck.inside_root?(file, "/")
+  abort "R4: a file under / must be inside the root /" unless FastEditCheck.real_inside_root(file, "/") == file
   label = FastEditCheck.relative_label(file, "/")
   abort "R4: the label under / must not start with /: #{label}" if label.start_with?("/")
-  abort "R4: a file must not be inside an unrelated root" if FastEditCheck.inside_root?(file, File.realpath(ARGV[2]))
+  abort "R4: a file must not be inside an unrelated root" unless FastEditCheck.real_inside_root(file, File.realpath(ARGV[2])).nil?
 ' -- "$edit_src" "$plain/good.rb" "$tmp/loose" || fail "R4: root / must be handled"
 
 # ---- P1: PATH の git と ruby (E27) ------------------------------------------------------
@@ -559,7 +559,8 @@ out=$(edit_payload "$plain/procsub.sh" | env PATH="$fake_bin:$PATH" AGENT_TOOLS_
 assert_silent "$out" "T30"
 last_sr_has "$(bash_line "$plain/procsub.sh")" T30
 [ ! -e "$tmp/fake-bash.log" ] || fail "T30: the default must not run bash from PATH: $(cat "$tmp/fake-bash.log")"
-# D5: 先頭は、止まらない形で開き、regular file と確かめてから読む (FIFO・directory は bash としない。symlink は実 path で読む)
+# D5: 先頭は、確かめた実 path を引き直さずに開き、止まらない形で、regular file と確かめてから読む (FIFO・directory は bash と
+# しない。symlink は呼ぶ側が渡す実 path で読み、link の path を渡されても辿らない)
 mkfifo "$tmp/fifo.sh"
 ruby -e '
   load ARGV[0]
@@ -567,7 +568,8 @@ ruby -e '
   abort "D5: a FIFO must not count as bash" if FastEditCheck.bash_shebang?(ARGV[1])
   abort "D5: reading a FIFO must not block" if Process.clock_gettime(Process::CLOCK_MONOTONIC) - t > 2
   abort "D5: a directory must not count as bash" if FastEditCheck.bash_shebang?(ARGV[2])
-  abort "D5: a symlink to a bash file must be read through its real path" unless FastEditCheck.bash_shebang?(ARGV[3])
+  abort "D5: the real path of a bash file must count as bash" unless FastEditCheck.bash_shebang?(File.realpath(ARGV[3]))
+  abort "D5: a link path must not be followed (the caller passes the checked real path)" if FastEditCheck.bash_shebang?(ARGV[3])
   abort "D5: a missing file must not count as bash" if FastEditCheck.bash_shebang?(ARGV[4])
   # 書き手が bash の shebang を書き込んだ FIFO も、regular file でないので bash としない (読めば bash に見える形)
   hold = File.open(ARGV[1], File::RDONLY | File::NONBLOCK)
@@ -578,6 +580,83 @@ ruby -e '
   writer.close
   hold.close
 ' -- "$edit_src" "$tmp/fifo.sh" "$tmp" "$plain/link-bash.sh" "$tmp/no-such.sh" || fail "D5: how the head is read"
+# D5 (review の round 1): 読むのは 256 byte まで (先が続くかは descriptor の size で知る)
+ruby -e '
+  load ARGV[0]
+  path = ARGV[1]
+  File.binwrite(path, "#!/bin/bash " + "x" * 2000 + "\n")
+  sizes = []
+  File.singleton_class.send(:alias_method, :orig_open, :open)
+  File.define_singleton_method(:open) do |*a, &blk|
+    orig_open(*a) do |io|
+      io.define_singleton_method(:read) { |n = nil, *rest| sizes << n; super(n, *rest) }
+      blk.call(io)
+    end
+  end
+  abort "D5 size: a long bash shebang line must count as bash" unless FastEditCheck.bash_shebang?(File.realpath(path))
+  abort "D5 size: must read at most 256 bytes, read #{sizes.inspect}" unless sizes == [256]
+' -- "$edit_src" "$plain/long-bash.sh" || fail "D5 size: the head is read up to 256 bytes"
+
+# must (review の round 1): shebang の語に NUL byte があっても例外を出さず、sh の扱いにして検査を続ける。同じ apply_patch
+# の後ろの file も検査する
+ruby -e '
+  load ARGV[0]
+  ["#!/bin/ba\0sh\n", "#!/usr/bin/env ba\0sh\n", "#!\0\n", "#!/usr/bin/env -S\0 bash\n"].each do |head|
+    got = FastEditCheck.shebang_names_bash?(head, false)
+    abort "NUL: #{head.inspect} must not count as bash" unless got == false
+  end
+' -- "$edit_src" || fail "NUL: the classifier must not raise on NUL"
+printf '#!/bin/ba\000sh\necho ok\n' > "$plain/nul.sh"
+printf 'def broken(\n' > "$plain/after-nul.rb"
+patch=$(printf '*** Begin Patch\n*** Add File: nul.sh\n+echo ok\n*** Add File: after-nul.rb\n+def broken(\n*** End Patch\n')
+before=$(sr_count)
+out=$(patch_payload "$plain" "$patch" "$(printf 'Exit code: 0\nOutput:\nSuccess.')" | run_hook "$no_config") \
+  || fail "NUL: hook must exit 0"
+[ "$(sr_count)" -eq $((before + 2)) ] || fail "NUL: both files must be checked: $(tail -n 3 "$sr_log")"
+grep -F -e "$(sh_line "$plain/nul.sh")" "$sr_log" >/dev/null || fail "NUL: the file with NUL must be checked with /bin/sh -n"
+assert_has "$out" "after-nul.rb への編集が check に失敗しました" "NUL"
+
+# T24 (review の round 1): .sh という名前の FIFO は、今の対象の選び方で対象外 (先頭も読まず、check も起動しない)
+mkfifo "$plain/fifo.sh"
+before=$(sr_count)
+out=$(run_edit "$plain/fifo.sh" "$no_config") || fail "T24: hook must exit 0"
+assert_silent "$out" "T24"
+[ "$(sr_count)" -eq "$before" ] || fail "T24: a FIFO must not start a check"
+rm -f "$plain/fifo.sh"
+# T23 (review の round 1): repo の外を指す .sh の symlink -> 既定を起動しない
+printf '#!/bin/bash\nif true; then\n' > "$tmp/outside-bash.sh"
+ln -s "$tmp/outside-bash.sh" "$plain/out-link.sh"
+before=$(sr_count)
+out=$(run_edit "$plain/out-link.sh" "$no_config") || fail "T23: hook must exit 0"
+assert_silent "$out" "T23"
+[ "$(sr_count)" -eq "$before" ] || fail "T23: a link out of the repo must not start a check"
+# T23・T26・T27 (review の round 1): 先頭を読むのは、既定を走らせると決めた後だけ。hook を同じ process で動かし、先頭を読む
+# helper の呼び出しを記録する (配備の写しを load して、同じ dir の safe-run を使う)。正しい .sh では 1 回、確かめた実 path で
+# 呼ぶ (対照)。repo の外を指す link、宣言が一致する file、既定を止めた repo、.rb では呼ばない
+ruby -rjson -rstringio -e '
+  load ARGV[0]
+  calls = []
+  FastEditCheck.define_singleton_method(:bash_shebang?) { |real| calls << real; false }
+  edit = lambda do |file, conf|
+    calls.clear
+    ENV["AGENT_TOOLS_CHECKS_CONFIG"] = conf
+    $stdin = StringIO.new(JSON.generate("hook_event_name" => "PostToolUse", "tool_name" => "Write",
+                                        "tool_input" => { "file_path" => file }))
+    saved = $stdout
+    $stdout = StringIO.new
+    FastEditCheck.run
+    $stdout = saved
+    calls.dup
+  end
+  procsub, no_config, out_link, decl, off, good_rb, procsub_real = ARGV[1..]
+  got = edit.call(procsub, no_config)
+  abort "read: the head must be read once with the checked real path, got #{got.inspect}" unless got == [procsub_real]
+  { "T23" => [out_link, no_config], "T26" => [procsub, decl], "T27" => [procsub, off], "rb" => [good_rb, no_config] }.each do |id, (file, conf)|
+    got = edit.call(file, conf)
+    abort "#{id}: the head must not be read, got #{got.inspect}" unless got.empty?
+  end
+' -- "$hook" "$plain/procsub.sh" "$no_config" "$plain/out-link.sh" "$tmp/d821-decl.json" "$tmp/d821-off.json" \
+  "$plain/good.rb" "$plain_real/procsub.sh" || fail "read: when the head is read"
 
 # X04: 設定はあるが、どの repo の entry にも当たらない .txt -> 何も起動しない (repo root の探索は process を使わない)
 write_json "$tmp/other.json" '{ ARGV[1] => { "edit_checks" => [{ "name" => "any", "pattern" => ".", "command" => [ARGV[2]] }] } }' \

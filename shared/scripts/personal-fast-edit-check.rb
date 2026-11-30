@@ -492,36 +492,38 @@ module FastEditCheck
     DEFAULT_EDIT_CHECKS.select { |d| d[:pattern].match?(file) }.map { |d| d[:check] }
   end
 
-  # sh の既定は、shebang が bash の file では bash の既定に替える (#821)。既定を走らせると決めた後だけ呼ぶ (宣言が
-  # 一致する file、止めた repo、repo の外を指す file の先頭は読まない)。
-  def default_for(check, file)
-    check.equal?(SH_DEFAULT) && bash_shebang?(file) ? BASH_DEFAULT : check
+  # sh の既定は、shebang が bash の file では bash の既定に替える (#821)。real は、repo root の中と確かめた実 path
+  # (real_inside_root の値)。既定を走らせると決めた後だけ呼ぶ (宣言が一致する file、止めた repo、repo の外を指す file の
+  # 先頭は読まない)。
+  def default_for(check, real)
+    check.equal?(SH_DEFAULT) && bash_shebang?(real) ? BASH_DEFAULT : check
   end
 
-  # file の先頭の shebang が bash を指すか。実 path を symlink を辿らず、止まらない形 (O_NONBLOCK) で開き、開いた
-  # descriptor で regular file と確かめてから、SHEBANG_BYTES まで読む (1 byte 多く読み、先が続くかを知る)。開けない、
-  # regular file でない、読めないときは false (sh の扱い)。読んだ byte は判定にだけ使い、出力に出さない。
-  def bash_shebang?(file)
-    head = File.open(File.realpath(file), File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
-      return false unless f.stat.file?
+  # 確かめた実 path の先頭の shebang が bash を指すか。実 path を引き直さず、symlink を辿らず (O_NOFOLLOW)、止まらない
+  # 形 (O_NONBLOCK) で開き、開いた descriptor で regular file と確かめてから、SHEBANG_BYTES まで読む (先が続くかは
+  # descriptor の size で知る)。開けない、regular file でない、読めないときは false (sh の扱い)。読んだ byte は判定にだけ
+  # 使い、出力に出さない。
+  def bash_shebang?(real)
+    head, continues = File.open(real, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
+      stat = f.stat
+      return false unless stat.file?
 
-      f.read(SHEBANG_BYTES + 1) || ""
+      [f.read(SHEBANG_BYTES) || "", stat.size > SHEBANG_BYTES]
     end
-    shebang_names_bash?(head)
+    shebang_names_bash?(head, continues)
   rescue SystemCallError, IOError
     false
   end
 
-  # 先頭の byte 列の最初の行が、bash を起動する shebang か。区切りは space と tab。`#!` の後の最初の語の basename が
-  # bash なら true。env なら、NAME=value の語と値を取らない option (ENV_FLAGS) を飛ばした最初の語の basename が bash
-  # なら true で、ほかの option が先に来れば false (値を取る option の値を command と読まない)。先頭の SHEBANG_BYTES に
-  # 改行が無く file が続くときは、切れた最後の語を使わない。末尾の \r は、行の終わりにあるときだけ除く。
-  def shebang_names_bash?(head)
-    head = head.b
+  # 先頭の byte 列 (SHEBANG_BYTES まで) の最初の行が、bash を起動する shebang か。continues は、file がその先に続くか。
+  # 区切りは space と tab。`#!` の後の最初の語の basename が bash なら true。env なら、NAME=value の語と値を取らない
+  # option (ENV_FLAGS) を飛ばした最初の語の basename が bash なら true で、ほかの option が先に来れば false (値を取る
+  # option の値を command と読まない)。改行が無く file が続くときは、切れた最後の語を使わない。末尾の \r は、行の
+  # 終わりにあるときだけ除く。basename は最後の "/" の後ろで、File.basename を使わない (NUL を含む語で例外を出さない)。
+  def shebang_names_bash?(head, continues)
+    head = head.b.byteslice(0, SHEBANG_BYTES)
     return false unless head.start_with?("#!")
 
-    continues = head.bytesize > SHEBANG_BYTES
-    head = head.byteslice(0, SHEBANG_BYTES)
     newline = head.index("\n")
     line = newline ? head.byteslice(0, newline) : head
     truncated = newline.nil? && continues
@@ -530,14 +532,15 @@ module FastEditCheck
     words.pop if truncated && !line.end_with?(" ", "\t")
     interpreter = words.shift
     return false if interpreter.nil?
-    return true if File.basename(interpreter) == "bash"
-    return false unless File.basename(interpreter) == "env"
+    name = interpreter.rpartition("/").last
+    return true if name == "bash"
+    return false unless name == "env"
 
     words.each do |word|
       next if ENV_FLAGS.include?(word) || (!word.start_with?("-") && word.include?("="))
       return false if word.start_with?("-")
 
-      return File.basename(word) == "bash"
+      return word.rpartition("/").last == "bash"
     end
     false
   end
@@ -554,11 +557,14 @@ module FastEditCheck
     end
   end
 
-  # file の実 path (link の参照先) が repo root の中にあるか。repo の外を指す link には既定を走らせない。
-  def inside_root?(file, repo_root)
-    File.realpath(file).start_with?(root_prefix(repo_root))
+  # file の実 path (link の参照先) が repo root の中にあれば、その実 path を返す (無ければ nil)。repo の外を指す link には
+  # 既定を走らせない。既定の check の shebang は、この値を引き直さずに読む (確かめた後に link の参照先が替わっても、
+  # repo の外を読まない。#821)。
+  def real_inside_root(file, repo_root)
+    real = File.realpath(file)
+    real.start_with?(root_prefix(repo_root)) ? real : nil
   rescue SystemCallError
-    false
+    nil
   end
 
   # repo root の下の path の接頭辞。root が "/" のときに "//" にしない (#814 review)。
@@ -639,8 +645,9 @@ module FastEditCheck
         reported_flag_errors[repo_root] = true
       end
       # 有効な宣言が file に一致すれば、宣言が既定に代わる。一致しなければ既定を走らせる (止める設定が無ければ)
-      if checks.empty? && !defaults.empty? && global_on && entry_on && inside_root?(file, repo_root)
-        checks = defaults.map { |c| default_for(c, file) }
+      if checks.empty? && !defaults.empty? && global_on && entry_on
+        real = real_inside_root(file, repo_root)
+        checks = defaults.map { |c| default_for(c, real) } if real
       end
 
       results = checks.map { |c| run_check(c, file, repo_root, budget_deadline) }
