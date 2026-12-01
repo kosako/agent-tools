@@ -1016,10 +1016,11 @@ module CodexWorkerRun
       result = json(command(["gh", "repo", "view", "--json", "nameWithOwner"], "destination"), "destination")
       @slug = result.is_a?(Hash) && result["nameWithOwner"]
       stop("destination") unless @slug.is_a?(String) && @slug.match?(%r{\A[\w.-]+/[\w.-]+\z}) && !@slug.start_with?("-")
-      url = command(git(@repo, "remote", "get-url", "--push", "origin"), "destination").chomp
+      push_urls = command(git(@repo, "remote", "get-url", "--push", "--all", "origin"), "destination").lines.map(&:chomp)
       host = "github.com"
       urls = ["https://" + host + "/#{@slug}", "git@" + host + ":#{@slug}", "ssh://git@" + host + "/#{@slug}"]
-      stop("destination") unless urls.flat_map { |u| [u, u + ".git"] }.include?(url)
+      allowed = urls.flat_map { |u| [u, u + ".git"] }
+      stop("destination") if push_urls.empty? || !push_urls.all? { |url| allowed.include?(url) }
     end
 
     def personal_project?

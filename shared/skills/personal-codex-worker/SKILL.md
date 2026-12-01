@@ -244,7 +244,7 @@ exit 3 は指摘を読んで直すか、理由を持って `--style-reviewed` �
 依頼の誤字を直しただけでも止まる。記録を手で作らず、`docs/codex-worker-run.md` の「依頼の照合」に従う。
 `check` が snapshot、fetch、全 commit の Codex trailer、merge commit の不在を検査する。
 累積差分・各 commit の差分・全 message・branch 名・題名と本文を public-safety gate に通す。
-公開先の slug と origin の push URL も照合する。別の base で検査を代えない。
+公開先の slug と origin の push URL をすべて照合する。別の base で検査を代えない。
 
 `check` は題名と本文を `personal-ja-style-check --stdin --json` に通す。
 文体の指摘は直すか、そのままにする理由を持つ。個人 project では目印の検査も `check` が行う。
@@ -309,7 +309,7 @@ packet を更新して返却した時点でこの skill は完了。review / mer
 最初に `GH_REPO` が空であることを確かめる (`[ -z "${GH_REPO-}" ]`)。空でなければ何も作らず
 `Blocked at: cleanup` で止める。`Reason` は「`GH_REPO` が空でない」、`Next step` は「`GH_REPO` を外して起動し直す」。
 gh の command ごとに向く repo が分かれうるため (§1)。PR の確認の前に `LAUNCH.md` §11 で main の slug と
-origin の push URL を照合し、確かめた slug を `gh pr view` の `--repo` に渡す。失敗・不一致も `Blocked at: cleanup`。
+origin の push URL をすべて照合し、確かめた slug を `gh pr view` の `--repo` に渡す。失敗・不一致も `Blocked at: cleanup`。
 
 人が後始末を明示したとき (「モード」) だけ、`done` の packet の worker の tab を閉じ、clone を退避先へ移します。
 手順は `LAUNCH.md` §11。packet は書きません (`done` の後も `last_run` を残す。`docs/agent-packets.md`)。clone は

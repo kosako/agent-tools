@@ -624,7 +624,7 @@ personal-codex-worker-run check --repo <main worktree の root> --issue <N> --ti
 | merge-commits | public-safety | `merge-commit` / `publish-material`: merge commit の有無 |
 | style | public-safety | `style`: 文体検査の実行または応答の失敗 |
 | publish-gate | public-safety | `publish-material` / `publish-gate` / `gate-warning`: 公開する材料と gate |
-| destination | public-safety | `destination`: slug と origin の push URL |
+| destination | public-safety | `destination`: slug と origin の push URL すべて |
 | marker | public-safety | `marker`: 個人 project の PR の目印 |
 | packet-again | launch-record | `packet-check` / `packet-list` / `check-record` / `request-changed` / `request-unrecorded`: 返す直前に packet の段を繰り返し、回収した run と branch が始めと同じか |
 | clone-again | fetch | `snapshot-mismatch` / `clone-head` / `clone-dirty` / `clone-command`: 返す直前に、snapshot の照合と clone-state の段を繰り返す (検査の途中に残った process や人が clone を変えたら止まる) |
@@ -672,7 +672,7 @@ main の ref は、取り込み済みの tip に対して non-fast-forward に�
 objects を取り込む前に、clone だけにある OID へ main の ref を付け替えません。
 
 公開先は main で `gh repo view --json nameWithOwner` を読み、slug の形を確認します。
-origin の push URL は `LAUNCH.md` §9 の6形式のいずれかとの完全一致が必要です。
+origin の push URL はすべて `LAUNCH.md` §9 の6形式のいずれかとの完全一致が必要です。
 その後、`gh api user` と `gh api repos/<slug>` を GET で読みます。
 owner.type が `User` で、owner.login が認証 user の login と一致した場合だけ目印を検査します。
 目印には `personal-work-marker-check --kind pr --stdin` を使います。
