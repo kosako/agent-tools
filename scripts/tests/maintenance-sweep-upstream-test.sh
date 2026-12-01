@@ -59,12 +59,12 @@ def unique(units, name, errors)
   nil
 end
 
-def heading(body, name, errors)
+def heading(body, file, name, errors)
   level = name[/\A#+/].size
   found = MU.headings(body).select do |found_level, title|
     found_level == level && MU.squash(title) == MU.squash(name.sub(/\A#+\s+/, ""))
   end
-  unique(found, name, errors) ? MU.section(body, name) : nil
+  unique(found, "#{file} の#{name}", errors) ? MU.section(body, name) : nil
 end
 
 def item(section, key, name, errors)
@@ -86,11 +86,11 @@ def check(name, unit_name, unit, clause, errors, kind = :clause)
 end
 
 skill = read.call("SKILL.md")
-effects = heading(skill, "## 副作用と組み合わせ", errors)
+effects = heading(skill, "SKILL.md", "## 副作用と組み合わせ", errors)
 effect = item(effects, "副作用:", "SKILL.md の副作用の項目", errors)
-check("SKILL.md", "副作用の項目", effect, want["SKILL.md"][0], errors, :part)
+check("SKILL.md", "副作用の項目", effect, want["SKILL.md"][0], errors)
 
-step = heading(skill, "### 3. 監査する (単位ごと)", errors)
+step = heading(skill, "SKILL.md", "### 3. 監査する (単位ごと)", errors)
 intro = step && MU.lead(skill, "### 3. 監査する (単位ごと)")
 intro = intro.lines.take_while { |line| !line.match?(/\A-[ \t]+/) }.join if intro
 intro = unique(MU.plains(intro).select { |p| MU.squash(p).start_with?(MU.squash("監査の単位は")) },
@@ -99,24 +99,29 @@ want["SKILL.md"][1..2].each { |clause| check("SKILL.md", "手順 3 の導入段�
 upstream = item(step, "**`upstream` の単位**", "SKILL.md の手順 3 の upstream の項目", errors)
 want["SKILL.md"][3..8].each { |clause| check("SKILL.md", "手順 3 の upstream の項目", upstream, clause, errors) }
 
-modes = heading(skill, "## 発火とモード", errors)
+modes = heading(skill, "SKILL.md", "## 発火とモード", errors)
 existing = item(modes, "**既存の監査結果から始める**", "SKILL.md の既存の監査結果の項目", errors)
 resume = item(modes, "**中断した run を再開する**", "SKILL.md の中断した run の項目", errors)
 check("SKILL.md", "既存の監査結果の項目", existing, want["SKILL.md"][9], errors)
 check("SKILL.md", "中断した run の項目", resume, want["SKILL.md"][10], errors)
 
-stop = heading(skill, "## 停止と縮小", errors)
-row = unique(MU.rows(stop).select { |r| MU.squash(r).start_with?(MU.squash("| 参照元を確かめられない")) },
-             "SKILL.md の参照元を確かめられない表の行", errors) if stop
+stop = heading(skill, "SKILL.md", "## 停止と縮小", errors)
+table = unique(MU.paragraphs(stop).select do |p|
+  lines = p.lines.reject { |line| line.strip.empty? }
+  MU.squash(lines[0].to_s) == MU.squash("| 状況 | 動き |") &&
+    MU.squash(lines[1].to_s) == MU.squash("| --- | --- |")
+end, "SKILL.md の停止と縮小の表", errors) if stop
+row = unique(MU.rows(table).select { |r| MU.squash(r).start_with?(MU.squash("| 参照元を確かめられない")) },
+             "SKILL.md の参照元を確かめられない表の行", errors) if table
 check("SKILL.md", "参照元を確かめられない表の行", row, want["SKILL.md"][11], errors, :row)
 
 refute = read.call("REFUTE.md")
-codex = heading(refute, "## 検証役が Codex のとき", errors)
+codex = heading(refute, "REFUTE.md", "## 検証役が Codex のとき", errors)
 refute_item = item(codex, "`upstream` の単位の所見", "REFUTE.md の upstream の項目", errors)
 check("REFUTE.md", "upstream の項目", refute_item, want["REFUTE.md"][0], errors)
 
 record = read.call("RECORD.md")
-state = heading(record, "## local の state", errors)
+state = heading(record, "RECORD.md", "## local の state", errors)
 tree = MU.block_after(record, "## local の state") if state
 tree = unique(tree && tree[0] == "text" && tree[1].start_with?("${XDG_STATE_HOME") ? [tree[1]] : [],
               "RECORD.md の local の state の tree block", errors) if state
@@ -125,17 +130,17 @@ upstream_state = item(state, "`upstream` の単位 (`SKILL.md` 手順 3。HEAD �
                       "RECORD.md の local の state の upstream の項目", errors)
 want["RECORD.md"][1..2].each { |clause| check("RECORD.md", "local の state の upstream の項目", upstream_state, clause, errors) }
 
-issues = heading(record, "## 所見の Issue", errors)
+issues = heading(record, "RECORD.md", "## 所見の Issue", errors)
 upstream_issue = item(issues, "`upstream` の単位の所見 (`SKILL.md` 手順 3) は反証にかけないので",
                       "RECORD.md の所見の Issue の upstream の項目", errors)
 want["RECORD.md"][3..4].each { |clause| check("RECORD.md", "所見の Issue の upstream の項目", upstream_issue, clause, errors, :part) }
 
 budget = read.call("BUDGET.md")
-presets = heading(budget, "## プリセット", errors)
+presets = heading(budget, "BUDGET.md", "## プリセット", errors)
 preset = item(presets, "どのプリセットにも、AI を使わない `ci` の単位が",
               "BUDGET.md のプリセットの ci の項目", errors)
 check("BUDGET.md", "プリセットの ci の項目", preset, want["BUDGET.md"][0], errors)
-stopping = heading(budget, "## 単位の終わりの読み直しと停止", errors)
+stopping = heading(budget, "BUDGET.md", "## 単位の終わりの読み直しと停止", errors)
 weekly = item(stopping, "週の値が有効で", "BUDGET.md の週の値の項目", errors)
 check("BUDGET.md", "週の値の項目", weekly, want["BUDGET.md"][1], errors, :part)
 
