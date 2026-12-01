@@ -27,9 +27,9 @@ usage: personal-merged-branch-cleanup [--remote] [--dry-run] <branch>...
 | default branch でない | `default-branch` |
 | どの worktree でも checkout されていない | `checked-out` |
 | `--remote` のとき、local と remote の両方にあれば OID が同じ | `remote-differs` |
-| 同じ repo を head にした同じ名前の merged の PR がある (fork の PR と `mergedAt` の無い PR は数えない) | `no-merged-pr` |
-| その PR の head の OID が tip と一致する | `tip-is-not-merged-head` |
-| その PR の base が default branch である (stacked の親に入っただけの branch は消さない) | `base-is-not-default-branch` |
+| 同じ repo を head にした同じ名前の merged の PR がある (fork の PR と `mergedAt` の無い PR は数えない。一覧が上限未満のときだけ拒否する) | `no-merged-pr` |
+| その PR の head の OID が tip と一致する (一覧が上限未満のときだけ拒否する) | `tip-is-not-merged-head` |
+| その PR の base が default branch である (stacked の親に入っただけの branch は消さない。一覧が上限未満のときだけ拒否する) | `base-is-not-default-branch` |
 
 読む URL の形は `https://github.com/<owner>/<repo>`、`git@github.com:<owner>/<repo>`、`ssh://git@github.com/<owner>/<repo>` (末尾の `.git`
 と `/` は省略可) だけです。userinfo・port・query・fragment のある URL、ssh の host の別名、名前を変えた repo の古い URL では止まります。
@@ -60,7 +60,7 @@ branch 名、PR の番号、閉じた表の label だけで、gh と git の std
 | --- | --- |
 | 0 | すべて消した (`--dry-run` なら消せる)、または消す branch が無い |
 | 1 | 消さなかった branch がある (ほかの branch は処理する) |
-| 2 | usage の誤り、gh か git の失敗、判定できない (応答の形が外れる、origin の URL を読めない) |
+| 2 | usage の誤り、gh か git の失敗、判定できない (応答の形が外れる、origin の URL を読めない、PR 一覧が上限に届き条件に合う PR を確かめられない) |
 
 branch 名は `\A[A-Za-z0-9][A-Za-z0-9._/-]*\z` に合い、`git check-ref-format` を通るものだけを受けます。`@{-1}` のような省略形は
 受けません。
