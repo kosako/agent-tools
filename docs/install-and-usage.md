@@ -22,7 +22,7 @@
   `personal-pr-merge-wait`・`personal-merge-preflight`・`personal-merged-branch-cleanup`・`personal-ci-runner`・
   `personal-codex-worker-run` (check のときだけ)、`codex` を起動するのは
   `personal-codex-worker-preflight` (通常の preflight。`--verify-git-snapshot` 以外)・
-  `personal-codex-launch` (launch のときだけ) です。`personal-ci-runner` は `docker` も起動します ([ci-runner.md](ci-runner.md))。`personal-usage-reader` は、設定 file (`usage-reader.json`) に書かれた実行ファイルを
+  `personal-codex-launch` (launch のときだけ)・`personal-codex-worker-run` (launch / retry-empty のときだけ) です。`personal-ci-runner` は `docker` も起動します ([ci-runner.md](ci-runner.md))。`personal-usage-reader` は、設定 file (`usage-reader.json`) に書かれた実行ファイルを
   起動します (依存はその実行ファイル次第。設定 file を置かない machine では読み取り口なしになる。[boundary-with-dotfiles.md](boundary-with-dotfiles.md)
   「残量の読み取り口の設定 (#385)」)。
 - `gh`(GitHub CLI)は repository へ変更を出す (Issue / PR)とき、および `probe-credential-isolation.sh` と、
