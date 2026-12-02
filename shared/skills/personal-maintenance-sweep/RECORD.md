@@ -304,6 +304,7 @@ ${XDG_STATE_HOME:-$HOME/.local/state}/agent-tools/maintenance-sweep/<owner>/<rep
 
 `codex-run` と `refute-run` (使い切りの run では `batches/<k>/<j>/refute-run`) は、再開で Codex を起動し直す前に読みます (`SKILL.md` の「中断した run を再開する」)。
 記録した run dir に `done.txt` が無ければ、Codex がまだ動いているとして起動し直しません。
+`pane_id` が null の場合だけ、下の規則で未起動を確かめます。
 
 配備済みの `personal-codex-launch` で起動するとき (#672) は、run dir の名前を script が決めます。起動の前に記録する
 のは、その起動だけに使う新しい directory (例: `units/<n>/codex-<連番>/`。反証は run dir の下の `refute-<連番>/`) の
@@ -317,7 +318,8 @@ ${XDG_STATE_HOME:-$HOME/.local/state}/agent-tools/maintenance-sweep/<owner>/<rep
   記録して、起動し直してよい場合です。
 - `launch.json` の `pane_id` が null の run dir は、pane を作る前に止まった run です (`launch-path` で止まった、または
   中断した)。人が run script を走らせていなければ Codex は動いていませんが、`done.txt` の有無は同じく `collect` で
-  確かめます。
+  確かめます。`collect` が `RUNNING` を返したら、人に run script を走らせたか確かめます。走らせていなければ、
+  新しい directory を記録して起動し直してよいです。走らせた、または分からないなら起動し直さず、人に返します。
 
 directory は作った時点で mode 700 にします (残量の数字と、public にしない所見を含むため)。
 
