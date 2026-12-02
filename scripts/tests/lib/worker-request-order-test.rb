@@ -144,7 +144,7 @@ module World
       when %w[rev-parse --git-common-dir] then ok(".git\n")
       when %w[config --path --get core.hooksPath] then ok(HOOKS + "\n")
       when %w[rev-parse --verify HEAD], %w[rev-parse --verify HEAD^{commit}] then ok(OID + "\n")
-      when %w[remote get-url --push origin] then ok("https://github.com/owner/project\n")
+      when %w[remote get-url --push --all origin] then ok("https://github.com/owner/project\n")
       else git_rest(rest)
       end
     end
