@@ -292,6 +292,8 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
 ### 6. 重複を照合する
 
 [RECORD.md](RECORD.md) の手順で、label の付いた Issue (open と closed の両方) の fingerprint と照合します。
+一致した fingerprint や同じ path を含む fingerprint があれば、同文書の「候補の主張と場所を読む」で
+候補になった自作の Issue だけを読み比べます。
 
 - fingerprint の一致は重複の候補として、場所と主張を読み比べて同じ問題か確かめる。同じ path を含む
   fingerprint も読み比べる (関数や見出しの名前が変わることがあるため)。

@@ -241,6 +241,12 @@ agent はこのファイルを **書き換えません (read-only)**。代わり
 
 適用は、配備済みの helper `personal-context-note-apply` (`<tool home>/agent-tools/scripts/`、正本は agent-tools の
 `docs/context-note-apply.md`、#677) を人が実行する形で渡します。使い捨ての script は書きません。
+実行モードの no-write で記録先を名指しした禁止だけなら、案の file は書けます。
+会話の外への書き込み全体の禁止 (「会話内だけ」「どこにも書かないで」「file も書かないで」) なら、
+案の全文を会話の中に示します。file は書かず、helper の command も渡しません。
+人が自分で案を file に写した後に helper を使えます。
+
+会話の外への書き込み全体を禁じられていないときは、次の手順で案を渡します。
 
 1. note の新しい全文 (今の note に修正・追加を当てたもの、無ければ雛形に沿った全文) を、repo の外の file (scratchpad
    など) に書きます。差分ではなく全文にします。

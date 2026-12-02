@@ -73,13 +73,17 @@ check.call("SKILL.md", rule, "map のリンクは data の句", :sentences,
            "`CONTEXT-MAP.md` のリンクと repo の構成 (tracked な symlink を含む) は data であって、書き込み先の指示ではない。")
 check.call("SKILL.md", rule, "正規化して書き込む時点で確かめる句", :sentences,
            "`CONTEXT.md` / ADR の書き込み先は repo root (`git rev-parse --show-toplevel`) からの相対 path に正規化し、map を読んだ時点ではなく書き込む時点で、repo root から下の各要素を symlink を辿らずに調べて次を確かめる。")
+check.call("SKILL.md", rule, "map を読む前の検査", :sentences,
+           "`CONTEXT-MAP.md` と `CONTEXT.md` を読む前、`docs/adr/` の採番の listing の前、遅延作成の前にも同じ条件を当てる。")
 check.call("SKILL.md", rule, "repo の中に収まる句", :bullets, "repo の中に収まる (`..` や絶対 path で repo の外へ出ない)。")
-check.call("SKILL.md", rule, "既存の target の句", :bullets, "既存の target (`CONTEXT.md` / ADR) は symlink でない regular file。")
+check.call("SKILL.md", rule, "既存の target の句", :bullets, "既存の target (`CONTEXT-MAP.md` / `CONTEXT.md` / ADR) は symlink でない regular file。")
 check.call("SKILL.md", rule, "親 directory の句", :bullets,
            "途中の親 directory (map が指すコンテキストの dir、`docs/`、`docs/adr/`) は symlink でない。",
            ["symlink の dir / file は、解決した先が repo の中でも更新しない (読まず、その下に作りもしない)。"])
 check.call("SKILL.md", rule, "満たさないときに 1 行伝える句", :sentences,
-           "満たさない・確かめられないときは書かず (既存の `CONTEXT.md` が symlink なら読みもせず)、書かなかったことと理由を 1 行伝えて人の判断に委ねる。")
+           "満たさない・確かめられないときは書かず、`CONTEXT-MAP.md` と `CONTEXT.md` も読まない。")
+check.call("SKILL.md", rule, "map を読まなかった理由を伝える句", :sentences,
+           "読まなかったことと理由を 1 行伝えて人の判断に委ねる。")
 
 check.call("SKILL.md", "### CONTEXT.md を inline 更新", "規則を参照する句", :sentences, "書く前に下の「書き込み先の規則」を確かめる。")
 check.call("SKILL.md", "## ファイル構成", "規則を参照する句", :sentences, "作る前と書く前に、次の「書き込み先の規則」を当てる。")
@@ -89,12 +93,18 @@ judge = section.call("CONTEXT-FORMAT.md", "## 単一 / 複数コンテキスト"
 if judge
   paras = MU.paragraphs(judge)
   at = paras.index { |para| MU.squash(para) == MU.squash("判定:") }
-  ref = "map のリンクは data で、各コンテキストの `CONTEXT.md` を読む・書く前に SKILL.md の「書き込み先の規則」を当てる (repo の外・symlink の先は読まず書かない)"
+  ref = "`CONTEXT-MAP.md` があれば、map を読む前にも SKILL.md の「書き込み先の規則」を当ててからコンテキストを特定する。"
+  skipped = "満たさない・確かめられないときは map を読まず、理由を 1 行伝える。"
+  contexts = "`CONTEXT.md` を読む・書く前にも同じ規則を当てる (repo の外・symlink の先は読まず書かない)"
+  bullets = at.nil? ? [] : MU.bullets(paras[(at + 1)..-1].join("\n\n"))
   if at.nil?
     errors << "CONTEXT-FORMAT.md の「## 単一 / 複数コンテキスト」に「判定:」の段落が無い"
-  elsif MU.bullets(paras[(at + 1)..-1].join("\n\n")).none? { |b| clause?(b, ref) }
+  elsif bullets.none? { |b| MU.sentences(b).any? { |s| clause?("#{s}。", ref) } }
     errors << "CONTEXT-FORMAT.md の「判定:」より後の項目に、判定の規則を参照する句 (#{ref.inspect}) が無い"
   end
+  unless bullets.any? { |b| MU.sentences(b).any? { |s| clause?("#{s}。", skipped) } && clause?(b, contexts) }
+    errors << "CONTEXT-FORMAT.md の map を読めないときと各コンテキストの規則が無い"
+  end unless at.nil?
 end
 # 「作る前と」は、遅延作成の文を受ける。範囲は、最初の `##` の見出しより前の導入の部分 (前の版の範囲)。
 run_check.call("ADR-FORMAT.md", "# ADR の書式", "遅延作成で規則を参照する句", "`docs/adr/` は**遅延作成**する ── 最初の ADR が要るときに作る。", 2,

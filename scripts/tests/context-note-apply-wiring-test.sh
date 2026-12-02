@@ -62,6 +62,14 @@ step4 = "### 4. 正本ファイル (`.agent-context.local.md`) への反映を�
 terms.call("#{handoff} の手順 4 の helper を渡す文", sentence.call(handoff, step4, "`personal-context-note-apply`"),
            ["配備済みの helper", "人が実行する形で渡します"])
 terms.call("#{handoff} の手順 4 の使い捨ての script の文", sentence.call(handoff, step4, "使い捨ての script"), ["書きません"])
+terms.call("#{handoff} の手順 4 の記録先を名指しした禁止", sentence.call(handoff, step4, "記録先を名指しした禁止だけなら"),
+           ["no-write", "案の file は書けます"])
+terms.call("#{handoff} の手順 4 の全体の禁止", sentence.call(handoff, step4, "会話の外への書き込み全体の禁止"),
+           ["会話内だけ", "どこにも書かないで", "file も書かないで"])
+terms.call("#{handoff} の手順 4 の案の提示", sentence.call(handoff, step4, "案の全文を会話の中に示します"),
+           ["会話の中"])
+terms.call("#{handoff} の手順 4 の file と command の禁止", sentence.call(handoff, step4, "helper の command も渡しません"),
+           ["file は書かず"])
 terms.call("#{handoff} の手順 4 の案の file の文", sentence.call(handoff, step4, "note の新しい全文"), ["repo の外の file", "書きます"])
 terms.call("#{handoff} の手順 4 の全文の文", sentence.call(handoff, step4, "差分ではなく"), ["全文にします"])
 terms.call("#{handoff} の手順 4 の command を渡す文", sentence.call(handoff, step4, "1 行の command"), ["helper を実行する", "人に渡します"])
