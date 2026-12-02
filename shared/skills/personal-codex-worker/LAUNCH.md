@@ -202,7 +202,13 @@ PR を作る前に止まった後の修正 round では、PR がまだ無いの�
 ```sh
 slug=$(cd "$main" && gh repo view --json nameWithOwner --jq .nameWithOwner) || exit 1
 ruby -e 's = ARGV.fetch(0); exit(s.match?(/\A[\w.-]+\/[\w.-]+\z/) && !s.start_with?("-") ? 0 : 1)' "$slug" || exit 1
-ruby -ropen3 -e 'main, slug = ARGV; output, _error, status = Open3.capture3("git", "-C", main, "remote", "get-url", "--push", "--all", "origin"); urls = output.lines.map(&:chomp); host = "github.com"; bases = ["https://#{host}/#{slug}", "git@#{host}:#{slug}", "ssh://git@#{host}/#{slug}"]; allowed = bases.flat_map { |url| [url, "#{url}.git"] }; exit(status.success? && !urls.empty? && urls.all? { |url| allowed.include?(url) } ? 0 : 1)' "$main" "$slug" || exit 1
+ruby -ropen3 -e 'main, slug = ARGV' \
+  -e 'output, _error, status = Open3.capture3("git", "-C", main, "remote", "get-url", "--push", "--all", "origin")' \
+  -e 'urls = output.lines.map(&:chomp)' \
+  -e 'host = "github.com"' \
+  -e 'bases = ["https://#{host}/#{slug}", "git@#{host}:#{slug}", "ssh://git@#{host}/#{slug}"]' \
+  -e 'allowed = bases.flat_map { |url| [url, "#{url}.git"] }' \
+  -e 'exit(status.success? && !urls.empty? && urls.all? { |url| allowed.include?(url) } ? 0 : 1)' "$main" "$slug" || exit 1
 ```
 
 ## 10. 人手 hand-off
