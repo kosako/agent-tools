@@ -344,6 +344,7 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
   ],
   "consumption": [ { "unit": 3, "tool": "codex", "window": "weekly", "before_used_pct": 9, "after_used_pct": 11 } ],
   "filed": [ { "number": 401, "fingerprint": "docs/onboarding.md#stale-script-count" } ],
+  "filing": [ { "fingerprint": "docs/install-and-usage.md#missing-connect", "intent": "create_issue" } ],
   "not_filed": [ { "fingerprint": "…", "reason": "duplicate #377" }, { "fingerprint": "…", "reason": "issue_cap" } ],
   "deferred": [ { "dimension": "test", "area": "." } ],
   "settings": { "checked_at": "2026-10-02T09:15:30+09:00", "exit": 1, "stdout": "<personal-repo-baseline --check の stdout>", "stderr": "" }
@@ -368,6 +369,13 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
   `stderr` に理由を書く。再開でかけ直したら上書きする。`stdout` は `units/<n>/result.json` に置く (確かめられずに所見なしで
   `done` にしたときは置かない)。所見は反証にかけないので、保存したら単位は `refuted` になる。消費は残さない。
 - 単位が終わるたびに書き直す。中断しても、`status` が `done` でない単位から再開できる。
+- `filing` は起票を始める所見の印で、同時に 1 件だけ置く。`intent: create_issue` は Issue を作ろうとしていることを示す。
+  起票の直前に保存し、Issue の番号を得たら、同じ state の更新でその印を消して `filed` に番号と fingerprint を書く。
+  起票の上限は `filed` と `filing` の件数の合計で数える (再開を含む)。
+- 再開で `filing` が残っていたら、手順 6 と同じく自作の Issue の fingerprint marker を一覧で探す。
+  一致する候補の本文を `personal-safe-gh` で読み、同じ run id で起票された Issue か確かめる。
+  在れば番号を付けて `filed` に移す。無ければ印を消し、その所見を起票の候補に戻す。
+  一覧や本文を確かめられなければ印を残し、起票せずに人に返す。
 - 新しい run を始める前に `latest-run` の run を見て、`done` でない単位があれば再開するかを確認する。
 
 使い切りの run (`SKILL.md` の「発火とモード」。#411) の `state.json` は、上の項目に加えて `exhaust` を持ち、`preset` は
@@ -455,8 +463,8 @@ fix モードの入口 (b) (起票済みの所見から。`FIX.md`) の run は�
 - `status` は `planned` → `editing` → `committed` → `pushed` → `pr_created` → `reviewing` → `review_complete`、または
   `blocked`。merge は sweep の外で行うので、次の run が PR の状態を読んで `merged` を補う。
 - 外部に書く操作 (push、PR、コメント、review の round の起動) の前に段階 (round なら識別子) を、後に結果を保存する。
-  `fix_cap` の累計は、この file の `run_id` が同じ (再開を含む) 記録のうち PR を作ったもの (`pr_created` 以降) を数える
-  (v2 は 1 所見 = 1 PR なので記録数 = PR 数)。
+  `fix_cap` の累計は、この file の `run_id` が同じ (再開を含む) 記録のうち、PR 番号 (`pr`) を記録したものを
+  現在の `status` によらず数える (`blocked` を含む。v2 は 1 所見 = 1 PR なので記録数 = PR 数)。
   `target_commit` が今の `HEAD` と違えば、その run の監査と反証の結果は再利用しない (`SKILL.md` の
   「中断した run を再開する」)。
 

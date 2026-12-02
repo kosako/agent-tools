@@ -313,9 +313,13 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
 ### 7. 起票する (issues モードだけ)
 
 - 1 run の起票は上限まで ([BUDGET.md](BUDGET.md))。上限は再開をまたいだ累計で数える (再開の前に起票した分も
-  state の `filed` から数える)。超えた分は起票せず、報告に書き、local の state の `not_filed` に理由 `issue_cap` で
+  state の `filed` と `filing` から数える。形と再開の扱いは [RECORD.md](RECORD.md) の「local の state」)。
+  超えた分は起票せず、報告に書き、local の state の `not_filed` に理由 `issue_cap` で
   残す。次の run には持ち越さず、次の監査での再発見に任せる (古い commit での所見を、今の `HEAD` で確かめ直して
   起票する手順を持たないため。#425)。
+- 起票の直前に、その所見の fingerprint と起票する意図を state の `filing` に保存する。Issue の番号を得たら、
+  同じ更新で `filing` から除き、番号と fingerprint を `filed` に書く。再開時に印が残っていれば、
+  `RECORD.md` の手順で既存の Issue を照合してから起票する。
 - 本文の形は [RECORD.md](RECORD.md)。投稿の前に `personal-ja-style-check` (指摘だけ。直すか理由を持つ) と public-safety の
   gate に通し、gate を通らなければ投稿しない。
 - label を付ける。「論点なし」の印が付いた所見には、本文に no-contention の marker を書く ([RECORD.md](RECORD.md))。
