@@ -65,7 +65,7 @@ module CheckSkillBehavior
   TURN_ID_KEYS = %w[resume_session turn_context].freeze
   ID_KEYS = (ID_STRING_KEYS + ID_POSITIVE_INTEGER_KEYS + %w[fixture_digests tool_surface max_turns conditions
                                                                   auto_memory] + TURN_ID_KEYS).freeze
-  # ids.conditions の値 (skill の無い条件。probe_skill_behavior.rb の CONDITIONS と同じ。#731)。決まった値だけを受ける。
+  # ids.conditions の値 (skill の無い条件。probe_skill_behavior.rb はこの定義を参照する。#731)。決まった値だけを受ける。
   CONDITIONS = {
     "claude-code" => { "setting_sources" => "project" },
     "codex" => { "home" => "eval", "user_instructions" => "absent", "user_skills" => "absent" },

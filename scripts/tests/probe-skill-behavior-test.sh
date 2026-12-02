@@ -29,6 +29,15 @@ done
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# ---- probe / judge が共有する results contract ---------------------------------------------
+ruby -r"$script_dir/lib/check_helper" - "$src" <<'RUBY'
+load ARGV[0]
+%i[RESULTS_SCHEMA_VERSION COMPLETIONS OUTCOMES CLAUDE_PERMISSION_MODE CONDITIONS].each do |name|
+  check("#{name} は judge と同じ object", ProbeSkillBehavior.const_get(name).equal?(CheckSkillBehavior.const_get(name)))
+end
+exit(@failed.zero? ? 0 : 1)
+RUBY
+
 # ---- Ruby unit checks: 分類器 --------------------------------------------------------------
 ruby -r"$script_dir/lib/check_helper" - "$src" <<'RUBY'
 load ARGV[0]
