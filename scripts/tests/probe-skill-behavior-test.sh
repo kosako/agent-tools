@@ -32,8 +32,12 @@ trap 'rm -rf "$tmp"' EXIT
 # ---- probe / judge が共有する results contract ---------------------------------------------
 ruby -r"$script_dir/lib/check_helper" - "$src" <<'RUBY'
 load ARGV[0]
+source_lines = File.readlines(ARGV[0]).map(&:chomp)
 %i[RESULTS_SCHEMA_VERSION COMPLETIONS OUTCOMES CLAUDE_PERMISSION_MODE CONDITIONS].each do |name|
   check("#{name} は judge と同じ object", ProbeSkillBehavior.const_get(name).equal?(CheckSkillBehavior.const_get(name)))
+  assignments = source_lines.grep(/\A[ \t]*#{name}[ \t]*=/)
+  check("#{name} は J::#{name} を一度だけ代入", assignments.length == 1 &&
+        /\A[ \t]*#{name}[ \t]*=[ \t]*J::#{name}[ \t]*\z/.match?(assignments.first))
 end
 exit(@failed.zero? ? 0 : 1)
 RUBY
