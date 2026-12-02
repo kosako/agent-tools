@@ -37,6 +37,9 @@ review:
   # 2026-11-02 (#557): report を file に残す置き場を repo の外の一時 dir に決めたため build_id が変わった。private log の
   # read-only 境界と非転記規律の文言は変えていない (書き込みの範囲を狭めた)。author ≠ reviewer の再レビューはこの変更の PR の
   # cross-review で行い、approved_build_id を焼き直す。
+  # 2026-12-02 (#868): 運用ルールの推奨受け皿を共通の instruction と tool ごとの file に分けたため build_id が
+  # 変わった。private log の read-only 境界と非転記規律の文言は変えていない。author ≠ reviewer の再レビューは
+  # この変更の PR の cross-review で行い、approved_build_id を焼き直す。
   human_review: approved
-  approved_build_id: sha256:994a6b5ccb143c4d981bad76029990a4fd38436b55f09c85a09595a80f9a6bae
+  approved_build_id: sha256:b7ad84567c5a6f4c3f26ce49f0513e06f5f8b02ea039fa434a0d987ace7e3872
   approved_artifact_kind: skill
