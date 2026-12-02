@@ -5,7 +5,8 @@
 # CLI の子孫 (codex の command 実行、claude の hook、OpenCode の bash / git など) は stdout / stderr の pipe を継承する
 # ので、CLI の PID だけを止めても孫が pipe を握ったままだと read が返らない。reader の join は猶予つきにし、閉じない
 # pipe は runner 側で閉じる。
-# env・stdin の中身・出力の解析・観測の成否の判定は各 probe に残す (この module は終了の状態を返すだけ)。
+# env・stdin の中身・出力の解析・観測の成否の判定は各 probe に残す。この module は stdin の書き込みと
+# 子の終了を扱い、終了の状態を返す。
 
 require "open3"
 
@@ -97,16 +98,29 @@ module ProbeChild
     spawn_opts[:unsetenv_others] = true if unsetenv_others
     Open3.popen3(env, *argv, **spawn_opts) do |i, o, e, wait|
       readers = []
+      writer = nil
       begin
-        # 先に reader を起こしてから stdin を書く (子が stdin を読む前に出力の pipe を埋めても詰まらない)。
+        # 先に reader を起こす (子が stdin を読む前に出力の pipe を埋めても詰まらない)。
         out_reader = stop_line ? line_reader(o, out, stop_line, state) : reader(o, out, max_bytes)
         readers = [out_reader, reader(e, err, max_bytes)]
-        i.write(stdin) if stdin
-        i.close
+        limit = Time.now + timeout
+        writer = Thread.new do
+          begin
+            i.write(stdin) if stdin
+          rescue Errno::EPIPE, IOError
+            nil
+          ensure
+            begin
+              i.close
+            rescue IOError
+              nil
+            end
+          end
+        end
+        writer.report_on_exception = false
         if stop_line
           # 子の終了・止める印・期限のどれかまで待つ。印を見た時点で子が終わっていれば、止めずに終わった run とする
           # (止める要求より前に確かめた終了を優先する)。
-          limit = Time.now + timeout
           loop do
             completed = !wait.join(0).nil?
             break if completed
@@ -119,7 +133,7 @@ module ProbeChild
             wait.join([STOP_POLL, limit - Time.now].min)
           end
         else
-          completed = !wait.join(timeout).nil?
+          completed = !wait.join([limit - Time.now, 0].max).nil?
         end
         unless completed
           kill_group(wait.pid, "TERM")
@@ -141,7 +155,13 @@ module ProbeChild
         # 端末の SIGINT は子に届かず、ここで止めないと Open3 の終了待ちで runner も止まる。CLI が detach したまま
         # 残した process もここで回収する (残っていなければ no-op)。
         kill_group(wait.pid, "KILL")
-        [i, o, e].each { |io| io.close unless io.closed? }
+        begin
+          i.close
+        rescue IOError
+          nil
+        end
+        [o, e].each { |io| io.close unless io.closed? }
+        writer&.join(1) || writer&.kill&.join
         readers.each { |t| t.join(1) }
       end
     end

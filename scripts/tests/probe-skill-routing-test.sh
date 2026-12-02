@@ -919,6 +919,117 @@ set -e
 [ "$rc" -eq 2 ] || fail "claude-code with --full-run must exit 2 (rc=$rc): $out"
 case "$out" in *'--full-run is only for --tool codex'*) : ;; *) fail "the error should say --full-run is codex only: $out" ;; esac
 
+# ---- unit: ProbeChild の stdin と期限 (#843) -----------------------------------------------
+ruby -r"$script_dir/lib/check_helper" - "$repo_root/scripts/lib/probe_child.rb" "$tmp/interrupt-ready" <<'RUBY'
+load ARGV[0]
+sh = ->(script) { ["/bin/sh", "-c", script] }
+big = "x" * 1_000_000
+selected = ENV["PROBE_CHILD_CASE"]
+run_case = ->(id, &block) { block.call if selected.nil? || selected == id }
+run = ->(script, **opts) { ProbeChild.run(sh.call(script), env: {}, chdir: "/", timeout: 1, **opts) }
+elapsed = ->(&block) { start = Time.now; result = block.call; [result, Time.now - start] }
+no_reader = "sleep 30"
+
+run_case.call("E01") do
+  r, seconds = elapsed.call { run.call(no_reader, stdin: big) }
+  check("E01: 読まれない stdin でも期限で戻る", !r.completed && seconds < 5)
+end
+run_case.call("E02") do
+  r = run.call("exit 3", stdin: big)
+  check("E02: 子が先に終わっても結果を返す", r.completed && r.status.exitstatus == 3)
+end
+run_case.call("E03") do
+  r, seconds = elapsed.call { run.call("head -c 10 | wc -c", stdin: big, timeout: 5) }
+  check("E03: 一部だけ読んで終わる", r.completed && r.status.success? && r.out.to_i == 10 && seconds < 3)
+end
+run_case.call("E04") do
+  r = run.call("wc -c", stdin: big)
+  check("E04: 全部を読んで EOF を受ける", r.completed && r.drained && r.out.to_i == 1_000_000)
+end
+run_case.call("E05") do
+  r = run.call("cat", stdin: "hello\n")
+  check("E05: 小さい stdin をそのまま渡す", r.completed && r.out == "hello\n")
+end
+run_case.call("E06") do
+  r, seconds = elapsed.call { run.call("cat", timeout: 5) }
+  check("E06: nil の stdin はすぐ EOF", r.completed && r.out.empty? && seconds < 3)
+end
+run_case.call("E07") do
+  r, seconds = elapsed.call { run.call("cat", stdin: "", timeout: 5) }
+  check("E07: 空の stdin はすぐ EOF", r.completed && r.out.empty? && seconds < 3)
+end
+run_case.call("E08") do
+  r, seconds = elapsed.call do
+    run.call('printf "stop\n"; sleep 30', stdin: big, timeout: 10, stop_line: ->(line) { line == "stop\n" })
+  end
+  check("E08: 書き込み中も止める印を見る", r.stopped && !r.completed && r.out == "stop\n" && seconds < 5)
+end
+run_case.call("E09") do
+  r, seconds = elapsed.call { run.call(no_reader, stdin: big, stop_line: ->(_line) { false }) }
+  check("E09: 印が無ければ期限で戻る", !r.completed && !r.stopped && seconds < 5)
+end
+run_case.call("E10") do
+  r, seconds = elapsed.call { run.call(no_reader, stdin: big, max_bytes: 100) }
+  check("E10: max_bytes でも期限で戻る", !r.completed && seconds < 5)
+end
+run_case.call("E11") do
+  before = Thread.list.length
+  # 書き込みの文字列化を止め、pipe を閉じても writer が自然には抜けない状態を作る。
+  blocked = Object.new
+  blocked.define_singleton_method(:to_s) { sleep 30; "x" }
+  run.call("exit 3", stdin: blocked)
+  check("E11: 待ち続ける writer も回収する", Thread.list.length == before)
+  [no_reader, "exit 3", 'printf "stop\n"; sleep 30'].each_with_index do |script, index|
+    options = { stdin: big }
+    options[:stop_line] = ->(line) { line == "stop\n" } if index == 2
+    run.call(script, **options)
+    check("E11: run #{index + 1} の後に writer が残らない", Thread.list.length == before)
+  end
+end
+run_case.call("E12") do
+  runner = Thread.new do
+    ProbeChild.run([RbConfig.ruby, "-e", 'File.write(ARGV[0], Process.pid); sleep 30', ARGV[1]],
+                   env: {}, chdir: "/", timeout: 20, stdin: big)
+  end
+  runner.report_on_exception = false
+  until File.file?(ARGV[1])
+    break unless runner.alive?
+    sleep 0.01
+  end
+  pid = Integer(File.read(ARGV[1])) if File.file?(ARGV[1])
+  runner.raise(Interrupt) if runner.alive?
+  begin
+    runner.join(5)
+  rescue Interrupt
+    nil
+  end
+  interrupted = !runner.alive? && begin
+    runner.value
+    false
+  rescue Interrupt
+    true
+  end
+  child_gone = pid && begin
+    Process.kill(0, -pid)
+    false
+  rescue Errno::ESRCH, Errno::EPERM
+    true
+  end
+  all_threads_gone = !runner.alive? && Thread.list.length == 1
+  if runner.alive?
+    ProbeChild.kill_group(pid, "KILL") if pid
+    runner.kill
+    runner.join(1)
+  end
+  check("E12: 中断で group と writer を回収する", interrupted && child_gone && all_threads_gone)
+end
+run_case.call("E13") do
+  r, seconds = elapsed.call { run.call("sleep 30 &", timeout: 10) }
+  check("E13: 孫が pipe を握っても reader の猶予で戻る", r.completed && !r.drained && seconds < 9)
+end
+exit(@failed.zero? ? 0 : 1)
+RUBY
+
 # ---- unit: ProbeChild の止める口 (#802) と、印の規則が 1 つであること ---------------------------
 ruby -r"$script_dir/lib/check_helper" - "$repo_root/scripts/lib/probe_child.rb" "$src" <<'RUBY'
 load ARGV[0]
