@@ -390,7 +390,9 @@ model_reasoning_effort = "high"
 2. `./scripts/check-manifests.sh` と `./scripts/check-injection.sh` で検証。`evals/evals.json` を持つ
    skill では `ruby scripts/lib/check_evals.rb` も通す(check-manifests には入らず、CI では self-test が通す。
    形式は [asset-manifest-schema.md](asset-manifest-schema.md) の「evals の形式」)。
-3. `build` → `register` → `sync --apply` で配置(上の「アップデート」と同じ)。
+3. `build` → `register` → `sync --apply` で配置(上の「アップデート」と同じ)。新しい instruction を
+   初めて配置するときは、`register` の後に `connect` の dry-run (`./scripts/connect.sh`) と
+   `./scripts/connect.sh --apply` を挟み、所有先を確立してから `sync --apply` します。
    script / plugin に解決される asset と、宣言 risk が `medium` / `unknown` か medium finding を持つ asset は、
    review のうえ manifest に承認(`review.human_review: approved`・
    `review.approved_build_id`・`review.approved_artifact_kind`)を書いてから `register` します(下の
