@@ -147,7 +147,8 @@ counts = Hash.new(0)
 $stdin.each_line do |line|
   oid = line.strip
   next unless oid.match?(/\A[0-9a-f]{40}\z/)
-  msg = IO.popen(["git", "log", "-1", "--format=%B", oid], &:read)
+  msg = IO.popen(["git", "log", "-1", "--format=%B", oid], err: File::NULL, &:read)
+  abort "git log で commit の message を読めない" unless $?.success?
   kind = ReviewRoutingPreflight.classify_message(msg)
   reviewer = ReviewRoutingPreflight::REVIEWER[kind]
   side = { codex: "claude", claude: "codex" }[reviewer] || ReviewRoutingPreflight.label(kind)
@@ -160,6 +161,7 @@ puts counts.sort.map { |k, v| "#{k}=#{v}" }.join(" ")' "$preflight"
   `mixed` = 1 つの commit に複数の AI、`opencode(unknown)` = 系列が曖昧) が並ぶ形。数えなかったものは
   役割の判定に入れない。
 - trailer の読み方も preflight と同じ (末尾の段落がすべて trailer の形のときだけ trailer として読む)。
+- commit ごとの `git log` が 1 つでも失敗したら、集計結果を使わず、役割を決める前に人に確かめる。
 
 ## 追跡 Issue
 
