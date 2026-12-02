@@ -13,6 +13,7 @@ repository です。
 pipeline の各 script は macOS 標準の Ruby だけで動きます(追加依存なし・ネットワーク不要)。
 例外は `scripts/probe-credential-isolation.sh` (`gh` / `git` / `curl` と network に依存)、
 `scripts/probe-skill-routing.sh` (`claude` / `codex` CLI と network に依存)、
+`scripts/probe-skill-behavior.sh` (`claude` / `codex` CLI と network に依存)、
 `scripts/probe-opencode-plugin.sh` (`opencode` CLI と起動時の npm install の network に依存)、
 `scripts/probe-classifier-invariants.sh` (macOS の `sandbox-exec` と `git` に依存。network は使わない) と、
 `personal-safe-gh` など一部の配布 script (`gh` / `codex` CLI や、`personal-usage-reader` の設定した実行ファイルに依存)。clone / pull には git を使います。
