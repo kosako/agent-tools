@@ -270,7 +270,7 @@ message を context に取り込む手動判定は untrusted-input 規律に反�
 進めない。#415。規範の正本はこの skill。script はその実装)。
 
 2 回目以降の review で前の round の値が会話に無いときは、手順 3 に進む前に次で取得します。
-PR 番号と repo slug は上の「値の受け渡し」に従い、同じ PR を読むときだけ `-R` を付けます。
+PR 番号と repo slug は上の「値の受け渡し」に従い、`--repo` を受けたときは手順 1 の他の command と同じ値を `-R` で付けます。
 
 ```sh
 ~/.claude/agent-tools/scripts/personal-safe-gh [-R "$repo"] pr comments "$pr"
