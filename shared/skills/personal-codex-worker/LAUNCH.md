@@ -202,14 +202,13 @@ PR を作る前に止まった後の修正 round では、PR がまだ無いの�
 ```sh
 slug=$(cd "$main" && gh repo view --json nameWithOwner --jq .nameWithOwner) || exit 1
 ruby -e 's = ARGV.fetch(0); exit(s.match?(/\A[\w.-]+\/[\w.-]+\z/) && !s.start_with?("-") ? 0 : 1)' "$slug" || exit 1
-push_url=$(git -C "$main" remote get-url --push origin) || exit 1
-github_host=github.com
-case "$push_url" in
-  "https://$github_host/$slug"|"https://$github_host/$slug.git"|\
-  "git@$github_host:$slug"|"git@$github_host:$slug.git"|\
-  "ssh://git@$github_host/$slug"|"ssh://git@$github_host/$slug.git") ;;
-  *) exit 1 ;;
-esac
+ruby -ropen3 -e 'main, slug = ARGV' \
+  -e 'output, _error, status = Open3.capture3("git", "-C", main, "remote", "get-url", "--push", "--all", "origin")' \
+  -e 'urls = output.lines.map(&:chomp)' \
+  -e 'host = "github.com"' \
+  -e 'bases = ["https://#{host}/#{slug}", "git@#{host}:#{slug}", "ssh://git@#{host}/#{slug}"]' \
+  -e 'allowed = bases.flat_map { |url| [url, "#{url}.git"] }' \
+  -e 'exit(status.success? && !urls.empty? && urls.all? { |url| allowed.include?(url) } ? 0 : 1)' "$main" "$slug" || exit 1
 ```
 
 ## 10. 人手 hand-off
@@ -249,7 +248,7 @@ clone の置き場) が欠ける)。clone には git を実行せず、中に `c
 ### 前提 (done と merge)
 
 §9 の対象 repo を決めて確かめる code block を、main に対して再実行する。
-main で slug を取得・検証し、origin の push URL がその slug の GitHub URL と完全一致したときだけ以下へ進む。
+main で slug を取得・検証し、origin の push URL がすべてその slug の GitHub URL と完全一致したときだけ以下へ進む。
 失敗・不一致なら `Blocked at: cleanup` (`Reason` は「公開先を確かめられない」) で止める。
 この確認で得た `slug` を PR の metadata の取得にも渡す (以前の run の値は使わない)。
 

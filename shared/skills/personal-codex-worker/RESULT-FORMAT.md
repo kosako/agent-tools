@@ -80,11 +80,11 @@ Run dir: <path>
 Next step: <停止区分と理由、人の次の手、修正後に check をやり直すことを書く。fetch の失敗を人が調べる | fetch の前の照合が止めた .git の entry を、clone に git を実行する前に人が調べる | author が交代するなら新 branch + 新 PR に分ける | origin/main を人が確かめる | gate が止めた行を直す、または警告を人が確かめる>
 ```
 
-公開先の slug の取得・検証や origin の push URL との照合が失敗したときは `Blocked at: public-safety`。
-`Reason` は「公開先を確かめられない」、`Next step` は main の repo と origin の push URL を人が確かめること。
+公開先の slug の取得・検証や origin の push URL すべてとの照合が失敗したときは `Blocked at: public-safety`。
+`Reason` は「公開先を確かめられない」、`Next step` は main の repo と origin の push URL すべてを人が確かめること。
 
 後始末モードでは、開始時の `GH_REPO` が空でない場合と、公開先を確かめられない場合も `Blocked at: cleanup`。
-前者の `Reason` と `Next step` は開始時の停止と同じ。後者は main の repo と origin の push URL を人が確かめる。
+前者の `Reason` と `Next step` は開始時の停止と同じ。後者は main の repo と origin の push URL すべてを人が確かめる。
 packet や PR の確認より前に止まった場合、その状態は「確かめていない」と書く。
 
 後始末モード (`SKILL.md` §9。人が明示したときだけ。packet は書かない):

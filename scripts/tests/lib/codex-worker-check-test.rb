@@ -18,6 +18,9 @@ write_exec(File.join(BIN, "gh"), <<~'FAKE')
       clone, branch = target.split("\n", 2)
       system(ENV.fetch("FAKE_GIT_REAL"), "-C", clone, "switch", "-qc", branch) || exit(1)
     end
+    if ENV["FAKE_GH_REMOVE_ORIGIN"]
+      system(ENV.fetch("FAKE_GIT_REAL"), "-C", ENV.fetch("FAKE_GH_MAIN"), "remote", "remove", "origin") || exit(1)
+    end
     puts JSON.generate("nameWithOwner" => ENV.fetch("FAKE_GH_SLUG", "owner/project"))
   when %w[api user]
     exit 1 if ENV["FAKE_OWNER_FAIL"]
@@ -47,6 +50,9 @@ write_exec(File.join(BIN, "git"), git_wrapper.sub('exec(ENV.fetch("FAKE_GIT_REAL
   if fail_here
     warn "PRIVATE-BODY"
     exit 1
+  end
+  if ENV["FAKE_ORIGIN_FETCH_URL"] && ARGV[2, 2] == %w[fetch origin]
+    exec(ENV.fetch("FAKE_GIT_REAL"), *ARGV.first(3), ENV.fetch("FAKE_ORIGIN_FETCH_URL"), *ARGV.drop(4))
   end
   exec(ENV.fetch("FAKE_GIT_REAL"), *ARGV)
 FAKE
@@ -462,6 +468,47 @@ end
     assert(invoke_check["status"] == "READY", "all six push URL forms accepted")
   end
 end
+good_https = "https://github.com/owner/project.git"
+good_ssh = "git@github.com:owner/project"
+other = "https://github.com/other/project.git"
+# D01
+git(MAIN, "remote", "set-url", "--push", "origin", good_https)
+assert(invoke_check["status"] == "READY", "D01: one valid push URL is ready")
+# D02
+git(MAIN, "config", "--replace-all", "remote.origin.pushurl", good_https)
+git(MAIN, "config", "--add", "remote.origin.pushurl", good_ssh)
+assert(invoke_check["status"] == "READY", "D02: both valid push URLs are ready")
+# D03
+git(MAIN, "config", "--replace-all", "remote.origin.pushurl", good_https)
+git(MAIN, "config", "--add", "remote.origin.pushurl", other)
+failure("public-safety", "destination")
+# D04
+git(MAIN, "config", "--replace-all", "remote.origin.pushurl", other)
+git(MAIN, "config", "--add", "remote.origin.pushurl", good_https)
+failure("public-safety", "destination")
+
+# Fetch uses the fixture's local origin while destination reads the configured URLs.
+original_origin = git(MAIN, "config", "--get", "remote.origin.url")
+fetch_env = { "FAKE_ORIGIN_FETCH_URL" => original_origin }
+# D05
+git(MAIN, "config", "--unset-all", "remote.origin.pushurl")
+git(MAIN, "config", "--replace-all", "remote.origin.url", good_https)
+git(MAIN, "config", "--add", "remote.origin.url", other)
+failure("public-safety", "destination", fetch_env)
+git(MAIN, "config", "--replace-all", "remote.origin.url", original_origin)
+git(MAIN, "remote", "set-url", "--push", "origin", good_https)
+
+# D06
+git(MAIN, "config", "--unset-all", "remote.origin.pushurl")
+git(MAIN, "config", "--replace-all", "remote.origin.url", good_https)
+git(MAIN, "config", "url.https://example.invalid/.pushInsteadOf", "https://github.com/")
+failure("public-safety", "destination", fetch_env)
+git(MAIN, "config", "--unset-all", "url.https://example.invalid/.pushInsteadOf")
+git(MAIN, "config", "--replace-all", "remote.origin.url", original_origin)
+# D08
+git(MAIN, "remote", "set-url", "--push", "origin", "https://github.com/Owner/project.git")
+failure("public-safety", "destination")
+git(MAIN, "remote", "set-url", "--push", "origin", good_https)
 failure("public-safety", "marker", {}, title: "wrong issue (#8)")
 [{ "FAKE_OWNER_JSON" => '{"owner":{"type":"Organization","login":"owner"}}' },
  { "FAKE_OWNER_JSON" => '{"owner":{"type":"User","login":"other"}}' },
@@ -488,4 +535,6 @@ end
 end
 assert(!File.exist?(File.join(MAIN, "INJECTED")) && !File.exist?(File.join(MAIN, "BACKTICK")) &&
   !File.exist?(File.join(MAIN, "BODY-INJECTED")), "path values never execute")
+# D07
+failure("public-safety", "destination", { "FAKE_GH_REMOVE_ORIGIN" => "1", "FAKE_GH_MAIN" => MAIN })
 puts "codex-worker-check: #{$count} assertions passed"
