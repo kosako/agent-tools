@@ -16,7 +16,8 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
 
 1. **brief を file に書く** (repository の外)。下の「brief」の、役割・手順の正本・対象を書きます。制約・読まないもの・出力の
    形 (schema に従う JSON だけ) は script が brief の先頭に足すので、書きません。
-2. **起動する**。値は、検査してから literal の変数で渡します。
+2. **起動する**。値は、検査してから literal の変数で渡します。下は Claude Code の例です。
+   Codex では `launch="$HOME/.codex/agent-tools/scripts/personal-codex-launch"` を使います。
 
    ```sh
    launch="$HOME/.claude/agent-tools/scripts/personal-codex-launch"

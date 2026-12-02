@@ -139,7 +139,8 @@ round、停止からの再開)、status の確認、継続の作業では割当�
 違うので、この workflow には書かず、repo の外の local 設定 (`${XDG_CONFIG_HOME:-$HOME/.config}/agent-tools/usage-reader.json`。
 中身は dotfiles が置く) で確定し、script はそれを shell を通さずに起動します。script は tool の home に配備された
 もの (Claude Code なら `$HOME/.claude/agent-tools/scripts/personal-usage-reader`、Codex なら `$HOME/.codex/` の下の
-同じ path) を literal の変数で渡し、引数は付けません。
+同じ path) を literal の変数で渡し、引数は付けません。下は Claude Code の例です。
+Codex では `reader="$HOME/.codex/agent-tools/scripts/personal-usage-reader"` を使います。
 
 ```sh
 reader="$HOME/.claude/agent-tools/scripts/personal-usage-reader"

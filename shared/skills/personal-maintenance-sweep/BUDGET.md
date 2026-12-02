@@ -11,7 +11,8 @@
   (`${XDG_CONFIG_HOME:-$HOME/.config}/agent-tools/usage-reader.json`。中身は dotfiles が置く) で確定し、script は
   それを shell を通さずに起動します。script は tool の home に配備されたもの (Claude Code なら
   `$HOME/.claude/agent-tools/scripts/personal-usage-reader`、Codex なら `$HOME/.codex/` の下の同じ path) を literal の
-  変数で渡し、引数は付けません。
+  変数で渡し、引数は付けません。下は Claude Code の例です。
+  Codex では `reader="$HOME/.codex/agent-tools/scripts/personal-usage-reader"` を使います。
 
   ```sh
   reader="$HOME/.claude/agent-tools/scripts/personal-usage-reader"
@@ -206,7 +207,8 @@ reset までの日数 = (週の reset の時刻 − 今) / 24 時間   (小数�
   model を決めない)。script は tool の home に配備されたもの (Claude Code なら
   `$HOME/.claude/agent-tools/scripts/personal-codex-model-selection`、Codex なら `$HOME/.codex/` の下の同じ path。
   RECORD.md の役割の数え方と同じ) を literal の変数で渡します。引数は列挙 (`--profile review` / `--format json`)
-  だけで、path を渡しません。
+  だけで、path を渡しません。下は Claude Code の例です。
+  Codex では `selector="$HOME/.codex/agent-tools/scripts/personal-codex-model-selection"` を使います。
 
   ```sh
   selector="$HOME/.claude/agent-tools/scripts/personal-codex-model-selection"
