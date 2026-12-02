@@ -431,6 +431,39 @@ echo "$out" | grep -q '\.agent-session-progress/codex-s.json:0: \[local-only-fil
 echo "$out" | grep -q 'sub/\.agent-session-progress/claude-code-s.json:0: \[local-only-file\]' || fail "nested progress finding missing"
 (cd "$repo" && git rm -rq --cached .agent-session-progress sub/.agent-session-progress && rm -r .agent-session-progress sub/.agent-session-progress)
 
+# ---- #845: NUL 区切りの path 検査 ---------------------------------------------
+mkdir -p "$tmp/nogit"
+as_human ruby -r"$script_dir/lib/check_helper" - "$pubsafe_src" "$tmp/nogit" <<'RUBY'
+require "open3"
+require "rbconfig"
+
+gate, outside_git = ARGV
+def paths(gate, dir, input, *args)
+  Open3.capture3(RbConfig.ruby, gate, "--paths", *args, stdin_data: input, chdir: dir)
+end
+
+[["notes.local", 1], ["docs/a.local.md", 1],
+ ["README.md\0docs/local.md\0a.locale\0agent-packets/x", 0], ["", 0],
+ ["a\nb.local", 1], ["\xff.local".b, 1], ["ghp_" + "a" * 36, 0]].each do |input, expected|
+  out, err, status = paths(gate, outside_git, input + (input.empty? ? "" : "\0"))
+  check("path mode の結果 #{input.inspect}", status.exitstatus == expected)
+  check("path mode の stdout は空 #{input.inspect}", out.empty?)
+  check("path mode の予期しない例外なし #{input.inspect}", !err.include?("unexpected error"))
+end
+out, err, status = paths(gate, outside_git, ".agent-packets/1.md\0sub/.agent-session-progress/s.json\0")
+check("2 path とも拒否", status.exitstatus == 1 && err.scan(/blocked:.*\[local-only-file\]/).size == 2)
+newline_err = paths(gate, outside_git, "a\nb.local\0")[1]
+check("改行 path を 1 件として報告", newline_err.scan(/\[local-only-file\]/).size == 1 &&
+      newline_err.include?("blocked: a\nb.local:0"))
+check("非 UTF-8 path を拒否", paths(gate, outside_git, "\xff.local\0".b)[1].include?("local-only-file"))
+check("名前の規則は一つ", File.read(gate).scan(/LOCAL_ONLY_FILE\s*=/).size == 1)
+[["extra"], ["--stdin"], ["--commit-msg", "x"]].each do |args|
+  _out, err, status = paths(gate, outside_git, "", *args)
+  check("path mode の余分な引数を拒否 #{args.inspect}", status.exitstatus == 2 && err.include?("usage:") && err.include?("--paths"))
+end
+exit(@failed.zero? ? 0 : 1)
+RUBY
+
 # ---- #253 / #413: stdin mode (公開する text を公開の前に通す検査口) ------------------
 # git を要らない: repo 外の空 dir から走らせる。
 mkdir -p "$tmp/nogit"

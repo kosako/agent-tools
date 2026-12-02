@@ -12,9 +12,10 @@ risk:
 # 本 script は #202 (Phase 1) の実装 PR で author≠reviewer レビューのうえ承認。
 # 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
+# #845 で NUL 区切りの path 検査口を追加し、公開前の検査にも使用する。
 review:
   human_review: approved
-  approved_build_id: sha256:4ed0980106690e42ac83d9a4242c08d361720de8656963a7310eae76b8f8eb47
+  approved_build_id: sha256:8043e745b591c2409250ca6fe92316eb2e9de8d82ee172e960fd79d935a2873f
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-public-safety-gate.rb
@@ -25,6 +26,7 @@ summary: >-
   を検出して commit を block する (definite) か警告する (suspicious)。commit-msg stage でも
   --commit-msg で commit message の file を同じ pattern で検査する (#413)。--stdin で同じ pattern
   により text を検査する (Issue / PR / コメントの題名と本文を投稿する前と、push で公開される内容を
-  push する前の検査口。packet の public 写しもここを通す。#253 #413)。値そのものは出力しない。私物パターンは
+  push する前の検査口。packet の public 写しもここを通す。#253 #413)。--paths は NUL 区切りの
+  path に local-only の名前規則だけを当てる (#845)。値そのものは出力しない。私物パターンは
   untracked の ~/.config/agent-tools/public-safety-patterns.local から読む。best-effort guardrail
   (docs/git-hook-gates.md)。

@@ -44,6 +44,8 @@
 # Issue / PR / コメントの題名と本文を投稿する前と、push で公開される内容 (累積差分・各 commit の差分と
 # message・branch 名・その push で作る PR の題名と本文) を push する前に使う (#413、docs/git-hook-gates.md)。
 # packet の public 写しを Issue コメントへ投稿する前もここを通す (#253、docs/agent-packets.md)。exit 契約は同じ。
+# path mode (`--paths`): stdin の NUL 区切り path を staged mode と同じ local-only の名前規則で
+# 検査する。内容の pattern は見ない。公開する履歴の各 commit が作った path を push 前に通す (#845)。
 #
 # commit-msg mode (`--commit-msg <file>`): commit-msg stage の dispatcher から呼ばれ、commit message の
 # file を同じ pattern で scan する (#413)。comment 行 (`#` 始まり) や scissors 行より後 (`git commit -v` の差分) も
@@ -276,8 +278,16 @@ module PublicSafetyGate
     scan_text(text.valid_encoding? ? text : text.scrub("�"), extra, home_needle)
   end
 
+  def path_findings
+    paths = $stdin.binmode.read.split("\0").map do |path|
+      text = path.force_encoding(Encoding::UTF_8)
+      text.valid_encoding? ? text : text.scrub("�")
+    end
+    staged_local_only_files(paths).map { |path| Finding.new(path, 0, "local-only-file", :definite) }
+  end
+
   # 判定と診断の共通部。retry_hint は mode ごとの再実行手順の文言。
-  def report(findings, retry_hint)
+  def report(findings, retry_hint, paths: false)
     blocked = findings.select { |f| f.severity == :definite }
     warned = findings.select { |f| f.severity == :suspicious }
 
@@ -289,8 +299,12 @@ module PublicSafetyGate
       blocked.each do |f|
         warn "public-safety-gate: blocked: #{f.file}:#{f.line}: [#{f.name}]"
       end
-      warn "public-safety-gate: #{blocked.size} finding(s)。値は表示しません。該当行を直すか、" \
-           "レビュー済みの誤検知なら該当行に `#{ALLOW_PRAGMA}` を書いて#{retry_hint}。"
+      if paths
+        warn "public-safety-gate: #{blocked.size} finding(s)。file 名を直して#{retry_hint}。"
+      else
+        warn "public-safety-gate: #{blocked.size} finding(s)。値は表示しません。該当行を直すか、" \
+             "レビュー済みの誤検知なら該当行に `#{ALLOW_PRAGMA}` を書いて#{retry_hint}。"
+      end
       return 1
     end
     0
@@ -299,10 +313,12 @@ module PublicSafetyGate
   def run(argv)
     # 未知の引数で黙って staged mode に倒さない (dispatcher は pre-commit に引数を渡さない)。
     # 引数の判定は local pattern の読み込みより前に置く (壊れた regex があっても usage を出す)。
-    unless [[], ["--stdin"]].include?(argv) || (argv.size == 2 && argv[0] == "--commit-msg")
-      warn "usage: personal-public-safety-gate [--stdin | --commit-msg <file>]"
+    unless [[], ["--stdin"], ["--paths"]].include?(argv) || (argv.size == 2 && argv[0] == "--commit-msg")
+      warn "usage: personal-public-safety-gate [--stdin | --paths | --commit-msg <file>]"
       return 2
     end
+
+    return report(path_findings, "再実行してください", paths: true) if argv == ["--paths"]
 
     extra = load_local_patterns(LOCAL_PATTERNS_PATH)
     if argv.empty?
