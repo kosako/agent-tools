@@ -9,9 +9,10 @@ risk:
   prompt_injection: low
   privacy: low
 # script の配布承認は内容に紐づく。変更時は review と build_id の更新が必要。
+# #845 で check に commit ごとの path 名の公開前検査を加えた。
 review:
   human_review: approved
-  approved_build_id: sha256:3971bf7a3ff1c9904e3786169a6f6cb9d384713ca26dfd82918dcdc25c3eab18
+  approved_build_id: sha256:622a38af745929069fc47e5c93b7bb23767577222cc394a50eac05c7ec80e1f2
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-codex-worker-run.rb
@@ -21,5 +22,6 @@ summary: >-
   snapshot を照合して clone を再利用する。preflight の launch_argv から brief と run script を作り、
   packet に記録してから herdr の Issue tab で起動する。停止の区分は JSON で返す。
   collect は結果の転記と停止時の退避、retry-empty は空の結果の再実行を行う。
-  check は回収済みの commit と公開先を検査し、検査した head OID を返す。
+  check は回収済みの commit と公開先を検査する。各 commit が作った path の名前も検査し、
+  検査した head OID を返す。
   GitHub は公開先と owner の判定のために読み取る。push と PR 作成は指揮役が行う。

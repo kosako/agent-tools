@@ -113,15 +113,15 @@ global `core.hooksPath` は per-repo `.git/hooks` を**完全に置換**し、fa
 
 `git rev-parse --git-path hooks` は core.hooksPath を返すため使わない (自分に戻る)。
 
-## personal-public-safety-gate(pre-commit / commit-msg / stdin)
+## personal-public-safety-gate(pre-commit / commit-msg / stdin / paths)
 
-staged diff の**追加行**を scan する。読むのは `git diff --cached` / staged file 一覧 /
+pre-commit mode は staged diff の**追加行**を scan する。読むのは `git diff --cached` / staged file 一覧 /
 local pattern file のみ。diff は `--text --no-textconv` で取る (#414): binary とみなす file (`-diff` / `binary`
 属性、NUL を含む内容) も追加行として見て、textconv を設定した file は変換前の内容を見る (変換 command は起動しない)。network なし・値そのものは出力しない (file:line と種別のみ)。
 
 | クラス | 対象 | 挙動 |
 |---|---|---|
-| definite | private key block (`-----BEGIN ... PRIVATE KEY-----` と PGP の `PRIVATE KEY BLOCK`) / 既知 token 形 (GitHub `ghp_` `gho_` `ghu_` `ghs_` `ghr_` `github_pat_`、AWS `AKIA`、Slack `xox[baprs]-`、Anthropic `sk-ant-`、OpenAI `sk-proj-` `sk-svcacct-` `sk-admin-` と旧形式の `sk-` + 英数字 48 文字、Stripe `sk_live_` `sk_test_`) / 実 `$HOME` path の literal / `*.local` `*.local.md` `.agent-packets/` `.agent-session-progress/` 配下の staged 追加 / local pattern 一致 | exit 1 で block |
+| definite | private key block (`-----BEGIN ... PRIVATE KEY-----` と PGP の `PRIVATE KEY BLOCK`) / 既知 token 形 (GitHub `ghp_` `gho_` `ghu_` `ghs_` `ghr_` `github_pat_`、AWS `AKIA`、Slack `xox[baprs]-`、Anthropic `sk-ant-`、OpenAI `sk-proj-` `sk-svcacct-` `sk-admin-` と旧形式の `sk-` + 英数字 48 文字、Stripe `sk_live_` `sk_test_`) / 実 `$HOME` path の literal / `*.local` `*.local.md` `.agent-packets/` `.agent-session-progress/` 配下の staged 追加または `--paths` の入力 / local pattern 一致 | exit 1 で block |
 | suspicious | 汎用 credential 代入ヒューリスティック | 警告のみ (block しない) |
 
 - **escape (明示確認)**: レビュー済みの誤検知は該当行に `public-safety: allow` を書く。
@@ -155,6 +155,14 @@ text を stdin で渡し、exit 0 で、stderr に `public-safety-gate: warning:
 へ進む (1 = definite あり、2 = 検査できていない。どちらも公開しない。exit 0 でも警告の行 (suspicious) があれば
 公開せず、本文と結果を人に見せる。#413)。この接頭辞は、呼び出し側が警告の有無を判定するのに使う出力の契約である
 (変えるときは、警告の行で止める呼び出し側も合わせて直す)。
+
+**path mode (`--paths`)** (#845): stdin から NUL 区切りの path 一覧を読む。
+staged mode と同じ名前規則を各 path に当てる。`*.local`、`*.local.md`、
+`.agent-packets/`、`.agent-session-progress/` 配下に当たれば、各 path を
+`local-only-file` の definite finding として報告し、exit 1 で止める。
+空の一覧と該当しない一覧は出力なしで exit 0。内容の pattern や local pattern file は読まない。
+引数の誤りと読み取りの失敗は exit 2。worker の `check` は公開範囲の各 commit で
+追加・copy・rename された新しい側の path をこの mode に渡す。
 
 **commit-msg mode (`--commit-msg <file>`)** (#413): commit-msg stage で dispatcher が message の file を
 渡す。pre-commit mode と同じ pattern で、message の file **全体**を scan する。comment 行 (`#` 始まり) や

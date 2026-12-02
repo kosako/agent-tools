@@ -1001,10 +1001,20 @@ module CodexWorkerRun
     end
 
     def check_publish_gate
+      commits = publish_git("rev-list", "--reverse", @range).lines.map(&:chomp)
+      paths = commits.map do |oid|
+        publish_git("diff-tree", "--no-commit-id", "--name-only", "-r", "-z",
+                    "--diff-filter=ACR", "--find-renames", "--find-copies", "--find-copies-harder", oid)
+      end.join
       material = publish_git("diff", @base, @head, "--text", "--no-textconv", "--no-ext-diff")
       material << publish_git("log", "--format=%B", @range)
       material << publish_git("log", "-p", "--format=", @range, "--text", "--no-textconv", "--no-ext-diff")
       material << @branch.b << "\n" << @publish_text.b
+
+      _out, rc, err = capture([sibling("personal-public-safety-gate"), "--paths"], paths)
+      File.open(File.join(@run, "gate-publish.err"), "ab") { |file| file.write(err) }
+      stop("publish-gate") unless rc == 0
+
       _out, rc, err = capture([sibling("personal-public-safety-gate"), "--stdin"], material)
       File.open(File.join(@run, "gate-publish.err"), "ab") { |file| file.write(err) }
       stop("publish-gate") unless rc == 0

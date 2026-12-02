@@ -40,6 +40,8 @@ commit 前に確認すること:
 - GitHub に出す text (Issue / PR の題名・本文・コメント、commit message、branch 名) は、投稿・push の前に
   `personal-public-safety-gate --stdin` に通し、exit 0 で警告が無いときだけ公開する。gate が無い・通らない・
   警告が出たときは公開せず、本文と結果を人に見せて確認を取る ([git-hook-gates](git-hook-gates.md) の stdin mode)。
+- Codex worker の branch は `personal-codex-worker-run check` に通す。公開する範囲の各 commit が
+  追加・copy・rename した file 名も、gate の `--paths` で検査する。後から消した file も対象になる。
 
 ## Default decision
 
