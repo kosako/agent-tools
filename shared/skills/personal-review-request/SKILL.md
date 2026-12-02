@@ -288,6 +288,10 @@ fail-closed 方向) を使う。
 
 ### 2. 依頼コメントを準備・投稿 (投稿は write-authorized のみ)
 
+依頼コメントの投稿前に、手順 1 で確定した route と session の目印を照合します。
+OpenCode の session は手順 3 冒頭の判定に従い、Claude route は同手順の「どの session で動いているか」に従います。
+そこで hand-off になる session では、依頼コメントを投稿せずに人へ引き継ぎます。
+
 write-authorized のときだけ、レビューを始める前に、何をどの観点で依頼したかを PR に残します
 （監査の起点になる）。draft では以下のテンプレートを会話内に提示して停止し、確認前に投稿しません。
 
