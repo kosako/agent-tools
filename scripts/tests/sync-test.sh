@@ -196,8 +196,10 @@ echo "v2" >> "$tmp/srepo/shared/skills/personal-sk/SKILL.md"
 grep -q "skip: \[codex\].*run build first" "$tmp/out-skstale" \
   || fail "stale skill generated vs catalog should skip with run build first: $(cat "$tmp/out-skstale")"
 # --apply しても stale skill は配置されない
-"$sync" --root "$tmp/srepo" --codex-home "$tmp/scodex" --claude-home "$tmp/sclaude" --opencode-home "$tmp/sopencode" --apply --quiet > /dev/null 2>&1 || true
-[ ! -e "$tmp/scodex/skills/personal-sk" ] || fail "stale skill must not be deployed before rebuild"
+status=0
+"$sync" --root "$tmp/srepo" --codex-home "$tmp/scodex" --claude-home "$tmp/sclaude" --opencode-home "$tmp/sopencode" --apply --quiet > "$tmp/out-skstale-apply" 2>&1 || status=$?
+[ ! -e "$tmp/scodex/skills/personal-sk" ] || fail "stale skill must not be deployed before rebuild: $(cat "$tmp/out-skstale-apply")"
+[ "$status" -eq 0 ] || fail "stale skill apply should exit 0, got $status: $(cat "$tmp/out-skstale-apply")"
 # rebuild すれば配置される (gate が正常系を塞がない)
 "$build" --root "$tmp/srepo" --quiet > /dev/null
 "$sync" --root "$tmp/srepo" --codex-home "$tmp/scodex" --claude-home "$tmp/sclaude" --opencode-home "$tmp/sopencode" --apply --quiet > /dev/null
