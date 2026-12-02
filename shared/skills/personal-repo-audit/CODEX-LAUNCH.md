@@ -38,8 +38,11 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
    下の「capability preflight」の停止、`launch-path` は下の「起動経路」の 2 か 3 (返った `script` が run script) です。
    `notes` に「認証の command は引き継がない」があれば、報告に添えます。exit 2 は、入力の誤り (何も起動していない) か、
    想定外の例外 (stderr が `unexpected error`。起動に至っていないとは限らない) です。想定外の例外では、同じ値で起動し直す
-   前に、`--run-root` に渡した directory の下の run dir の `launch.json` で、起動の状況を確かめます。run dir が無いか
-   `pane_id` が null なら起動していないので、起動し直してかまいません。`pane_id` があれば起動し直さずに `collect` をかけ、
+   前に、`--run-root` に渡した directory の下の run dir の `launch.json` で、起動の状況を確かめます。
+   run dir が無ければ起動していません。`pane_id` が null の run dir は、再開時に先に `collect` をかけます。
+   `RUNNING` なら、人に run script を直接走らせたかを確かめます。
+   走らせていなければ新しい directory で起動し直せます。走らせた、または分からないなら起動し直さず人に返します。
+   `pane_id` があれば起動し直さずに `collect` をかけ、
    確かめられなければ起動し直さずに人に返します (`personal-codex-review` の `LAUNCH.md` の同じ節と同じ扱い。
    `audit-<label>` の pane が無いことを、未起動の根拠にしません)。
 4. **回収する**。待つ回数は `--waits` で決めます (監査は 3 回、相談は 1 回)。
@@ -274,7 +277,8 @@ code や docs の本文は埋め込みません (Codex が sandbox の中で自�
   しません (`personal-grill-me` の `CONSULT.md` の相談と同じ。#421)。直接起動で、呼び出し側の command が
   `done.txt` を残さずに戻ったときも同じです。`Status: RUNNING` で pane (あれば)・run dir・nonce を返して人に渡し、
   その run の `done.txt` が現れるまで、同じ対象の監査 (反証) を新しく起動しません (2 本目が並んで走り、使用量を
-  二重に使う)。後から `done.txt` が現れたら、同じ続行の条件で判定します。run script の `codex exec` は
+  二重に使う)。ただし `pane_id` が null で `collect` が `RUNNING` の場合は、上の再開規則で未起動を確かめます。
+  後から `done.txt` が現れたら、同じ続行の条件で判定します。run script の `codex exec` は
   `personal-safe-run` で包まない (運用 instruction の「test と長時間の command」の例外。監査は read-only で test を
   走らせない。#512) ので、process を自分で探して止めず、pane があれば閉じません。止めるか (止めてから起動し直すか)
   は人が決めます (`codex exec` の argv には `-o <run dir>/result.json` が入るので、人は run dir の path で process を
