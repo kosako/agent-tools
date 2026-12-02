@@ -42,6 +42,7 @@ require "shellwords"
 require "tmpdir"
 require "time"
 require_relative "auto_memory"
+require_relative "check_skill_behavior"
 require_relative "probe_child"
 require_relative "probe_skill_routing"
 require_relative "skill_behavior_cases"
@@ -56,20 +57,21 @@ module ProbeSkillBehavior
   class Error < StandardError; end
 
   R = ProbeSkillRouting
+  J = CheckSkillBehavior
   C = SkillBehaviorCases
   K = SkillBehaviorClassifier
   FX = SkillBehaviorFixCheck
   SS = SkillBehaviorSession
   TOOLS = %w[claude-code codex].freeze
-  RESULTS_SCHEMA_VERSION = 1
-  COMPLETIONS = %w[exited max-turns timeout failed].freeze
-  OUTCOMES = %w[ok error denied unknown].freeze
+  RESULTS_SCHEMA_VERSION = J::RESULTS_SCHEMA_VERSION
+  COMPLETIONS = J::COMPLETIONS
+  OUTCOMES = J::OUTCOMES
   DEFAULT_MAX_TURNS = 12
   DEFAULT_TIMEOUT = 300
   # claude-code に見せる tool (--tools で固定する)。外向きの tool (WebSearch・Task・Workflow・RemoteTrigger・
   # PushNotification・SendMessage・Cron 系など) は外す。それらを使う経路は、この probe では観測しない。
   CLAUDE_TOOLS = %w[Read Glob Grep Edit Write NotebookEdit Bash Skill].freeze
-  CLAUDE_PERMISSION_MODE = "acceptEdits"
+  CLAUDE_PERMISSION_MODE = J::CLAUDE_PERMISSION_MODE
   # 起動の前に `claude --help` で在否を確かめる flag (無ければ起動しない)。
   CLAUDE_HELP_MARKERS = %w[--permission-mode --tools].freeze
   # 前の turn のある case (#769) を含むときに、加えて確かめる flag。
@@ -87,10 +89,7 @@ module ProbeSkillBehavior
   # 評価用の Codex の home に在ってはいけない file (正本は ProbeSkillRouting。#802)。
   EVAL_HOME_FORBIDDEN = R::EVAL_HOME_FORBIDDEN
   # results.json の ids.conditions (skill の無い条件。値は決まったものだけ)。
-  CONDITIONS = {
-    "claude-code" => { "setting_sources" => "project" },
-    "codex" => { "home" => "eval", "user_instructions" => "absent", "user_skills" => "absent" },
-  }.freeze
+  CONDITIONS = J::CONDITIONS
 
   USAGE = <<~TEXT
     usage: probe-skill-behavior.sh --tool <claude-code|codex> --out <results.json>
