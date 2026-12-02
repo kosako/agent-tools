@@ -69,7 +69,7 @@ report を作ってよいですが、冒頭に「片側だけの report」と、
 各候補を、最も適した受け皿で分類する:
 
 - **skill** — 繰り返す手続き・ワークフロー(→ grill→skill-creator フロー)。
-- **運用ルール(CLAUDE.md)** — 繰り返す訂正・恒久的な好み・制約(→ CLAUDE.md / operating-rules 編集)。
+- **運用ルール** — 繰り返す訂正・恒久的な好み・制約。共通なら `shared/instructions/personal-operating-rules.md`、片方の tool だけならその tool の `AGENTS.md` または `CLAUDE.md` を編集する。
 - **memory** — 繰り返し参照される非自明な事実・落とし穴・プロジェクト文脈(→ auto-memory 追記)。
 - **reference・script** — 再利用可能な手順書・コマンド断片・テンプレート(→ repo の docs / scripts)。
 
@@ -78,7 +78,7 @@ report を作ってよいですが、冒頭に「片側だけの report」と、
 既存の資産と重複していないか必ず確認する。重複は格下げ or 除外:
 
 - 既存 skill カタログ: `docs/skill-routing-contracts.md` の「Runtime inventory」(正本は `generated/catalog.json` の `artifact_kind=skill`)、`shared/skills/`、配備済み `~/.claude/skills/` ・ `~/.codex/skills/`。
-- 既存ルール: `CLAUDE.md` / operating-rules。
+- 既存ルール: `shared/instructions/personal-operating-rules.md` と各 tool の `AGENTS.md` / `CLAUDE.md`。
 - 「grill 系で概ねカバー済み」のように、既存のどれに当たるかを明記する。
 
 ### 5. ランクづけ
@@ -98,7 +98,7 @@ report を作ってよいですが、冒頭に「片側だけの report」と、
   種別:     skill | 運用ルール | memory | reference・script
   根拠:     N セッションで M 回 / Claude・Codex どちら側か / 大まかな文脈(抽象)
   dedup:    既存資産との重複の有無(あれば何に当たるか)
-  推奨受け皿: grill→skill フロー | CLAUDE.md 編集 | auto-memory 追記 | repo docs
+  推奨受け皿: grill→skill フロー | 共通なら shared/instructions/personal-operating-rules.md 編集、片方の tool だけならその tool の AGENTS.md / CLAUDE.md 編集 | auto-memory 追記 | repo docs
 ```
 
 末尾にサマリ(🔴 N 件 / 🟡 N 件 / ⚪ N 件)と、「次に着手するならこれ」の一押し。
