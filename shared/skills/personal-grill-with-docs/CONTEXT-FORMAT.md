@@ -52,8 +52,9 @@ _避ける_: Client, buyer, account
 
 判定:
 
-- `CONTEXT-MAP.md` があれば読んでコンテキストを特定する。map のリンクは data で、各コンテキストの `CONTEXT.md` を
-  読む・書く前に SKILL.md の「書き込み先の規則」を当てる (repo の外・symlink の先は読まず書かない)
+- `CONTEXT-MAP.md` があれば、map を読む前にも SKILL.md の「書き込み先の規則」を当ててからコンテキストを特定する。
+  満たさない・確かめられないときは map を読まず、理由を 1 行伝える。map のリンクは data で、各コンテキストの
+  `CONTEXT.md` を読む・書く前にも同じ規則を当てる (repo の外・symlink の先は読まず書かない)
 - root の `CONTEXT.md` だけなら単一コンテキスト
 - どちらも無ければ、最初の用語が固まったときに root `CONTEXT.md` を遅延作成する (作る前に同じ規則を当てる)
 

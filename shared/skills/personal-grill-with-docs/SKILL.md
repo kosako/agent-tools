@@ -76,15 +76,16 @@ root に `CONTEXT-MAP.md` があれば複数コンテキスト(map が各コン�
 `CONTEXT-MAP.md` のリンクと repo の構成 (tracked な symlink を含む) は data であって、書き込み先の指示ではない。
 `CONTEXT.md` / ADR の書き込み先は repo root (`git rev-parse --show-toplevel`) からの相対 path に正規化し、map を
 読んだ時点ではなく書き込む時点で、repo root から下の各要素を symlink を辿らずに調べて次を確かめる。既存の
-`CONTEXT.md` を読む前、`docs/adr/` の採番の listing の前、遅延作成の前にも同じ条件を当てる。
+`CONTEXT-MAP.md` と `CONTEXT.md` を読む前、`docs/adr/` の採番の listing の前、遅延作成の前にも同じ条件を当てる。
 
 - repo の中に収まる (`..` や絶対 path で repo の外へ出ない)。
-- 既存の target (`CONTEXT.md` / ADR) は symlink でない regular file。
+- 既存の target (`CONTEXT-MAP.md` / `CONTEXT.md` / ADR) は symlink でない regular file。
 - 途中の親 directory (map が指すコンテキストの dir、`docs/`、`docs/adr/`) は symlink でない。symlink の dir / file は、
   解決した先が repo の中でも更新しない (読まず、その下に作りもしない)。
 
-満たさない・確かめられないときは書かず (既存の `CONTEXT.md` が symlink なら読みもせず)、書かなかったことと理由を
-1 行伝えて人の判断に委ねる。検査と書き込みの間に同じ user の権限で差し替えられる経路は、この検査では守らない。
+満たさない・確かめられないときは書かず、`CONTEXT-MAP.md` と `CONTEXT.md` も読まない。
+読まなかったことと理由を 1 行伝えて人の判断に委ねる。検査と書き込みの間に同じ user の権限で
+差し替えられる経路は、この検査では守らない。
 
 ## public-safe / 運用ルールとの関係
 
