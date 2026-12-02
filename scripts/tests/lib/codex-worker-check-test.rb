@@ -45,6 +45,7 @@ write_exec(File.join(BIN, "git"), git_wrapper.sub('exec(ENV.fetch("FAKE_GIT_REAL
               when "base" then ARGV[2, 3] == %w[rev-parse --verify --end-of-options]
               when "messages" then ARGV.include?("--format=%B")
               when "patches" then ARGV.include?("-p")
+              when "paths" then ARGV[2] == "diff-tree"
               else false
               end
   if fail_here
@@ -54,6 +55,7 @@ write_exec(File.join(BIN, "git"), git_wrapper.sub('exec(ENV.fetch("FAKE_GIT_REAL
   if ENV["FAKE_ORIGIN_FETCH_URL"] && ARGV[2, 2] == %w[fetch origin]
     exec(ENV.fetch("FAKE_GIT_REAL"), *ARGV.first(3), ENV.fetch("FAKE_ORIGIN_FETCH_URL"), *ARGV.drop(4))
   end
+  warn "early git diagnostic" if ENV["FAKE_PATHS_GIT_NOTE"] && ARGV[2] == "diff-tree"
   exec(ENV.fetch("FAKE_GIT_REAL"), *ARGV)
 FAKE
 %w[personal-ja-style-check personal-work-marker-check personal-public-safety-gate].each do |name|
@@ -65,11 +67,15 @@ FAKE
     name = File.basename(__FILE__)
     File.open(ENV.fetch("FAKE_CHECK_LOG"), "a") { |f| f.puts JSON.generate([name, *ARGV]) }
     if name == "personal-public-safety-gate"
-      if ENV["FAKE_GATE_WARNING"]
+      if ARGV == ["--paths"] && ENV["FAKE_GATE_PATHS_FAIL"]
+        warn "path gate diagnostic"
+        exit 2
+      end
+      if ARGV == ["--stdin"] && ENV["FAKE_GATE_WARNING"]
         warn "public-safety-gate: warning: PRIVATE-BODY"
         exit(ENV["FAKE_GATE_FAIL"] ? 1 : 0)
       end
-      if ENV["FAKE_GATE_FAIL"]
+      if ARGV == ["--stdin"] && ENV["FAKE_GATE_FAIL"]
         warn "PRIVATE-BODY"
         exit 2
       end
@@ -108,6 +114,13 @@ def commit(message = "implementation\n\n#{TRAILER}", content = "safe\n")
   git(CLONE, "add", "work.txt")
   git(CLONE, "commit", "--allow-empty", "-qm", message)
   git(CLONE, "rev-parse", "HEAD")
+end
+
+def commit_path(path, content = "safe\n")
+  FileUtils.mkdir_p(File.dirname(File.join(CLONE, path)))
+  File.binwrite(File.join(CLONE, path), content)
+  git(CLONE, "add", "-f", "--", path)
+  git(CLONE, "commit", "-qm", "path check\n\n#{TRAILER}")
 end
 
 # collect が照合して転記した HEAD の記録 (#718)。この fixture は collect を通さないので、check の直前の HEAD で書く。
@@ -173,7 +186,8 @@ assert(result == { "status" => "READY", "issue" => 7, "branch" => name, "base_oi
   "marker" => "ok", "run_dir" => RUN }, "READY fields")
 assert(git(MAIN, "rev-parse", "refs/heads/#{name}") == head, "branch imported into main")
 assert(git_events.include?(["-C", MAIN, "fetch", "--no-tags", "--", CLONE, "refs/heads/#{name}:refs/heads/#{name}"]), "fetch uses explicit unforced refspec")
-assert(check_events.map(&:first) == %w[personal-ja-style-check personal-public-safety-gate gh gh gh personal-work-marker-check], "gate and destination order")
+assert(check_events.map(&:first) == %w[personal-ja-style-check personal-public-safety-gate personal-public-safety-gate gh gh gh personal-work-marker-check], "gate and destination order")
+assert(check_events.grep(Array).select { |e| e.first == "personal-public-safety-gate" }.map(&:last) == %w[--paths --stdin], "path gate precedes content gate")
 assert(File.file?(File.join(RUN, "snapshot-verify.txt")), "snapshot diagnostic retained")
 # Review state and several NUL-delimited records, including multiple coauthors.
 head = commit("二つ目\n\nCo-Authored-By: Human <human@example.invalid>\n#{TRAILER}")
@@ -397,6 +411,58 @@ failure("public-safety", "merge-commit")
 assert(check_events.empty?, "merge stops style and gate")
 assert(File.read(File.join(RUN, "gate-publish.err")).include?(git(CLONE, "rev-parse", "HEAD")), "merge oid diagnostic retained")
 
+branch
+commit_path("notes.local.md")
+failure("public-safety", "publish-gate")
+assert(check_events.map(&:last).include?("--paths") && check_events.none? { |e| e.last == "--stdin" || e.first == "gh" },
+       "local-only path stops before content gate and destination")
+assert(File.read(File.join(RUN, "gate-publish.err")).include?("local-only-file"), "path finding saved")
+failure("public-safety", "publish-gate", {}, args: ["--accept-warnings"])
+branch
+commit_path("x.local")
+git(CLONE, "rm", "--", "x.local")
+git(CLONE, "commit", "-qm", "remove\n\n#{TRAILER}")
+assert(git(CLONE, "diff", BASE, "HEAD").empty?, "deleted path is absent from cumulative diff")
+failure("public-safety", "publish-gate")
+branch
+commit
+FileUtils.mkdir_p(File.join(CLONE, ".agent-packets"))
+git(CLONE, "mv", "work.txt", ".agent-packets/1.md")
+git(CLONE, "commit", "-qm", "rename\n\n#{TRAILER}")
+failure("public-safety", "publish-gate")
+branch
+commit_path("a b\nc.local")
+failure("public-safety", "publish-gate")
+assert(File.read(File.join(RUN, "gate-publish.err")).include?("blocked: a b\nc.local:0"),
+       "space and newline remain one path")
+branch
+commit
+failure("public-safety", "publish-gate", { "FAKE_GATE_PATHS_FAIL" => "1", "FAKE_PATHS_GIT_NOTE" => "1" })
+diagnostic = File.read(File.join(RUN, "gate-publish.err"))
+assert(diagnostic.include?("early git diagnostic") && diagnostic.include?("path gate diagnostic"),
+       "path gate stderr appends after earlier publish diagnostics")
+
+# base に既にある local-only file の削除と変更は staged mode と同じ範囲で扱う。
+branch
+commit_path("seed.local", "base\n")
+local_base = git(CLONE, "rev-parse", "HEAD")
+git(ORIGIN, "fetch", "--no-tags", CLONE, local_base)
+git(ORIGIN, "update-ref", "refs/heads/main", local_base, BASE)
+name = "feat/7-delete-base-local"
+git(CLONE, "switch", "-qc", name, local_base)
+reset_packet("branch: #{name}\nlast_run: #{RUN.to_json}\n")
+git(CLONE, "rm", "--", "seed.local")
+git(CLONE, "commit", "-qm", "delete local file\n\n#{TRAILER}")
+assert(invoke_check["status"] == "READY", "deleting base local-only path is allowed")
+name = "feat/7-modify-base-local"
+git(CLONE, "switch", "-qc", name, local_base)
+reset_packet("branch: #{name}\nlast_run: #{RUN.to_json}\n")
+File.write(File.join(CLONE, "seed.local"), "changed\n")
+git(CLONE, "add", "-f", "seed.local")
+git(CLONE, "commit", "-qm", "modify local file\n\n#{TRAILER}")
+assert(invoke_check["status"] == "READY", "modifying base local-only path is allowed")
+git(ORIGIN, "update-ref", "refs/heads/main", BASE, local_base)
+
 name = branch
 head = commit
 failure("public-safety", "publish-gate", { "FAKE_GATE_FAIL" => "1" })
@@ -407,7 +473,7 @@ assert(git(MAIN, "rev-parse", "refs/heads/#{name}") == head, "warning stop alrea
 result = invoke_check(0, { "FAKE_GATE_WARNING" => "1" }, args: ["--accept-warnings"])
 assert(result["status"] == "READY" && result["accepted_warnings"] == true && result["head_oid"] == head,
        "accepted warning retries the same imported head")
-assert(check_events.map(&:first) == %w[personal-ja-style-check personal-public-safety-gate gh gh gh personal-work-marker-check],
+assert(check_events.map(&:first) == %w[personal-ja-style-check personal-public-safety-gate personal-public-safety-gate gh gh gh personal-work-marker-check],
        "accepted warning still checks destination and marker")
 assert(File.read(File.join(RUN, "gate-publish.err")).include?("public-safety-gate: warning:"), "accepted warning retained")
 failure("public-safety", "gate-warning", { "FAKE_GATE_WARNING" => "1" })
@@ -527,8 +593,8 @@ end
   assert(result["blocked_at"] == at, "git failure classified")
   assert(check_events.none? { |a| a.first == "personal-public-safety-gate" || a.first == "gh" }, "git failure prevents publication gate and destination")
 end
-%w[origin-fetch head base messages patches].each do |step|
-  at = %w[messages patches].include?(step) ? "public-safety" : "trailer"
+%w[origin-fetch head base messages patches paths].each do |step|
+  at = %w[messages patches paths].include?(step) ? "public-safety" : "trailer"
   code = at == "trailer" ? "trailer" : "publish-material"
   failure(at, code, { "FAKE_CHECK_GIT_STEP" => step })
   assert(check_events.none? { |a| a.first == "personal-public-safety-gate" || a.first == "gh" }, "late git failure prevents gate and destination")
