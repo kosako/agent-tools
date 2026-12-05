@@ -105,3 +105,4 @@ Next step: <退避先を人が確かめて消す (中で git を実行する前�
 
 worker の本文 (最終 message / diff / commit message) を停止結果へ転記しません。secret / 実 home
 path / 外部 URL も同様です。この結果は委譲 process の判定であり、PR の merge readiness ではありません。
+`result-too-large` は `executor-result` の停止として報告します。packet には固定 entry と run が残り、最終 message の本文は含まれません。

@@ -69,6 +69,7 @@ herdr の失敗を含め、書いた起動記録と作成済みの file は削�
 その後、`completion` で停止理由を返します。
 通常の回収経路は `pane-log`、`snapshot`、`commits`、`transcription` の順です。
 質問があれば最後の `transcription` で停止を記録します。
+最終 message の転記用 JSON が 64 KiB を超える場合も、本文を転記せず `executor-result` で停止を記録します。
 
 ## 停止後の state と回復 (正本)
 
@@ -127,6 +128,7 @@ packet の検査前に止まる場合は、state や記録の有無自体を確�
 | `collect` | `BLOCKED` | `executor-exit` | `nonce-mismatch` | blocked / run を保持。stop を書込済み | 人が停止理由と変更を確認して再開を判断 | 人が原因と保存した変更を確認し、許可後に launch。修正依頼を足す場合は先に worker-update round |
 | `collect` | `BLOCKED` | `executor-result` | `empty-result` | 初回: 元の状態 / run、書込なし。2回目: blocked / run、stop 書込済み | 指揮役が retryable を確認 | true のときだけ retry-empty。false は人に返し、自動再試行しない |
 | `collect` | `BLOCKED` | `executor-result` | `io` | 初回の空の結果では元の状態 / run。stop 後なら blocked / run。書込は再読込で確認 | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
+| `collect` | `BLOCKED` | `executor-result` | `result-too-large` | blocked / run と tab を保持。短い固定 entry を stop で書込済み。retryable は false | 指揮役が run dir の result.md を確認 | 最終 message を短く書き直す修正 round を worker-update round で記録し、launch。run-start が open に戻す |
 | `collect` | `BLOCKED` | `executor-result` | `worker-question` | blocked / run を保持。stop を書込済み | 人が停止理由と変更を確認して再開を判断 | 人が回答を決め、許可された worker-update round で依頼に追記。launch の run-start が open に戻す |
 | `collect` | `BLOCKED` | `launch-record` | `invalid-launch-record` | 状態・run / last_run を保持。書込なし | 人が対象 run の由来と生存を確認 | 回収可能なら collect。復旧できない記録は人が破棄を決めた後に「記録の破棄」の順で stop、launch。other_issue があれば先にその Issue を解決 |
 | `collect` | `BLOCKED` | `launch-record` | `io` | 状態・run / last_run を保持。書込なし | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
@@ -480,7 +482,8 @@ RUNNING の保持する記録と次の手も、上の正本の表に従います
 2. 残った process を観測し、snapshot を照合する。
 3. 最終 message の6つの見出しと順序、packet の予約構文が無いことを検査する。
 4. public-safety gate に通し、必要なら home-path だけを置き換えて再検査する。
-5. 停止理由の節が「なし」なら result として転記し、run から last_run への移動を読み直す。
+5. 次の入口を含む worker-update 用 JSON の byte 数を確かめる。64 KiB を超えたら短い固定 entry を stop で書く。
+6. 停止理由の節が「なし」なら result として転記し、run から last_run への移動を読み直す。
 
 見出しは `到達点`、`判断`、`未完`、`停止理由 または 質問`、`commits`、`次の 1 アクション` です。
 この順に1回ずつ必要です。brief は `### ` を付けるよう求めますが、回収は `### <語>` の行と `<語>` だけの行の両方を
@@ -511,6 +514,8 @@ state と記録、回復の順は「停止後の state と回復 (正本)」に�
 snapshot の stderr は `snapshot-verify.txt` に保存します。
 最終 message が書式と gate を通れば worker/codex の entry を使います。
 通らなければ orchestrator/claude の固定文で、区分、exit、退避 file 名だけを記録します。
+`result-too-large` は本文を転記せず、orchestrator/claude の短い固定 entry で停止します。
+判定には `result` と質問の `stop` に渡す JSON 全体を使います。次の入口も含みます。
 stop は run と tab を残します。次の入口は、`request` が `same` のときだけ置き換えます。
 
 ## retry-empty の入力と出力

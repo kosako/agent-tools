@@ -153,6 +153,7 @@ shell 引数に埋め込まない。diff や既存 code は、worker が clone �
   に cache を書く。#510)。
 - 最終 message の書式 (転記元): `### 到達点`、`### 判断`、`### 未完`、
   `### 停止理由 または 質問`、`### commits`、`### 次の 1 アクション` の順に各1回書く。
+  UTF-8 で 32 KiB 以内に収め、長い表や log は要約する。
   停止理由は orchestrator の判断待ちで作業を止める理由に限る。無ければ「なし」と書く。
   実行できなかった test や読めなかった process 一覧は `未完` に書く。commits は oid と subject の一覧にする。
   `次の 1 アクション` は worker 自身の次の手だけを書き、完了して review 待ちなら「なし (review 待ち)」と
@@ -212,6 +213,9 @@ worker の修正 round か人の確認に回す。公開前の `check` は `clon
 同じ brief を新しい run dir と nonce で1回だけ再実行する。成功したら再び `collect` で回収する。
 2回目も空、質問、失敗、limit では自動で再起動しない。
 質問は `executor-result` / `worker-question` として返し、依頼への回答を待つ。
+転記用 JSON が 64 KiB を超えたときは `executor-result` / `result-too-large` で止まる。
+run dir の結果を確認し、短く書き直す修正 round を記録して launch する。
+この停止では本文を packet に写さず、run と tab を保持する。
 
 終了失敗・limit・2回目の空の結果は、snapshot の照合と退避の後に `worker-update` の `stop` 操作で記録する。
 質問は書式と gate を通した最終 message を `stop` で転記する。
