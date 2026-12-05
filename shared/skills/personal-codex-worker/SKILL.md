@@ -218,6 +218,8 @@ run dir の結果を確認し、短く書き直す修正 round を記録して l
 この停止では本文を packet に写さず、run と tab を保持する。
 
 終了失敗・limit・2回目の空の結果は、snapshot の照合と退避の後に `worker-update` の `stop` 操作で記録する。
+`nonce-mismatch` では最終 message を読まず、固定 entry に理由と未転記、退避 file 名を記録する。
+0 以外の終了と limit で書式と gate を通した結果を転記するときは、exit 値と完了未確認を先頭に注記する。
 質問は書式と gate を通した最終 message を `stop` で転記する。
 `state: blocked` にし、run と tab を残す。orchestrator は worker の代わりに commit しない。
 照合・退避・転記の検査で止まった場合は、packet の state を推測で変えない。

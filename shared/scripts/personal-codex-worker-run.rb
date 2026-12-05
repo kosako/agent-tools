@@ -808,11 +808,14 @@ module CodexWorkerRun
       stage("snapshot", "clone") { verify_snapshot(@run) }
       stage("backup", "clone") { backup_changes }
       stage("transcription", "transcription") do
-        role = "orchestrator/claude" if code == "result-too-large"
-        unless code == "result-too-large"
+        role = "orchestrator/claude" if %w[result-too-large nonce-mismatch].include?(code)
+        unless role
           begin
             entry, sections, _redacted = gated_result
             role, following = "worker/codex", sections.fetch("次の 1 アクション").strip
+            if exit_code.is_a?(Integer) && exit_code != 0
+              entry = "(orchestrator 注: worker は exit #{exit_code} で終わった。完了を確かめていない結果)\n\n" + entry
+            end
           rescue Stop => e
             raise unless %w[result-format gate].include?(e.code)
             role = "orchestrator/claude"
@@ -821,7 +824,11 @@ module CodexWorkerRun
           end
         end
         if role == "orchestrator/claude"
-          if code == "result-too-large"
+          if code == "nonce-mismatch"
+            entry = "停止の区分: executor-exit。理由: nonce-mismatch。result.md は転記していない。\n" \
+                    "退避: wip-status.txt、wip-staged.patch、wip-unstaged.patch、wip-untracked.tar。"
+            following = "完了記録と退避した変更を確かめてから、再開を判断する。"
+          elsif code == "result-too-large"
             entry = "停止の区分: executor-result。理由: result-too-large。最終 message の転記用 JSON が 64 KiB を超えた。"
             following = "最終 message を確認し、短く書き直す修正 round を記録して再開する。"
           else
