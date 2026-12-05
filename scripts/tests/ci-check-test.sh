@@ -195,8 +195,30 @@ check("tag on a value", file_error("on: push\njobs:\n  a:\n    runs-on: x\n    t
 check("tag on a key", file_error("!!str on: push\njobs:\n  a:\n    runs-on: x\n    timeout-minutes: 5\n") == "明示の tag は読まない")
 # 深い入れ子は、再帰する読み込みの前に止める (SystemStackError にしない)。workflow の普通の深さは読める。
 nested = ->(n) { "on: push\njobs:\n  a:\n    runs-on: x\n    timeout-minutes: 5\n    env:\n      X: " + ("[" * n) + ("]" * n) + "\n" }
-check("deep nesting", file_error(nested.call(100_000)) == "入れ子が深すぎる (64 段まで)")
+# 落ちたときに版の違いを追えるよう、読んでいる libyaml の版を出す (#880)。
+warn "note: libyaml #{Psych::LIBYAML_VERSION}"
+deep_error = file_error(nested.call(100_000))
+check("deep nesting (#{deep_error.inspect}、libyaml #{Psych::LIBYAML_VERSION})", deep_error == "入れ子が深すぎる (64 段まで)")
 check("moderate nesting is read", file_error(nested.call(40)).nil?)
+# libyaml は 0.2.6 から、scanner が入れ子 1000 段で止まる (problem は "exceeded maximum nesting depth")。scanner は先を
+# 読むので、深い flow の入れ子は DepthGuard の前に Psych::SyntaxError になる。手元の libyaml の版によらず確かめるため、
+# parse の失敗を差し替えて、DepthGuard と同じ理由に揃うことと、ほかの構文の誤りは今の理由のままであることを見る (#880)。
+def with_parse_error(problem)
+  original = Psych::Parser.instance_method(:parse)
+  Psych::Parser.send(:define_method, :parse) do |*|
+    raise Psych::SyntaxError.new("ci.yml", 6, 1027, 1100, problem, "while increasing flow level")
+  end
+  yield
+ensure
+  Psych::Parser.send(:define_method, :parse, original)
+end
+with_parse_error("exceeded maximum nesting depth") do
+  check("libyaml の入れ子の上限は同じ理由", file_error("on: push\n") == "入れ子が深すぎる (64 段まで)")
+end
+with_parse_error("found unexpected end of stream") do
+  check("ほかの構文の誤りは YAML として読めない", file_error("on: push\n") == "YAML として読めない (Psych::SyntaxError)")
+end
+check("parse の差し替えを戻した", file_error(nested.call(40)).nil?)
 check("top level is a list", file_error("- a\n") == "top level が mapping でない")
 check("jobs missing", file_error("on: push\n") == "jobs が mapping でない")
 check("jobs empty", file_error("on: push\njobs: {}\n") == "jobs が mapping でない")
@@ -677,7 +699,7 @@ check("cli deep nesting: finishes in time", !res.nil?)
 if res
   report = JSON.parse(res[0]) rescue nil
   check("cli deep nesting: exit 2 with JSON (#{res[1]})", res[2].exitstatus == 2 && report.is_a?(Hash))
-  check("cli deep nesting: listed and others checked",
+  check("cli deep nesting: listed and others checked (#{report && report["scope"].inspect})",
         report && report["scope"]["not_seen"] == [".github/workflows/deep.yml (入れ子が深すぎる (64 段まで))"] &&
           report["scope"]["seen"] == [".github/workflows/test.yml"])
 end

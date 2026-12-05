@@ -80,6 +80,9 @@ module CiCheck
   MAX_FILE_BYTES = 1024 * 1024
   # YAML の collection の入れ子の深さの上限 (DepthGuard)。workflow は 10 段ほどなので余裕を持たせる。
   MAX_DEPTH = 64
+  DEPTH_REASON = "入れ子が深すぎる (#{MAX_DEPTH} 段まで)".freeze
+  # libyaml (0.2.6 から) の scanner が入れ子の上限で止まるときの problem の文言。
+  LIBYAML_NESTING_PROBLEM = "exceeded maximum nesting depth".freeze
   # `git ls-tree -z -l` の 1 entry: <mode> SP <type> SP <oid> SP <size (blob 以外は -)> TAB <name>。
   TREE_ENTRY_RE = /\A(\d{6}) (blob|tree|commit) ([0-9a-f]{40}|[0-9a-f]{64}) +(\d+|-)\t(.+)\z/m.freeze
   REGULAR_MODES = %w[100644 100755].freeze
@@ -167,7 +170,7 @@ module CiCheck
 
     def enter
       @depth += 1
-      raise FileError, "入れ子が深すぎる (#{MAX_DEPTH} 段まで)" if @depth > MAX_DEPTH
+      raise FileError, DEPTH_REASON if @depth > MAX_DEPTH
     end
   end
 
@@ -537,6 +540,12 @@ module CiCheck
           end
     check_keys!(root, doc)
     [root, doc]
+  rescue Psych::SyntaxError => e
+    # libyaml は 0.2.6 から、scanner が入れ子 1000 段で止まる。scanner は `[` が key になりうるかを確かめるために先を
+    # 読む (約 1024 文字) ので、深い flow の入れ子は DepthGuard が event を受け取る前にここへ来る。同じ理由で止める (#880)。
+    raise FileError, DEPTH_REASON if e.problem == LIBYAML_NESTING_PROBLEM
+
+    raise FileError, "YAML として読めない (#{e.class})"
   rescue Psych::Exception, ArgumentError => e
     raise FileError, "YAML として読めない (#{e.class})"
   end
