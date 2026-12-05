@@ -74,6 +74,7 @@ module Packet
 
   # 入力・構成のエラー (exit 2)。message は公開してよい内容に限る (packet 本文を含めない)。
   class Error < StandardError; end
+  class PostFailed < Error; end
   # gate が definite finding で止めた (exit 1)。診断は gate 自身が stderr に出している。
   class Rejected < StandardError; end
   # gate が exit 0 で警告 (suspicious) を出した。人の確認なしには投稿しない (#413)。
@@ -579,7 +580,7 @@ module Packet
     out, err, status = Open3.capture3("gh", *args)
     unless status.success?
       first = err.lines.first.to_s.strip
-      raise Error, "gh issue comment が失敗しました#{first.empty? ? '' : " (#{first})"}。" \
+      raise PostFailed, "gh issue comment が失敗しました#{first.empty? ? '' : " (#{first})"}。" \
                    "network / 認証に到達できない環境なら Claude か人が publish してください"
     end
     out.strip
@@ -729,8 +730,38 @@ module Packet
       File.unlink(tmp) rescue nil
       raise Error, "#{path}: 読んだ後に packet が変わりました。投稿しません。もう一度実行してください"
     end
+    verified_after_failure = false
     begin
       url = post_comment(issue, repo, text)
+    rescue PostFailed => post_error
+      begin
+        envelope = read_issue("comments", issue, repo)
+        raise Error, "#{READER_NAME} の comments が配列ではありません" unless envelope["comments"].is_a?(Array)
+
+        comments = envelope["comments"]
+        unless comments.all? { |comment| comment.is_a?(Hash) && comment["author_trust"].is_a?(String) &&
+                               comment["body"].is_a?(String) }
+          raise Error, "#{READER_NAME} の comment の形が読めません"
+        end
+        current_marker = "#{marker(issue, at)}\n"
+        if comments.any? { |comment| comment.is_a?(Hash) && comment["author_trust"] == "self" &&
+                            comment["body"].is_a?(String) && comment["body"].lines.first == current_marker &&
+                            published_copy(comment, front.issue).nil? }
+          raise Error, "今回の写しの形が読めません"
+        end
+        if comments.any? { |comment| (copy = published_copy(comment, front.issue)) && copy.published.iso8601 == at.iso8601 }
+          url = ""
+          verified_after_failure = true
+        else
+          File.unlink(tmp) rescue nil
+          raise post_error
+        end
+      rescue Error => e
+        raise if e.equal?(post_error)
+
+        raise Error, "gh issue comment は失敗を返し、投稿の成否を確かめられません (#{e.message})。Issue のコメントを人が見て、" \
+                     "投稿されていれば #{tmp} を #{path} に移し、投稿されていなければ #{tmp} を消してから再実行してください"
+      end
     rescue Error
       File.unlink(tmp) rescue nil
       raise
@@ -748,7 +779,7 @@ module Packet
       raise Error, "投稿は完了しました (#{where}) が、packet の差し替えに失敗しました " \
                    "(#{e.class})。再実行せず、更新内容 #{tmp} を #{path} に手で移してください"
     end
-    puts "published: #{where}"
+    puts "published: #{where}#{verified_after_failure ? ' (gh は失敗を返しましたが、投稿を確認しました)' : ''}"
   end
 
   # 差し替える前の packet が、読んだときと同じ byte か (#719)。読めなければ同じと見なさない。

@@ -12,9 +12,10 @@ risk:
 # 本 script は #253 PR-2 の実装 PR で author≠reviewer レビューのうえ承認。
 # 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
+# #869 で、gh の応答を失った投稿を Issue の写しで確かめる処理を追加した。
 review:
   human_review: approved
-  approved_build_id: sha256:b8108eb019484564215100125207411d2e421b5aff3cc62c2fc5a2763e6ad568
+  approved_build_id: sha256:73d597d409664feaf89629dae3bb4c5913079250b072f5b175555fe760d7c8c8
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-packet.rb
