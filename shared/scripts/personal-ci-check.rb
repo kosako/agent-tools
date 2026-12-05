@@ -542,7 +542,8 @@ module CiCheck
     [root, doc]
   rescue Psych::SyntaxError => e
     # libyaml は 0.2.6 から、scanner が入れ子 1000 段で止まる。scanner は `[` が key になりうるかを確かめるために先を
-    # 読む (約 1024 文字) ので、深い flow の入れ子は DepthGuard が event を受け取る前にここへ来る。同じ理由で止める (#880)。
+    # 読む (約 1024 文字) ので、深い flow の入れ子は DepthGuard が上限を検出する前に scanner のエラーになり、ここへ来る。
+    # 同じ理由で止める (#880)。
     raise FileError, DEPTH_REASON if e.problem == LIBYAML_NESTING_PROBLEM
 
     raise FileError, "YAML として読めない (#{e.class})"

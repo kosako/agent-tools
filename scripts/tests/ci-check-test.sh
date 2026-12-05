@@ -201,7 +201,7 @@ deep_error = file_error(nested.call(100_000))
 check("deep nesting (#{deep_error.inspect}、libyaml #{Psych::LIBYAML_VERSION})", deep_error == "入れ子が深すぎる (64 段まで)")
 check("moderate nesting is read", file_error(nested.call(40)).nil?)
 # libyaml は 0.2.6 から、scanner が入れ子 1000 段で止まる (problem は "exceeded maximum nesting depth")。scanner は先を
-# 読むので、深い flow の入れ子は DepthGuard の前に Psych::SyntaxError になる。手元の libyaml の版によらず確かめるため、
+# 読むので、深い flow の入れ子は DepthGuard が上限を検出する前に Psych::SyntaxError になる。手元の libyaml の版によらず確かめるため、
 # parse の失敗を差し替えて、DepthGuard と同じ理由に揃うことと、ほかの構文の誤りは今の理由のままであることを見る (#880)。
 def with_parse_error(problem)
   original = Psych::Parser.instance_method(:parse)
