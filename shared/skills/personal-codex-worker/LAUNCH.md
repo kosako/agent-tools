@@ -98,6 +98,7 @@ worker に直させるときは §4 の `round` で修正 round の項を依頼�
 2. 指揮役は packet を読み直し、破棄を決めた理由を entry に書く。
    `worker-update` の `stop` で `blocked` にし、`next` に再開の入口を記す。`run` は保持する。
 3. `launch` で起動し直す。`run-start` が blocked を open に戻し、記録を新しい run に置き換える。
+   元の worker が codex 以外なら、worker を codex に変え、結果に変更を記録する。
 
 tab の作成前に手渡しになった run の run dir には `tab-id` が無い。
 前の round の `#<issue>` の tab が残っていると、`stop` 後の `launch` はその所有を確かめられない。

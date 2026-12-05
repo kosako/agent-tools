@@ -182,6 +182,7 @@ model family / reasoning effort は brief に書かない (preflight の launch 
 `STARTED` は起動の受付であり、完了の判定ではない。続けて `collect` へ進む。
 run dir は worker が書ける clone、`/tmp`、`$TMPDIR` の外に置かれる。
 起動の前に `worker-update` の `run-start` 操作で記録し、読み直してから起動する。
+元の `worker` が `codex` 以外なら、この操作で `codex` に変え、変更を `結果` に記録する。
 
 完了の正本は nonce が一致し exit 0 の `done.txt` と、空でない `result.md`。
 端末の sentinel は起床の合図だけに使う。

@@ -92,7 +92,8 @@ def call_update(data, expected = 0, args: ["7", "--stdin"], source: SOURCE, env:
     assert(JSON.parse(list).first["state"] == result["state"], "returned state")
     old_front = Packet.parse_text(before.dup.force_encoding(Encoding::UTF_8), PATH_PACKET)
     new_front = Packet.parse(PATH_PACKET)
-    untouched = %i[issue title worker published]
+    untouched = %i[issue title published]
+    untouched << :worker unless data["operation"] == "run-start"
     untouched += case data["operation"]
                  when "branch" then %i[pr state updated run tab last_run]
                  when "run-start" then %i[branch pr]
@@ -105,7 +106,8 @@ def call_update(data, expected = 0, args: ["7", "--stdin"], source: SOURCE, env:
     old_secs = Packet.sections(old_front.body)
     new_secs = Packet.sections(new_front.body)
     untouched_sections = case data["operation"]
-                         when "branch", "run-start", "review", "done" then %w[依頼 結果 次の入口]
+                         when "branch", "review", "done" then %w[依頼 結果 次の入口]
+                         when "run-start" then old_front.worker == "codex" ? %w[依頼 結果 次の入口] : %w[依頼 次の入口]
                          when "result", "stop" then %w[依頼]
                          when "round" then data.key?("review_entry") ? [] : %w[結果]
                          when "entry" then data.key?("next") ? %w[依頼] : %w[依頼 次の入口]
@@ -134,6 +136,15 @@ def list_row
   assert(status.success?, "list failed: #{err}")
   JSON.parse(out).first
 end
+
+# A10: 書き手、操作、frontmatter の説明が担当変更の契約を示す。
+docs = File.read(File.expand_path("../../docs/agent-packets.md", File.dirname(SOURCE)))
+writer_line = docs.lines.find { |line| line.start_with?("| `## 結果` |") }
+run_start_line = docs.lines.find { |line| line.start_with?("| `run-start` |") }
+worker_description = docs[/^- `worker`:.*?(?=^- `run` \/ `tab`)/m]
+assert(writer_line&.include?("担当変更") && writer_line.include?("orchestrator/claude"), "A10 writer table")
+assert(run_start_line&.include?("worker は codex") && run_start_line.include?("updated"), "A10 run-start row")
+assert(worker_description&.include?("run-start") && worker_description.include?("updated"), "A10 worker description")
 
 # YAML.dump folds a long title just as pull_text does. Every operation must keep it,
 # along with plain backslashes and unrelated YAML values, byte-for-byte.
@@ -221,6 +232,7 @@ assert(result["updated_changed"] && current.state == "open" && current.last_run.
 reset
 result = update("run-start", "run" => RUN, "tab" => "#7")
 assert(current.run == RUN && current.tab == "#7" && !result["updated_changed"], "open run-start")
+assert(current.worker == "codex" && Packet.sections(current.body)["結果"] == Packet.sections(Packet.parse_text(ORIGINAL, PATH_PACKET).body)["結果"], "A01 codex keeps result")
 assert(File.read(PATH_PACKET).include?("run: #{RUN.to_json}\n") && File.read(PATH_PACKET).include?('tab: "#7"'), "quoted launch fields")
 assert(list_row["run_status"] == "unfinished", "unfinished run")
 File.write(File.join(RUN, "done.txt"), "0\n")
@@ -248,6 +260,54 @@ update("stop", "run" => RUN + "-missing", "role" => "worker/codex", "entry" => "
 assert(current.state == "blocked" && current.run == RUN + "-missing" && current.tab == "#7", "stop preserves active record")
 result = update("run-start", "run" => RUN, "tab" => "#7")
 assert(current.state == "open" && current.run == RUN, "blocked replaces run")
+
+# A02-A08: 担当の変更、1 回の差し替え、写しと pull の読取。
+rename_hook = File.join(ROOT, "rename-hook.rb")
+rename_log = File.join(ROOT, "rename.log")
+File.write(rename_hook, <<~'RUBY')
+  module PacketRenameCount
+    def rename(from, to)
+      File.open(ENV.fetch("PACKET_RENAME_LOG"), "a") { |f| f.puts(from) }
+      super
+    end
+  end
+  File.singleton_class.prepend(PacketRenameCount)
+RUBY
+%w[claude human].each do |worker|
+  reset(ORIGINAL.sub("worker: codex", "worker: #{worker}"))
+  File.write(rename_log, "")
+  before_sha = Digest::SHA256.file(PATH_PACKET).hexdigest
+  data = payload("run-start", "run" => RUN, "tab" => "#7")
+  assert(data["expected_sha256"] == before_sha, "A05 expected digest comes from old packet")
+  result = call_update(data, env: { "RUBYOPT" => "-r#{rename_hook}", "PACKET_RENAME_LOG" => rename_log })
+  front = current
+  entry = "### #{Time.now.strftime('%Y-%m-%d')} orchestrator/claude\n\n担当を #{worker} から codex に変えた (Codex の worker への委譲の起動)"
+  assert(front.worker == "codex" && front.run == RUN && front.tab == "#7", "A02/A03 changes worker with launch record")
+  assert(Packet.sections(front.body)["結果"].rstrip.end_with?(entry), "A02/A03 records original worker")
+  assert(result["updated_changed"] && front.unpublished? && (Time.now.to_i - front.updated.to_i).abs <= 2,
+         "A02/A03 updates timestamp and marks unpublished")
+  assert(File.readlines(rename_log).size == 1 && result["sha256"] == Digest::SHA256.file(PATH_PACKET).hexdigest,
+         "A05 one rename contains all changes")
+  if worker == "claude"
+    copy_for_pull = Packet.compose(front, Time.now)
+    pulled = Packet.published_copy({ "author_trust" => "self", "body" => copy_for_pull }, 7)
+    assert(pulled && pulled.worker == "codex" && pulled.results.last[1].include?(entry), "A08 pull accepts copy")
+    deploy = File.join(ROOT, "publish-deploy")
+    FileUtils.mkdir_p(deploy)
+    FileUtils.cp(SOURCE, File.join(deploy, "personal-packet"))
+    FileUtils.cp(File.join(File.dirname(SOURCE), "personal-public-safety-gate.rb"), File.join(deploy, "personal-public-safety-gate"))
+    File.chmod(0755, File.join(deploy, "personal-public-safety-gate"))
+    copy, err, status = Open3.capture3(RbConfig.ruby, File.join(deploy, "personal-packet"), "publish", "7", "--dry-run")
+    assert(status.success?, "A07 publish dry-run: #{err}")
+    assert(copy.include?("state: open / worker: codex") && copy.include?(entry), "A07 copy has worker and latest entry")
+  end
+end
+reset(ORIGINAL.sub("state: open", "state: blocked").sub("worker: codex", "worker: claude"))
+update("run-start", "run" => RUN, "tab" => "#7")
+assert(current.state == "open" && current.worker == "codex" &&
+       Packet.sections(current.body)["結果"].include?("担当を claude から codex に変えた"), "A04 blocked restart")
+reset(ORIGINAL.sub("state: open", "state: review").sub("worker: codex", "worker: claude"))
+assert(update("run-start", { "run" => RUN, "tab" => "#7" }, 1)["reason_code"] == "precondition", "A06 rejects before change")
 
 %w[open review blocked].each do |state|
   reset(ORIGINAL.sub("state: open", "state: #{state}"))

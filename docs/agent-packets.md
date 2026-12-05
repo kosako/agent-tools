@@ -31,7 +31,7 @@ Codex の sandbox から読める場所に置くため。
 | 節 | 書けるのは | 操作 |
 |---|---|---|
 | `## 依頼` | orchestrator のみ | packet の作成と同時に書く。作成の後に足すときは `worker-update` の `round` で追記 (#782)。既存の文の訂正だけは直接の編集で、窓が残る (下の「tooling」の残る書き手) |
-| `## 結果` | worker (実装) / reviewer (verdict) / orchestrator (委譲した worker の停止記録と、転記の後の回収・trailer 検査・公開する内容の gate の停止 (#412 / #413) だけ。見出しは `orchestrator/claude`)。packet に書けない worker (委譲した Codex) の分は orchestrator が worker の最終 message から転記する (見出しは `worker/codex`) | `### <日付> <役割/agent>` 見出しで区切って追記 |
+| `## 結果` | worker (実装) / reviewer (verdict) / orchestrator (委譲した worker の起動時の担当変更、停止記録、転記の後の回収・trailer 検査・公開する内容の gate の停止 (#412 / #413)。見出しは `orchestrator/claude`)。packet に書けない worker (委譲した Codex) の分は orchestrator が worker の最終 message から転記する (見出しは `worker/codex`) | `### <日付> <役割/agent>` 見出しで区切って追記 |
 | `## 次の入口` | worker (委譲した worker の分は orchestrator が worker の最終 message から写す。worker が止まって最終 message が無いときは orchestrator が続きの入り方を書く。修正 round (review の指摘、または転記の後に受け入れ条件を満たさないと判断したとき。#412) を始めるときは orchestrator が書く。下記) | 現在地に上書き |
 
 frontmatter の `run` / `tab` (起動の記録) と `last_run` (最後の run dir) を書く・消すのも orchestrator だけ。
@@ -152,6 +152,9 @@ PR #124 の should 1 件を直して re-review を依頼する。
     逆に記録より先に `open` に戻すと、起動の前に止まった (preflight など) ときに、古い停止の run が「完了・未転記」
     に見える。`state` は写しの対象なので、この書き込みでは `updated` も今の日時にする。記録を書いた後に人手の実行に渡す (`launch-path`) ときや、worker が動いているか確かめられない
     (`launch-record`) ときは、`open` と記録をそのまま残す (止まったと確かめていないので `blocked` にしない)。
+- `worker`: 現在の担当 (`claude` / `codex` / `human`)。Codex の worker に委譲して起動するときは、
+  orchestrator が `run-start` で `codex` にする。元の担当が `codex` 以外なら、元の値と変更理由を
+  同じ書き込みの `結果` に残し、`updated` を今の日時にする。`worker` は Issue の写しの見出しに出る。
 - `run` / `tab` (#315): 委譲した worker の**起動の記録**。`run` は run dir の絶対 path、`tab` は
   worker を動かしている herdr の tab 名 (`#<issue>`)。書くのは **orchestrator だけ** (worker は packet に
   書かない)。書く時点・消す時点は [herdr-operations](herdr-operations.md) の「起動の記録」(手順は
@@ -162,8 +165,8 @@ PR #124 の should 1 件を直して re-review を依頼する。
   - `run` (と下の `last_run`) も double-quoted で書く (`run: "/path/to/run-dir"`。書き方の規則で、手順は
     委譲 skill の `LAUNCH.md` §4)。`list` が検証するのは YAML として読んだ値で、引用符の有無は見ない。
   - 写しの対象ではない (publish は写さない。`run` は local の path)。なので書き込み・削除で
-    `updated` を変えない (未 publish の印を立てない)。ただし `blocked` からの再起動で同じ書き込みに `state` の変更を
-    含めるときは、state の変更として `updated` を今の日時にする (#412)。pull は local の値を保持する。
+    `updated` を変えない (未 publish の印を立てない)。ただし `blocked` からの再起動で `state` が変わるときや、
+    `worker` が `codex` に変わるときは、写しの対象が変わるので `updated` を今の日時にする。pull は local の値を保持する。
   - `list` は `run` があれば run dir の状態を stat だけで見て `run_status` に出す: `finished` (`done.txt`
     がある = 完了・未転記) / `unfinished` (run dir はあるが `done.txt` が無い = 実行中 / 不明) /
     `missing` (run dir が無い = 消失。snapshot が無く clone を照合できないので、clone から自動では回収
@@ -347,7 +350,7 @@ stdin は UTF-8 の JSON object 1 つで、上限は 64 KiB (65,536 byte)。
 | operation | 追加の key | 前提 | 更新内容 |
 | --- | --- | --- | --- |
 | `branch` | `branch` | frontmatter に `branch` が無い | `branch` を追加。`updated` は保持 |
-| `run-start` | `run`、`tab`。省略可: `expected_run` | state が open か blocked。run が無いか state が blocked。expected_run があれば現在の run との一致が必須で、open の run も差し替え可 | run と tab を保存し、last_run を削除。blocked なら open にして updated を更新。それ以外の updated は保持 |
+| `run-start` | `run`、`tab`。省略可: `expected_run` | state が open か blocked。run が無いか state が blocked。expected_run があれば現在の run との一致が必須で、open の run も差し替え可 | run と tab を保存し、last_run を削除。blocked なら open にする。worker は codex にする。元が codex 以外なら、結果に今日の `orchestrator/claude` entry で「担当を <元の値> から codex に変えた (Codex の worker への委譲の起動)」と追記する。blocked または担当変更があれば updated を更新し、それ以外は保持 |
 | `result` | `run`、`entry`。省略可: `next` | state が open で run が一致 | 結果に今日の worker/codex entry を追記。next があれば次の入口を置換し、無ければ保持。run を last_run に移して tab を削除し、updated を更新 |
 | `stop` | `run`、`role`、`entry`。省略可: `next` | state が open で run または last_run が一致 | 結果に今日の role の entry を追記。next があれば次の入口を置換し、無ければ保持。state を blocked にして updated を更新。run、tab、last_run は保持 |
 | `round` | `request`、`next`。省略可: `review_entry` | state が open、review、blocked のいずれか | 依頼に request を追記し、次の入口を next に置換。review なら open にし、open と blocked は保持。updated を更新 |

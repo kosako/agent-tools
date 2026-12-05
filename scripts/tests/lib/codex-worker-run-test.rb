@@ -40,6 +40,7 @@ blocked("authorization", "branch")
 reset_packet("branch: feat/7-other\n")
 blocked("authorization", "branch", {}, ["--branch", "feat/7-test"])
 reset_packet
+File.write(PACKET, File.read(PACKET).sub("worker: codex", "worker: claude"))
 
 first = launch(0, {}, ["--branch", "feat/7-test"])
 assert(first["status"] == "STARTED" && first["packet"] == { "written" => true, "record" => "run" }, "started shape")
@@ -61,6 +62,9 @@ assert(brief.include?("UTF-8 で 32 KiB 以内") && brief.include?("長い表や
   "止まらずに終えたときは、「停止理由 または 質問」に「なし」とだけ書きます。"
 ].each { |sentence| assert(brief.include?(sentence), "brief distinguishes stops from unverified work: #{sentence}") }
 assert(File.read(PACKET).include?("run: #{run.to_json}") && File.read(PACKET).include?("tab: \"#7\""), "packet record")
+assert(File.read(PACKET).include?("worker: codex") &&
+       File.read(PACKET).include?("### #{Time.now.strftime('%Y-%m-%d')} orchestrator/claude\n\n担当を claude から codex に変えた"),
+       "A09 launch updates packet worker and records reassignment")
 assert(events.include?(["tab", "create", "--workspace", "ws-test", "--cwd", CLONE, "--label", "#7", "--no-focus"]), "tab create argv")
 assert(events.include?(["pane", "rename", "p1", "worker-7"]), "pane rename argv")
 assert(File.read(File.join(run, "tab-id")).strip == "t1" && File.read(File.join(run, "pane-id")).strip == "p1", "ID files")
