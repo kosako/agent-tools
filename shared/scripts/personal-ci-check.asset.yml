@@ -13,9 +13,10 @@ risk:
 # PR (--since の run の記録の点検) で再レビューする。
 # 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
+# #880 で、libyaml (0.2.6 から) の入れ子の上限の失敗を DepthGuard と同じ理由に揃えた。
 review:
   human_review: approved
-  approved_build_id: sha256:d4a5734fbacd08a2e7b499690bdb12cdcbea89bf0c5bffaff677747f39327789
+  approved_build_id: sha256:4d5a1006887145bfa71d68edc2e93818b0f4c6a359d9776fb950d25f988d38a8
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-ci-check.rb
