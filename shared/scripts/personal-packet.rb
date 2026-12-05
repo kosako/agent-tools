@@ -996,6 +996,11 @@ module Packet
     when "run-start"
       changes.merge!("run" => data.fetch("run").to_json, "tab" => data.fetch("tab").to_json, "last_run" => nil)
       changes["state"] = "open" if front.state == "blocked"
+      if front.worker != "codex"
+        changes["worker"] = "codex"
+        entry = "### #{at.strftime('%Y-%m-%d')} orchestrator/claude\n\n担当を #{front.worker} から codex に変えた (Codex の worker への委譲の起動)"
+        bodies["結果"] = worker_append(secs.fetch("結果"), entry)
+      end
     when "result", "stop"
       role = operation == "result" ? "worker/codex" : data.fetch("role")
       entry = "### #{at.strftime('%Y-%m-%d')} #{role}\n\n#{data.fetch('entry')}"
@@ -1024,7 +1029,7 @@ module Packet
     when "done"
       changes["state"] = "done"
     end
-    if !%w[branch run-start].include?(operation) || (operation == "run-start" && front.state == "blocked")
+    if !%w[branch run-start].include?(operation) || (operation == "run-start" && (front.state == "blocked" || front.worker != "codex"))
       # 保存は秒の精度なので、publish と同じ秒に書くと updated == published になり、未 publish の印が立たない。
       # pull と同じく、published の次の秒にして updated > published を保つ (#719。pull の分岐の検査を素通りさせない)。
       stamp = at
