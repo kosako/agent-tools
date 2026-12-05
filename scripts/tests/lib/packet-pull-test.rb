@@ -10,6 +10,39 @@ require "rbconfig"
 # assertions だけを走らせ、変異検証は実装 round で明示実行する。
 source = File.expand_path(ARGV.fetch(0))
 safe_gh_source = File.expand_path(ARGV.fetch(1))
+if ARGV[2] == "--latest-mutations"
+  mutations = {
+    "L01" => ['unless unreadable.empty?', 'unless true'],
+    "L02" => ['unless unreadable.empty?', 'unless unreadable.empty? || dry_run'],
+    "L03" => ['mark && copy.nil? && (at.nil? || at >= latest)', 'mark && copy.nil?'],
+    "L04" => ['at.nil? || at >= latest', 'at && at >= latest'],
+    "L05" => ['at >= latest', 'at > latest'],
+    "L06" => ['return nil unless comment.is_a?(Hash) && comment["author_trust"] == "self"',
+              'return nil unless comment.is_a?(Hash)'],
+    "L07" => ['mark if mark && mark[1].to_i == issue', 'mark if mark'],
+    "L08" => ['raise NoCopy if copies.empty?', 'raise Error, "写しを読めません" if copies.empty?'],
+    "L09" => ['dates = unreadable.map { |mark, _, _| mark[2].inspect }.uniq.join(", ")',
+              'dates = unreadable.map { |mark, _, _| mark[2].inspect }.uniq.join(", ") + envelope["comments"].first["body"]'],
+    "L10" => ['if local && diverged?(local, latest)', 'if false']
+  }
+  Dir.mktmpdir("packet-latest-mutations-") do |dir|
+    backup = File.join(dir, "original.rb")
+    mutant = File.join(dir, "personal-packet.rb")
+    FileUtils.cp(source, backup)
+    mutations.each do |label, (from, to)|
+      FileUtils.cp(backup, mutant)
+      body = File.read(mutant)
+      abort "FAIL: mutation anchor missing: #{label}" unless body.include?(from)
+      File.write(mutant, body.sub(from, to))
+      _out, err, status = Open3.capture3(RbConfig.ruby, __FILE__, mutant, safe_gh_source)
+      expected = label == "L01" || label == "L02" ? "FAIL: L01/L02" : "FAIL: #{label}"
+      abort "FAIL: mutation survived or failed elsewhere: #{label}: #{err}" unless !status.success? && err.include?(expected)
+      FileUtils.cp(backup, mutant)
+      puts "ok: mutation caught: #{label}"
+    end
+  end
+  exit
+end
 if ARGV[2] == "--mutations"
   mutations = {
     "other author" => ['if classify(c["user"], me) == "self"', 'if true'],
@@ -296,15 +329,53 @@ Dir.mktmpdir("packet-pull-") do |tmp|
     assert(Packet.compose(restored, restored.published) == body, "single section / timezone round trip")
   end
 
-  # 形の読めない self の写しは採用せず、その件数を stderr に出す (本文は出さない。#428)。
-  File.unlink(path) if File.exist?(path)
+  # 最新の self の写しが読めなければ、古い state / 次の入口へ戻さない (#871)。
+  File.write(view_path, JSON.generate(issue_data))
   unreadable = copy(at: "2026-09-23T00:00:00Z", date: "2026-09-23", result: "UNREADABLE-RESULT").sub("### 2026-09-23 worker/codex\n", "")
-  comments.call([self_comment(copy), self_comment(unreadable)])
+  comments.call([self_comment(unreadable), self_comment(copy)]) # 投稿順は日時の逆
+  [[], ["--dry-run"]].each do |extra|
+    File.write(path, LOCAL)
+    out, err, status = run.call("pull", "7", *extra)
+    assert(status.exitstatus == 2 && out.empty? && File.read(path) == LOCAL, "L01/L02 latest unreadable must stop before write: #{err}")
+    assert(err.include?("2026-09-23T00:00:00Z") && err.include?("2026-09-22T00:00:00Z"), "L01 diagnostic must show both dates: #{err}")
+    assert(err.include?("1 件の写しを採用しませんでした") && !err.include?("UNREADABLE-RESULT"), "L09 diagnostic must include count, omit body: #{err}")
+  end
+
+  # 古い読めない写しは件数だけ出して除き、新しい写しを採用する。
+  older_unreadable = unreadable.sub("2026-09-23T00:00:00Z", "2026-09-20T00:00:00Z")
+  comments.call([self_comment(copy), self_comment(older_unreadable)])
+  File.write(path, LOCAL)
   _out, err, status = run.call("pull", "7")
-  assert(status.success?, "pull with an unreadable copy should still adopt the readable one: #{err}")
-  assert(err.include?("1 件の写しを採用しませんでした"), "pull must report the dropped copy count (#428): #{err}")
-  assert(!err.include?("UNREADABLE-RESULT"), "pull must not print the dropped copy body")
-  assert(!File.read(path).include?("UNREADABLE-RESULT"), "the unreadable copy must not be adopted")
+  assert(status.success? && err.include?("1 件の写しを採用しませんでした"), "L03 old unreadable copy must be dropped: #{err}")
+  assert(Packet.sections(Packet.parse(path).body)["次の入口"].strip == "REMOTE-NEXT", "L03 newest readable copy must win")
+
+  # 日時を並べられない写しと、最新の同時刻にある読めない写しも止める。
+  { "L04" => unreadable.sub("published=2026-09-23T00:00:00Z", "published=invalid"),
+    "L04 normalized" => unreadable.sub("published=2026-09-23T00:00:00Z", "published=2026-02-31T00:00:00Z"),
+    "L05" => unreadable.sub("2026-09-23T00:00:00Z", "2026-09-22T00:00:00Z") }.each do |label, bad_copy|
+    comments.call([self_comment(copy), self_comment(bad_copy)])
+    File.write(path, LOCAL)
+    out, err, status = run.call("pull", "7")
+    assert(status.exitstatus == 2 && out.empty? && File.read(path) == LOCAL, "#{label} must stop: #{err}")
+  end
+
+  # 他人や別 Issue の marker は新しくても比較しない。
+  { "L06" => self_comment(unreadable).merge("author_trust" => "other", "author" => "outsider"),
+    "L07" => self_comment(unreadable.sub("issue=7", "issue=8")) }.each do |label, ignored|
+    assert(Packet.copy_marker(ignored, 7).nil?, "#{label} unrelated marker must not be considered")
+    comments.call([ignored, self_comment(copy)])
+    File.write(path, LOCAL)
+    _out, err, status = run.call("pull", "7")
+    assert(status.success? && Packet.sections(Packet.parse(path).body)["次の入口"].strip == "REMOTE-NEXT",
+           "#{label} unrelated copy must not stop: #{err}")
+  end
+
+  # 採用可能な写しがゼロなら従来どおり exit 1。
+  comments.call([self_comment(unreadable)])
+  File.write(path, LOCAL)
+  out, err, status = run.call("pull", "7")
+  assert(status.exitstatus == 1 && out.empty? && File.read(path) == LOCAL, "L08 sole unreadable copy must report no copy: #{err}")
+  assert(err.include?("写しがありません") && err.include?("1 件の写しを採用しませんでした"), "L08 count and no-copy message: #{err}")
 
   # 履歴のない新規 packet にも採用した全 entry が published の順で戻る。
   File.unlink(path)
@@ -357,7 +428,7 @@ Dir.mktmpdir("packet-pull-") do |tmp|
     [[], ["--dry-run"]].each do |extra|
       File.write(path, local)
       out, err, status = run.call("pull", "7", *extra)
-      assert(status.exitstatus == 2, "#{label}#{extra.empty? ? '' : ' (dry-run)'} must stop with exit 2 (rc=#{status.exitstatus}): #{err}")
+      assert(status.exitstatus == 2, "L10 #{label}#{extra.empty? ? '' : ' (dry-run)'} must stop with exit 2 (rc=#{status.exitstatus}): #{err}")
       assert(err.include?("分岐") && out.empty?, "#{label}: must say it diverged and print nothing: #{err}")
       assert(File.read(path) == local, "#{label}: local packet must not change")
     end
@@ -437,7 +508,7 @@ Dir.mktmpdir("packet-pull-") do |tmp|
   comments.call([])
   _out, _err, status = run.call("pull", "7")
   assert(status.exitstatus == 1 && !File.exist?(path), "no copies must not create packet")
-  comments.call(bad.values + [self_comment(copy)])
+  comments.call([bad.fetch("other author"), bad.fetch("missing marker"), bad.fetch("wrong issue marker"), self_comment(copy)])
   _out, err, status = run.call("pull", "7")
   assert(status.success? && File.read(path).include?("REMOTE-RESULT"), "valid copy must survive invalid neighbours: #{err}")
 

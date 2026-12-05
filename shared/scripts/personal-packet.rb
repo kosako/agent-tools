@@ -694,7 +694,7 @@ module Packet
     at = front.updated if front.updated && front.updated > at
     text = compose(front, at)
     # pull が読めない形の写しは投稿しない (#428)。投稿の前に、pull と同じ読み方 (published_copy) で読み直す。
-    # 読めない写しを投稿すると、pull はそれを捨てて古い写しを現在地として採用する。
+    # 読めない写しを投稿すると、pull は最新の写しを読めずに停止する。
     if published_copy({ "author_trust" => "self", "body" => text }, front.issue).nil?
       raise Error, "#{path}: この写しは pull で読めない形です。結果は「### YYYY-MM-DD 役割/agent」の entry 見出しで" \
                    "始め、本文に「**次の入口**」や「**結果 (最新節)**」だけの行を置かないでください。投稿しません"
@@ -1217,18 +1217,25 @@ module Packet
     entries
   end
 
-  # self の写しの marker を先頭の行に持つ comment か。形が読めずに捨てた写しを数えるためだけに使う (#428)。
-  def copy_marked?(comment, issue)
-    return false unless comment.is_a?(Hash) && comment["author_trust"] == "self"
+  # self の写しの marker を先頭の行に持つ comment か。日時は読めない写しの新旧判定にも使う。
+  def copy_marker(comment, issue)
+    return nil unless comment.is_a?(Hash) && comment["author_trust"] == "self"
 
     body = comment["body"]
-    return false unless body.is_a?(String) && body.valid_encoding?
+    return nil unless body.is_a?(String) && body.valid_encoding?
 
     mark = COPY_MARKER_RE.match(body.lines.first.to_s)
-    !mark.nil? && mark[1].to_i == issue
+    mark if mark && mark[1].to_i == issue
   end
 
-  # 一般コメントや壊れた写しは候補から外す (採用ゼロなら caller が exit 1)。本文を診断へ出さない。
+  def marker_time(mark)
+    at = Time.iso8601(mark[2])
+    at if marker(mark[1].to_i, at) == mark[0].chomp
+  rescue ArgumentError
+    nil
+  end
+
+  # 一般コメントや壊れた写しは候補から外す (最新の壊れた写しは caller が exit 2)。本文を診断へ出さない。
   # publisher の envelope を原文のまま検証し、payload 内の行頭 H2 / HTML comment を許さない。
   def published_copy(comment, issue)
     return nil unless comment.is_a?(Hash) && comment["author_trust"] == "self"
@@ -1352,12 +1359,23 @@ module Packet
     envelope = read_issue("comments", issue, repo)
     raise Error, "#{READER_NAME} の comments が配列ではありません" unless envelope["comments"].is_a?(Array)
 
-    parsed = envelope["comments"].map { |comment| [comment, published_copy(comment, issue)] }
+    parsed = envelope["comments"].map do |comment|
+      mark = copy_marker(comment, issue)
+      [mark, mark && marker_time(mark), published_copy(comment, issue)]
+    end
     # marker を持つ self の写しを形が読めずに捨てたら、その件数を出す (本文は出さない。#428)。
-    dropped = parsed.count { |comment, copy| copy.nil? && copy_marked?(comment, issue) }
+    dropped = parsed.count { |mark, _, copy| mark && copy.nil? }
     warn "personal-packet: 写しの形が読めないため、#{dropped} 件の写しを採用しませんでした" if dropped.positive?
     copies = parsed.map(&:last).compact.sort_by(&:published)
     raise NoCopy if copies.empty?
+
+    latest = copies.last.published
+    unreadable = parsed.select { |mark, at, copy| mark && copy.nil? && (at.nil? || at >= latest) }
+    unless unreadable.empty?
+      dates = unreadable.map { |mark, _, _| mark[2].inspect }.uniq.join(", ")
+      raise Error, "最新の写しを読めません (読めない写しの marker 日時: #{dates}、" \
+                   "採用できる最新の写しの日時: #{latest.iso8601})。Issue コメントを確認してください"
+    end
 
     need_issue = !local || !sections(local.body).key?("依頼")
     issue_data = need_issue ? read_issue("view", issue, envelope["repo"]) : nil

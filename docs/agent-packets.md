@@ -244,6 +244,11 @@ worker 委譲時の `pull` は orchestrator が main repository 側で行い、�
   comment がある写し、結果の entry 見出しが規約の形でない写しも除外する。採用できる写しが
   1 件もなければ「写しがありません」で exit 1、packet は変更しない。marker を持つ self の写しを、形が
   読めずに採用しなかったときは、その件数を stderr に出す (本文は出さない。#428)。
+- marker の日時で比べ、いちばん新しい self の写しが読めないときは exit 2 で止める。
+  同じ最新日時に読める写しがあっても止める。日時自体が読めない marker も新旧を決められないため止める。
+  packet は変更せず、`--dry-run` の stdout も空にする。stderr には読めない写しの marker 日時と、
+  採用できる最新の写しの日時を出す。本文は出さない。古い読めない写しだけなら件数を出して除外し、続ける。
+  Issue コメントを見て、写しを直すか古い写しを使うかは人が決める。
 - `結果` は採用した全コメントを `published` の古い順に追記する。entry は見出しと本文で
   識別する。見出しが同じでも本文が異なれば別 entry として追記し、local に同じ見出しの
   複数 entry があっても保持する。見出し・本文が一致する entry は、HTML comment 除去と
@@ -269,6 +274,7 @@ worker 委譲時の `pull` は orchestrator が main repository 側で行い、�
 
 self-test は `scripts/tests/packet-pull-test.sh`。`--mutations` を付けると author / marker /
 envelope (number / source / repo) / reader への `--repo` 伝達 / `--repo` が無いときの `GH_REPO` の検査 (#528) / merge / 分岐の検出 (#412) / 起動の記録 (`run` / `tab`) と `last_run` の保持 / H2 / frontmatter / 更新先の検査を壊した source に同じ assertions を当て、退行を検出できるか確かめる。
+`--latest-mutations` は、最新の読めない写しに関する L01〜L10 の規則を 1 つずつ壊して確かめる。
 
 ## tooling(`personal-packet`)
 
@@ -283,7 +289,7 @@ file で行い、command 文字列へ inline 展開しない。
 | `check <issue>` | packet を書く前の更新先の検査 (置き場の「symlink / tracked の packet は誰も更新しない」)。通れば packet の path (main worktree の root の実体から組んだもの) を 1 行出す。packet が無い (これから作る) ときも、dir と index を見て通れば出す (file も dir も作らない) | 0 / 1 (拒否。理由を stderr に出す) / 2 (判定できない: git の外・git の失敗・repository / index を選ぶ環境変数の継承・usage) |
 | `worker-update <issue> --stdin` | JSON で指定した操作を既存 packet に適用する。digest と前提を検査し、結果を JSON 1 行で返す | 0 / 1 (packet・前提・保存の拒否) / 2 (入力・usage の誤り、check が判定できない) |
 | `publish <issue> [--repo OWNER/REPO] [--dry-run] [--accept-warnings]` | `結果` の最新節 + `次の入口` を marker 付きで合成 → 同じ directory の `personal-public-safety-gate --stdin` に通す → **exit 0 で警告が無いとき** (警告があれば、人が確かめて `--accept-warnings` を付けたときだけ) `gh issue comment` で投稿 → frontmatter の `published` を更新 | 0 / 1 (gate が止めた、または警告を出した。#413) / 2 (検査できない・gate 不在・gh 不在 / 失敗・入力エラー・更新先の検査に落ちた・`--repo` が無く `GH_REPO` がある) |
-| `pull <issue> [--repo OWNER/REPO] [--dry-run]` | self コメントの有効な写しを取り込んで packet を再構成。`--dry-run` は全文を stdout に出す | 0 / 1 (採用できる写しなし) / 2 (reader / 入力 / 保存エラー・更新先の検査に落ちた・`--repo` が無く `GH_REPO` がある) |
+| `pull <issue> [--repo OWNER/REPO] [--dry-run]` | self コメントの有効な写しを取り込んで packet を再構成。`--dry-run` は全文を stdout に出す | 0 / 1 (採用できる写しなし) / 2 (最新の写しや marker 日時が読めない・reader / 入力 / 保存エラー・更新先の検査に落ちた・`--repo` が無く `GH_REPO` がある) |
 
 - publish / pull は読む前に `check` と同じ検査を通し、落ちたら読みも投稿も書き込みもせず exit 2 で止まる
   (`--dry-run` でも同じ)。
