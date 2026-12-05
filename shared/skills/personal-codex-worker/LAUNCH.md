@@ -73,6 +73,7 @@ stdout を file に保存し、exit と JSON を両方読む。
 停止後の state と回復の正本は、`docs/codex-worker-run.md` の「停止後の state と回復 (正本)」の表。
 subcommand、status、blocked_at、reason_code と packet の再読込結果を照合して次の手を選ぶ。
 `collect-required` は collect、1回目の空の結果だけ retry-empty を使う。
+`result-too-large` は run dir の結果を確認し、短く書き直す修正 round を記録して launch する。
 記録前の停止と、run-start や result の適用後の失敗を区別する。更新済みの操作は繰り返さない。
 照合・退避・転記で止まっただけなら state を変えず、下の破棄の判断も自動では行わない。
 公開前の停止では push を止める。履歴の修正と snapshot の前提は正本の表と回復手順に従う。

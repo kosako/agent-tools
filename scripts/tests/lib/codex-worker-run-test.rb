@@ -52,6 +52,7 @@ assert(git(CLONE, "branch", "--show-current") == "feat/7-test", "selected branch
 assert(git(CLONE, "config", "maintenance.auto") == "false" && git(CLONE, "config", "gc.auto") == "0", "maintenance config")
 assert(File.binread(File.join(run, "brief.md")).include?(REQUEST.b), "request bytes preserved")
 brief = File.read(File.join(run, "brief.md"))
+assert(brief.include?("UTF-8 で 32 KiB 以内") && brief.include?("長い表や log は要約"), "brief limits and summarizes final message")
 [
   "process 一覧を読めないときは再試行せず、最終 message の「未完」に書きます。",
   "「停止理由 または 質問」には、作業を止めて orchestrator の判断を待つ理由だけを書きます。",

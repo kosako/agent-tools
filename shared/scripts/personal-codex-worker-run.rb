@@ -34,6 +34,7 @@ module CodexWorkerRun
     "executor-exit" => "worker が正常に完了していません",
     "limit" => "worker が利用上限で停止しました",
     "empty-result" => "最終 message が空です",
+    "result-too-large" => "最終 message の転記用 JSON が 64 KiB を超えています",
     "worker-question" => "worker の停止理由または質問があります",
     "wait-limit" => "待つ時間の上限に達しました",
     "manual-completion-pending" => "人手で実行する run script の完了を待っています",
@@ -86,6 +87,8 @@ module CodexWorkerRun
   REQUEST_FILE = "request.sha256"
   # collect が照合して転記した clone の HEAD の OID (#718)。check は、公開する先端がこれと同じときだけ通す。
   COLLECTED_FILE = "collected-head"
+  # personal-packet の WORKER_INPUT_LIMIT と一致させる。test で両方の値を照合する。
+  WORKER_INPUT_LIMIT = 64 * 1024
   # 依頼が起動のときと同じと確かめられない結果に付ける注記 (#719)。
   REQUEST_NOTES = {
     "changed" => "(orchestrator 注: 起動の後に依頼が変わった。この結果は起動のときの依頼の分で、次の入口は更新していない)",
@@ -341,9 +344,13 @@ module CodexWorkerRun
       end
     end
 
-    def update_packet(operation, values)
+    def worker_update_json(operation, values)
       input = { "schema" => 1, "operation" => operation, "expected_sha256" => @digest }.merge(values)
-      out, rc = capture(packet("worker-update", @issue.to_s, "--stdin"), JSON.generate(input))
+      JSON.generate(input)
+    end
+
+    def update_packet(operation, values)
+      out, rc = capture(packet("worker-update", @issue.to_s, "--stdin"), worker_update_json(operation, values))
       # 成功の応答後の読み直しが失敗しても、起動の記録は残す。
       @written = true if %w[run-start result stop].include?(operation) && rc == 0
       stop("packet-update") unless rc == 0
@@ -795,25 +802,33 @@ module CodexWorkerRun
     def stop_executor(code, exit_code)
       category = case code
                  when "limit" then "limit"
-                 when "empty-result" then "executor-result"
+                 when "empty-result", "result-too-large" then "executor-result"
                  else "executor-exit"
                  end
       stage("snapshot", "clone") { verify_snapshot(@run) }
       stage("backup", "clone") { backup_changes }
       stage("transcription", "transcription") do
-        begin
-          entry, sections, _redacted = gated_result
-          role, following = "worker/codex", sections.fetch("次の 1 アクション").strip
-        rescue Stop => e
-          raise unless %w[result-format gate].include?(e.code)
-          role = "orchestrator/claude"
-        rescue Errno::ENOENT
-          role = "orchestrator/claude"
+        role = "orchestrator/claude" if code == "result-too-large"
+        unless code == "result-too-large"
+          begin
+            entry, sections, _redacted = gated_result
+            role, following = "worker/codex", sections.fetch("次の 1 アクション").strip
+          rescue Stop => e
+            raise unless %w[result-format gate].include?(e.code)
+            role = "orchestrator/claude"
+          rescue Errno::ENOENT
+            role = "orchestrator/claude"
+          end
         end
         if role == "orchestrator/claude"
-          entry = "停止の区分: #{category}。done.txt の exit: #{exit_code.nil? ? '不明' : exit_code}。\n" \
-                  "退避: wip-status.txt、wip-staged.patch、wip-unstaged.patch、wip-untracked.tar。"
-          following = "停止理由と退避した変更を確かめてから、再開を判断する。"
+          if code == "result-too-large"
+            entry = "停止の区分: executor-result。理由: result-too-large。最終 message の転記用 JSON が 64 KiB を超えた。"
+            following = "最終 message を確認し、短く書き直す修正 round を記録して再開する。"
+          else
+            entry = "停止の区分: #{category}。done.txt の exit: #{exit_code.nil? ? '不明' : exit_code}。\n" \
+                    "退避: wip-status.txt、wip-staged.patch、wip-unstaged.patch、wip-untracked.tar。"
+            following = "停止理由と退避した変更を確かめてから、再開を判断する。"
+          end
           # 次の入口に書かないときも、次の手を失わない。
           entry += "\n次の手: #{following}" unless @request_status == "same"
         end
@@ -858,12 +873,18 @@ module CodexWorkerRun
       redacted = stage("transcription", "transcription") do
         entry, sections, changed = gated_result
         following = sections.fetch("次の 1 アクション").strip
-        if sections.fetch("停止理由 または 質問").gsub(/\A[[:space:]。]+|[[:space:]。]+\z/, "") != "なし"
-          update_packet("stop", { "run" => @run, "role" => "worker/codex" }.merge(transcription(entry, following)))
+        question = sections.fetch("停止理由 または 質問").gsub(/\A[[:space:]。]+|[[:space:]。]+\z/, "") != "なし"
+        operation = question ? "stop" : "result"
+        values = { "run" => @run }
+        values["role"] = "worker/codex" if question
+        values.merge!(transcription(entry, following))
+        stop_executor("result-too-large", 0) if worker_update_json(operation, values).bytesize > WORKER_INPUT_LIMIT
+        if question
+          update_packet("stop", values)
           @stopped_packet, @retryable, @blocked_at = true, false, "executor-result"
           stop("worker-question")
         end
-        update_packet("result", { "run" => @run }.merge(transcription(entry, following)))
+        update_packet("result", values)
         row = target(packet_rows)
         stop("run-record") unless row && row["run"].nil? && row["last_run"] == @run && row["state"] == "open"
         changed
@@ -1251,6 +1272,8 @@ module CodexWorkerRun
         ### commits
         ### 次の 1 アクション
         ```
+
+        最終 message は UTF-8 で 32 KiB 以内に収めます。長い表や log は要約して書きます。
 
         各節に書くこと:
 

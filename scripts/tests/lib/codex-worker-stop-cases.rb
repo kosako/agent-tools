@@ -79,7 +79,8 @@ module CodexWorkerStopCases
       "collect" => %w[stage:records stage:wait stop_executor:* stop_executor:* stop_executor:empty-result
                       assign:completion,executor-result stop:empty-result stage:pane-log command:pane-log stop:pane-log
                       stage:snapshot stage:commits stage:transcription
-                      update_packet:stop assign:executor-result stop:worker-question update_packet:result stop:run-record]
+                      stop_executor:result-too-large update_packet:stop assign:executor-result stop:worker-question
+                      update_packet:result stop:run-record]
     }
     expected_order.each do |name, expected|
       order = []

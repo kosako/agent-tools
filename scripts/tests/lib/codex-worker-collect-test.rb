@@ -63,6 +63,14 @@ def finish(run, nonce, text = RESULT, code = 0)
   File.write(File.join(run, "codex.log"), "PRIVATE-LOG\n")
 end
 
+def update_size(run, text, question: false)
+  input = { "schema" => 1, "operation" => question ? "stop" : "result",
+            "expected_sha256" => Digest::SHA256.file(PACKET).hexdigest, "run" => run }
+  input["role"] = "worker/codex" if question
+  input.merge!("entry" => text, "next" => "なし (review 待ち)")
+  JSON.generate(input).bytesize
+end
+
 def failure(subcommand, at, code, env = {}, extra = [], changed: false)
   before = File.binread(PACKET)
   result = invoke(subcommand, 1, env, extra)
@@ -70,6 +78,41 @@ def failure(subcommand, at, code, env = {}, extra = [], changed: false)
   assert(result["packet"]["written"] == changed, "packet written contract")
   assert(File.binread(PACKET) == before, "failed collection preserves packet") unless changed
   result
+end
+
+if ENV["RESULT_SIZE_ONLY"] == "1"
+  reset_packet
+  reset_herdr
+  first = launch(0, {}, ["--branch", "feat/7-test"])
+  run, nonce = first.values_at("run_dir", "nonce")
+  source = File.read(File.join(SOURCE, "shared/scripts/personal-codex-worker-run.rb"))
+  packet_source = File.read(File.join(SOURCE, "shared/scripts/personal-packet.rb"))
+  assert(source[/^  WORKER_INPUT_LIMIT = (.+)$/, 1] == packet_source[/^  WORKER_INPUT_LIMIT = (.+)$/, 1], "R07 limit equality")
+  finish(run, nonce, RESULT.sub("PRIVATE-RESULT", "a" * 5_000))
+  assert(invoke("collect")["status"] == "DONE" && File.read(PACKET).include?("a" * 5_000), "R02 ordinary transfer")
+  base = RESULT.sub("PRIVATE-RESULT", "")
+  finish(run, nonce, base)
+  at_limit = RESULT.sub("PRIVATE-RESULT", "a" * (64 * 1024 - update_size(run, base)))
+  finish(run, nonce, at_limit)
+  assert(invoke("collect")["status"] == "DONE" && File.read(PACKET).include?(at_limit), "R03 exact boundary")
+  too_large = at_limit.sub("確認済み。", "確認済み。a")
+  finish(run, nonce, too_large)
+  result = failure("collect", "executor-result", "result-too-large", {}, [], changed: true)
+  text = File.read(PACKET)
+  assert(result["retryable"] == false && result["packet"] == { "written" => true, "state" => "blocked", "record" => "run" } &&
+         text.include?("state: blocked") && text.include?("run: #{run.to_json}") &&
+         text.include?('tab: "#7"') && !text.include?("a" * 5_000), "R04 R08 fixed blocked stop")
+  input = { "schema" => 1, "operation" => "round", "request" => "### 修正 round 2\n短く書き直す",
+            "next" => "再開", "expected_sha256" => Digest::SHA256.file(PACKET).hexdigest }
+  run_cmd(File.join(DEPLOY, "personal-packet"), "worker-update", "7", "--stdin", stdin_data: JSON.generate(input), chdir: MAIN)
+  assert(launch(0, {}, ["--round", "2"])["status"] == "STARTED", "R09 blocked round reopens")
+  finish(run, nonce, RESULT.sub("PRIVATE-RESULT", "日" * 22_000))
+  failure("collect", "executor-result", "result-too-large", {}, [], changed: true)
+  question = RESULT.sub(" なし。 ", "確認が必要です。 ").sub("PRIVATE-RESULT", "a" * 66_000)
+  finish(run, nonce, question)
+  failure("collect", "executor-result", "result-too-large", {}, [], changed: true)
+  puts "ok: result-size mutation probes (#{$count} checks)"
+  exit
 end
 
 reset_packet
@@ -287,6 +330,46 @@ finish(run, nonce, RESULT.sub(" なし。 ", "判断が必要です。"))
 result = failure("collect", "executor-result", "worker-question", {}, [], changed: true)
 assert(result["retryable"] == false && File.read(PACKET).include?("state: blocked"), "worker question stops")
 assert(File.read(PACKET).include?("worker/codex") && File.read(PACKET).include?("run: #{run.to_json}"), "question retains run")
+
+# The serialized input includes the whole result and the next action. Probe both sides of 64 KiB.
+worker_limit = File.read(File.join(SOURCE, "shared/scripts/personal-codex-worker-run.rb"))[/^  WORKER_INPUT_LIMIT = (.+)$/, 1]
+packet_limit = File.read(File.join(SOURCE, "shared/scripts/personal-packet.rb"))[/^  WORKER_INPUT_LIMIT = (.+)$/, 1]
+assert(worker_limit == packet_limit && worker_limit == "64 * 1024", "worker and packet input limits agree")
+limit = 64 * 1024
+finish(run, nonce, RESULT.sub("PRIVATE-RESULT", "a" * 5_000))
+assert(invoke("collect")["status"] == "DONE" && File.read(PACKET).include?("a" * 5_000), "5 KB result is copied")
+
+base = RESULT.sub("PRIVATE-RESULT", "")
+finish(run, nonce, base)
+at_limit = RESULT.sub("PRIVATE-RESULT", "a" * (limit - update_size(run, base)))
+assert(update_size(run, at_limit) == limit, "boundary result JSON is exactly 64 KiB")
+finish(run, nonce, at_limit)
+assert(invoke("collect")["status"] == "DONE" && File.read(PACKET).include?(at_limit), "64 KiB input is copied verbatim")
+
+too_large = at_limit.sub("確認済み。", "確認済み。a")
+finish(run, nonce, too_large)
+assert(update_size(run, too_large) == limit + 1, "overflow result JSON is one byte above limit")
+result = failure("collect", "executor-result", "result-too-large", {}, [], changed: true)
+packet_text = File.read(PACKET)
+assert(result["retryable"] == false && result["packet"]["written"], "oversized result is nonretryable and recorded")
+assert(packet_text.include?("state: blocked") && packet_text.include?("run: #{run.to_json}") && packet_text.include?('tab: "#7"'), "oversized result retains blocked run and tab")
+assert(packet_text.include?("orchestrator/claude") && packet_text.include?("result-too-large") && !packet_text.include?("a" * 5_000), "fixed stop entry contains no worker body")
+result_entry = packet_text.split("## 結果\n", 2).last.split("## 次の入口\n", 2).first
+assert(!result_entry.include?(run) && !result_entry.include?("result.md"), "fixed stop entry contains no path")
+append_request
+restarted = launch(0, {}, ["--round", "10"])
+assert(restarted["status"] == "STARTED" && File.read(PACKET).include?("state: open"), "round and launch reopen oversized result")
+
+finish(run, nonce, RESULT.sub("PRIVATE-RESULT", "日" * 22_000))
+result = failure("collect", "executor-result", "result-too-large", {}, [], changed: true)
+assert(result["retryable"] == false && !File.read(PACKET).include?("日" * 100), "Japanese bytes trigger size stop")
+
+question_base = RESULT.sub(" なし。 ", "確認が必要です。 ").sub("PRIVATE-RESULT", "")
+finish(run, nonce, question_base)
+question_large = question_base.sub("### 判断", "a" * (limit + 1 - update_size(run, question_base, question: true)) + "\n### 判断")
+finish(run, nonce, question_large)
+result = failure("collect", "executor-result", "result-too-large", {}, [], changed: true)
+assert(result["retryable"] == false && !File.read(PACKET).include?("a" * 5_000), "oversized question uses size stop")
 
 # Snapshot failure must precede every git invocation in the clone.
 config_path = File.join(CLONE, ".git", "config")
