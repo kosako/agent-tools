@@ -888,9 +888,120 @@ set -e
 [ "$rc" -eq 2 ] || fail "invalid utf-8 packet should not be published (rc=$rc)"
 [ "$(gh_calls)" -eq "$calls" ] || fail "invalid utf-8 publish must not call gh"
 
+# ---- publish: gh の応答を失ったときの確認 (B01-B09) --------------------
+reader_mode="$tmp/reader.mode"
+reader_log="$tmp/reader.log"
+export PACKET_TEST_BODY="$gh_body" PACKET_TEST_READER_MODE="$reader_mode" PACKET_TEST_READER_LOG="$reader_log"
+cat > "$deploy/personal-safe-gh" <<'RUBY'
+#!/usr/bin/env ruby
+require "json"
+File.open(ENV.fetch("PACKET_TEST_READER_LOG"), "a") { |file| file.puts(JSON.generate(ARGV)) }
+mode = File.read(ENV.fetch("PACKET_TEST_READER_MODE")).strip
+exit 1 if mode == "read_fail"
+repo_index = ARGV.index("--repo")
+repo = repo_index ? ARGV[repo_index + 1] : "fixture/repo"
+body = File.read(ENV.fetch("PACKET_TEST_BODY"))
+case mode
+when "missing" then comments = []
+when "other" then comments = [{ "author_trust" => "other", "body" => body }]
+when "previous"
+  comments = [{ "author_trust" => "self", "body" => body.sub(/published=\S+/, "published=2026-01-01T00:00:00Z") }]
+when "malformed"
+  comments = [{ "author_trust" => "self", "body" => body + "## unexpected\n" }]
+when "bad_item" then comments = [nil]
+else comments = [{ "author_trust" => "self", "body" => body }]
+end
+comments = "invalid" if mode == "shape"
+puts JSON.generate("safe_reader_version" => "1", "source" => "issue_comments", "repo" => repo,
+                   "number" => ARGV[2], "comments" => comments)
+RUBY
+chmod +x "$deploy/personal-safe-gh"
+reader_calls() { if [ -f "$reader_log" ]; then wc -l < "$reader_log" | tr -d ' '; else echo 0; fi; }
+
+# B01: 正常応答では reader を呼ばず、従来の URL と exit を保つ。
+cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
+echo missing > "$reader_mode"
+reads=$(reader_calls)
+out=$(cd "$repo" && with_gh "$pkt" publish 7)
+echo "$out" | grep -q '^published: https://example.invalid/comment/1$' || fail "B01: success output changed: $out"
+[ "$(reader_calls)" -eq "$reads" ] || fail "B01: successful gh must not read comments"
+grep -q "^published: $(sed -n 's/.*published=\([^ ]*\).*/\1/p' "$gh_body" | head -1)$" "$repo/.agent-packets/7.md" || fail "B01: published must match marker"
+
+# B02: 投稿済みを確認したら、gh の exit 1 でも成功する。
+cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
+echo success > "$reader_mode"
+echo 1 > "$gh_rc"
+calls=$(gh_calls)
+set +e
+out=$(cd "$repo" && with_gh "$pkt" publish 7)
+[ $? -eq 0 ] || fail "B02: verified post must succeed"
+set -e
+[ "$(gh_calls)" -eq $((calls + 1)) ] || fail "B02: gh must post once"
+echo "$out" | grep -q '^published: issue #7 (gh は失敗を返しましたが、投稿を確認しました)$' || fail "B02: verified output: $out"
+grep -q '^published:' "$repo/.agent-packets/7.md" || fail "B02: published must advance"
+[ ! -e "$repo/.agent-packets/.7.md.tmp" ] || fail "B02: temp must be removed"
+
+# B03, B06, B07: 該当する self の時刻の写しがなければ失敗として片付ける。
+for mode in missing other previous; do
+  cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
+  echo "$mode" > "$reader_mode"
+  calls=$(gh_calls)
+  set +e
+  out=$(cd "$repo" && with_gh "$pkt" publish 7 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -eq 2 ] || fail "B03/B06/B07 ($mode): exit 2 expected: $out"
+  echo "$out" | grep -q 'Claude か人が publish' || fail "B03/B06/B07 ($mode): original message: $out"
+  cmp -s "$tmp/7.bak" "$repo/.agent-packets/7.md" || fail "B03/B06/B07 ($mode): packet changed"
+  [ ! -e "$repo/.agent-packets/.7.md.tmp" ] || fail "B03/B06/B07 ($mode): temp remains"
+  [ "$(gh_calls)" -eq $((calls + 1)) ] || fail "B03/B06/B07 ($mode): gh call count"
+done
+echo 0 > "$gh_rc"
+calls=$(gh_calls)
+out=$(cd "$repo" && with_gh "$pkt" publish 7)
+echo "$out" | grep -q '^published: https://example.invalid/comment/1$' || fail "B03: retry should succeed: $out"
+[ "$(gh_calls)" -eq $((calls + 1)) ] || fail "B03: retry must post once"
+echo 1 > "$gh_rc"
+
+# B04, B05, B08: 読めない場合は一時 file を残し、再実行を止める。
+for mode in read_fail shape bad_item malformed; do
+  cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
+  echo "$mode" > "$reader_mode"
+  calls=$(gh_calls)
+  set +e
+  out=$(cd "$repo" && with_gh "$pkt" publish 7 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -eq 2 ] || fail "B04/B08 ($mode): exit 2 expected: $out"
+  echo "$out" | grep -q 'Issue のコメントを人が見て' || fail "B04/B08 ($mode): manual instructions: $out"
+  echo "$out" | grep -q 'を消してから再実行' || fail "B04/B08 ($mode): deletion instruction: $out"
+  cmp -s "$tmp/7.bak" "$repo/.agent-packets/7.md" || fail "B04/B08 ($mode): packet changed"
+  [ -f "$repo/.agent-packets/.7.md.tmp" ] || fail "B04/B08 ($mode): temp missing"
+  [ "$(gh_calls)" -eq $((calls + 1)) ] || fail "B04/B08 ($mode): gh call count"
+  set +e
+  out=$(cd "$repo" && with_gh "$pkt" publish 7 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -eq 2 ] || fail "B05 ($mode): retry must stop: $out"
+  [ "$(gh_calls)" -eq $((calls + 1)) ] || fail "B05 ($mode): retry posted again"
+  rm "$repo/.agent-packets/.7.md.tmp"
+done
+
+# B09: --repo の値を確認用 reader にも渡す。
+cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
+echo success > "$reader_mode"
+set +e
+out=$(cd "$repo" && with_gh "$pkt" publish 7 --repo owner/repo)
+[ $? -eq 0 ] || fail "B09: verified post must succeed"
+set -e
+echo "$out" | grep -q '投稿を確認しました' || fail "B09: verification failed: $out"
+tail -n 1 "$reader_log" | grep -q '"--repo","owner/repo"' || fail "B09: reader saw another repo"
+echo 0 > "$gh_rc"
+
 # ---- publish: gh 失敗 → exit 2、published は変えない、hand-off の案内 --------------------
 cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
 echo 1 > "$gh_rc"
+echo missing > "$reader_mode"
 set +e
 out=$(cd "$repo" && with_gh "$pkt" publish 7 2>&1)
 rc=$?
