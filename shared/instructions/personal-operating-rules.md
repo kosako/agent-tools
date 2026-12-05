@@ -109,8 +109,9 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
     SHA を渡して head に固定し、squash で行う。
 - 上の条件 (squash の本文の検査を除く) は、配備済みの `personal-merge-preflight <PR番号> --repo <owner/repo>`
   (`<tool home>/agent-tools/scripts/`) で確かめ、exit 0 のときだけ merge する (`docs/merge-preflight.md`。#662)。
-  `--match-head-commit` には出力の `head:` の OID を渡し、merge の `--repo` も同じ値にする。exit 1 (条件を満たさない) と
-  exit 2 (判定できない) では merge しない。script が無い・動かないときも、手で確かめた結果で代えて merge せず、人に伝える。
+  `--match-head-commit` には出力の `head:` の OID を渡し、merge の `--repo` には preflight に渡したのと同じ
+  `owner/repo` を渡す。exit 1 (条件を満たさない) と exit 2 (判定できない) では merge しない。
+  script が無い・動かないときも、手で確かめた結果で代えて merge せず、人に伝える。
 - この節、上の PR の review のコメントの standing rule、各 skill の write gate を変える PR は、人が merge する。許可の
   規則を agent が自分で広げないため。
 - merge の後の配備 (agent-tools の `setup.sh` の dry-run → `--apply` → 再 dry-run → doctor) も agent が行い、結果を報告
