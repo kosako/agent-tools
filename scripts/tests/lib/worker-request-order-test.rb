@@ -604,7 +604,7 @@ class Explorer
       violate("P3", "collect:empty: 1 回目の空の結果で packet が変わった") unless File.binread(PACKET) == before
       return
     end
-    mark = kind == "empty" ? nil : "[res-W#{number}]"
+    mark = %w[empty nonce].include?(kind) ? nil : "[res-W#{number}]"
     written = mark ? marks(section("結果"), "res").include?(mark) : out["status"] == "BLOCKED" && File.binread(PACKET) != before
     if late && !written
       # 待つ間に packet が変わると、書かずに止まってよい。結果は run dir に残り、もう一度回収できる
@@ -619,6 +619,10 @@ class Explorer
 
     run["done"] = "collected"
     violate("P3", "collect:#{kind}: 結果が packet に無い") unless written
+    if kind == "nonce"
+      violate("P3", "collect:nonce: 固定 entry に理由が無い") unless section("結果").include?("理由: nonce-mismatch。result.md は転記していない。")
+      violate("P3", "collect:nonce: worker の結果を転記した") if marks(section("結果"), "res").include?("[res-W#{number}]")
+    end
     m["results"] << mark if mark
     violate(status == "same" ? "P4" : "P1", "collect:#{kind}: 依頼が #{status} と返さない") unless BEHAVIOR_ONLY || out["request"] == status
     got = section("次の入口")
@@ -628,8 +632,8 @@ class Explorer
       # 次の入口に書かない停止の案内を、結果から失わない
       violate("P3", "collect:#{kind}: 停止の案内が結果に無い") if kind == "empty" && !section("結果").include?("停止理由と退避した変更を確かめてから")
     else
-      # 正しい形の結果は worker の次の手、書式や本文の無い停止は決まった文
-      wanted = kind == "empty" ? [] : ["[next-W#{number}]"]
+      # nonce 不一致と結果の無い停止は決まった文。それ以外は worker の次の手。
+      wanted = %w[empty nonce].include?(kind) ? [] : ["[next-W#{number}]"]
       violate("P4", "collect:#{kind}: 依頼が同じなのに、次の入口を更新しない") unless marks(got, "next") == wanted
       m["next"] = wanted
     end

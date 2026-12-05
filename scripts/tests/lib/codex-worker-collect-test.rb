@@ -18,6 +18,7 @@ write_exec(File.join(DEPLOY, "personal-public-safety-gate"), <<~'GATE')
     warn "PRIVATE-GATE"
     exit 2
   end
+  File.write(ENV.fetch("FAKE_GATE_TRACE"), "called") if ENV["FAKE_GATE_TRACE"]
   exit PublicSafetyGate.run(ARGV)
 GATE
 write_exec(File.join(BIN, "pgrep"), <<~'FAKE')
@@ -144,6 +145,45 @@ File.write(record_path, JSON.generate(record.merge("schema" => 2)))
 failure("collect", "launch-record", "invalid-launch-record")
 File.write(record_path, JSON.generate(record))
 
+# Short path through the acceptance cases, also used for one mutation per N01-N09 row.
+finish(run, nonce)
+assert(invoke("collect")["status"] == "DONE" && !File.read(PACKET).include?("完了を確かめていない結果"), "N07 normal completion has no note")
+unverified_result = RESULT.sub("なし (review 待ち)", "worker が指定した次の手")
+%w[executor-exit limit].each do |category|
+  finish(run, nonce, unverified_result, 17)
+  File.write(File.join(run, "codex.log"), "ERROR: You've hit your usage limit\n") if category == "limit"
+  failure("collect", category, category, {}, [], changed: true)
+  packet = File.read(PACKET)
+  note = "(orchestrator 注: worker は exit 17 で終わった。完了を確かめていない結果)"
+  assert(packet.include?("worker/codex\n\n#{note}") && packet.include?(unverified_result), "N04 N05 full result has exit note")
+  assert(packet.end_with?("## 次の入口\n\nworker が指定した次の手\n\n"), "N04 N05 next step follows worker")
+  annotation = packet.split("worker/codex\n\n", 2)[1]&.split(unverified_result, 2)&.first
+  assert(annotation && !annotation.include?("/") && !annotation.include?("PRIVATE-RESULT"), "N08 note contains no path or body")
+  run_cmd(File.join(DEPLOY, "personal-public-safety-gate"), "--stdin", stdin_data: annotation)
+end
+finish(run, nonce, "PRIVATE-RESULT malformed", 17)
+failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+assert(File.read(PACKET).include?("orchestrator/claude") && !File.read(PACKET).include?("完了を確かめていない結果"), "N06 invalid result uses fixed entry")
+gate_trace = File.join(ROOT, "n870-gate-trace")
+[unverified_result, "PRIVATE-RESULT malformed", nil].each do |body|
+  finish(run, "different-nonce", body || "")
+  File.unlink(File.join(run, "result.md")) unless body
+  File.unlink(gate_trace) if File.exist?(gate_trace)
+  File.unlink(File.join(run, "gate.err")) if File.exist?(File.join(run, "gate.err"))
+  failure("collect", "executor-exit", "nonce-mismatch", { "FAKE_GATE_TRACE" => gate_trace }, [], changed: true)
+  packet = File.read(PACKET)
+  assert(packet.include?("orchestrator/claude\n\n停止の区分: executor-exit。理由: nonce-mismatch。result.md は転記していない。") &&
+         !packet.include?("PRIVATE-RESULT"), "N01 N02 nonce result is not copied")
+  assert(packet.include?("wip-status.txt、wip-staged.patch、wip-unstaged.patch、wip-untracked.tar"), "N01 backup names appear")
+  assert(packet.end_with?("## 次の入口\n\n完了記録と退避した変更を確かめてから、再開を判断する。\n\n"), "N03 fixed next step")
+  assert(!File.exist?(gate_trace) && !File.exist?(File.join(run, "gate.err")), "N02 result gate is not called")
+end
+failure("retry-empty", "launch-record", "not-retryable") # N09
+if ENV["N870_FAST"] == "1"
+  puts "ok: N01-N09 fast acceptance (#{$count} checks)"
+  exit
+end
+
 # Count from the launch HEAD even when main learns objects absent from the clone.
 File.write(File.join(CLONE, "result.txt"), "implemented\n")
 git(CLONE, "add", "result.txt")
@@ -161,6 +201,7 @@ assert(result["redacted"] == false && result["leftover"]["foreground"]["checked"
 assert(result["request"] == "same" && File.read(PACKET).end_with?("## 次の入口\n\nなし (review 待ち)\n\n"), "unchanged request updates the next entry")
 assert(!File.read(PACKET).include?("起動の後に依頼が変わった"), "unchanged request adds no note")
 assert(File.read(PACKET).include?(RESULT) && File.read(PACKET).include?("last_run: #{run.to_json}"), "verbatim transcription and last_run")
+assert(!File.read(PACKET).include?("完了を確かめていない結果"), "N07 completed result has no exit note")
 assert(!File.read(PACKET).match?(/^run:/) && !File.read(PACKET).match?(/^tab:/), "record moved")
 assert(File.read(File.join(run, "pane.log")) == "PRIVATE-PANE\n", "raw pane log retained")
 assert(events.none? { |e| e.first(2) == %w[pane wait-output] }, "completed run does not wait")
@@ -394,10 +435,16 @@ File.binwrite(File.join(CLONE, "untracked ' file"), "raw\0bytes")
   ["ERROR: You've hit your usage limit\nPRIVATE-LOG", "limit"],
   ["prefix ERROR: You've hit your usage limit\nPRIVATE-LOG", "executor-exit"]
 ].each do |log, category|
-  finish(run, nonce, RESULT, 17)
+  stopped_result = RESULT.sub("なし (review 待ち)", "worker が指定した次の手")
+  finish(run, nonce, stopped_result, 17)
   File.write(File.join(run, "codex.log"), log)
   failure("collect", category, category, {}, [], changed: true)
-  assert(File.read(PACKET).include?("state: blocked") && File.read(PACKET).include?("worker/codex"), "stopped valid result copied")
+  packet = File.read(PACKET)
+  note = "(orchestrator 注: worker は exit 17 で終わった。完了を確かめていない結果)"
+  assert(packet.include?("state: blocked") && packet.include?("worker/codex\n\n#{note}\n\n#{stopped_result}"), "N04 N05 stopped result has exit note and full body")
+  assert(packet.end_with?("## 次の入口\n\nworker が指定した次の手\n\n"), "N04 N05 same request keeps worker next step")
+  assert(!note.match?(%r{/|PRIVATE-RESULT}), "N08 note has no local path or worker body")
+  run_cmd(File.join(DEPLOY, "personal-public-safety-gate"), "--stdin", stdin_data: note)
   assert(File.read(File.join(run, "wip-status.txt")).include?("MM base.txt"), "status preserved")
   assert(File.read(File.join(run, "wip-staged.patch")).include?("+staged"), "staged patch preserved")
   assert(File.read(File.join(run, "wip-unstaged.patch")).include?("+unstaged"), "unstaged patch preserved")
@@ -409,11 +456,25 @@ end
 finish(run, nonce, RESULT)
 File.write(File.join(run, "codex.log"), "ERROR: You've hit your usage limit\n")
 assert(invoke("collect")["status"] == "DONE", "exit zero is not limit")
-finish(run, "different-nonce", RESULT)
-failure("collect", "executor-exit", "nonce-mismatch", {}, [], changed: true)
+gate_trace = File.join(ROOT, "nonce-gate-trace")
+nonce_result = RESULT.sub("なし (review 待ち)", "worker が指定した次の手")
+[nonce_result, "PRIVATE-RESULT malformed", nil].each do |body|
+  finish(run, "different-nonce", body || "")
+  File.unlink(File.join(run, "result.md")) unless body
+  File.unlink(gate_trace) if File.exist?(gate_trace)
+  File.unlink(File.join(run, "gate.err")) if File.exist?(File.join(run, "gate.err"))
+  failure("collect", "executor-exit", "nonce-mismatch", { "FAKE_GATE_TRACE" => gate_trace }, [], changed: true)
+  packet = File.read(PACKET)
+  assert(packet.include?("state: blocked") && packet.include?("orchestrator/claude\n\n停止の区分: executor-exit。理由: nonce-mismatch。result.md は転記していない。"), "N01 N02 nonce uses fixed entry")
+  assert(packet.include?("wip-status.txt、wip-staged.patch、wip-unstaged.patch、wip-untracked.tar") && !packet.include?("PRIVATE-RESULT"), "N01 N02 nonce entry has backup names but no worker body")
+  assert(packet.end_with?("## 次の入口\n\n完了記録と退避した変更を確かめてから、再開を判断する。\n\n"), "N03 nonce uses fixed next step")
+  assert(!File.exist?(gate_trace) && !File.exist?(File.join(run, "gate.err")), "N02 nonce skips result gate")
+end
+failure("retry-empty", "launch-record", "not-retryable") # N09
 finish(run, nonce, "PRIVATE-RESULT malformed", 17)
 failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
 assert(File.read(PACKET).include?("orchestrator/claude") && !File.read(PACKET).include?("PRIVATE-RESULT"), "fixed stop entry for bad format")
+assert(!File.read(PACKET).include?("完了を確かめていない結果"), "N06 bad format keeps fixed entry")
 finish(run, nonce, RESULT.sub("PRIVATE-RESULT", secret), 17)
 failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
 assert(!File.read(PACKET).include?(secret), "gate rejected stop result uses fixed entry")

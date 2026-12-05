@@ -106,3 +106,5 @@ Next step: <退避先を人が確かめて消す (中で git を実行する前�
 worker の本文 (最終 message / diff / commit message) を停止結果へ転記しません。secret / 実 home
 path / 外部 URL も同様です。この結果は委譲 process の判定であり、PR の merge readiness ではありません。
 `result-too-large` は `executor-result` の停止として報告します。packet には固定 entry と run が残り、最終 message の本文は含まれません。
+`nonce-mismatch` では最終 message を読まず、orchestrator/claude の固定 entry に区分、理由、未転記、退避 file 名を記録します。
+0 以外の終了と limit で書式と gate を通した結果は、worker/codex の entry の先頭に exit 値と完了未確認を注記します。

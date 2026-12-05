@@ -11,9 +11,10 @@ risk:
 # script の配布承認は内容に紐づく。変更時は review と build_id の更新が必要。
 # #845 で check に commit ごとの path 名の公開前検査を加えた。
 # #856 で最終 message の転記用 JSON の上限超過を理由つきで停止する。
+# #870 で nonce 不一致の転記を止め、異常終了の結果に未確認の注記を付ける。
 review:
   human_review: approved
-  approved_build_id: sha256:5b17d22a883079edfd13ef46fd8a6ca7cabd2a9fe43d5a0f908c649adfca5398
+  approved_build_id: sha256:834b4ca72b61c45bff7228f816075be06a66936e982ac7a8d4e80fa498c4e1fb
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-codex-worker-run.rb
