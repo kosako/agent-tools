@@ -80,4 +80,4 @@ description: アイデア・計画・設計・仮説を、前提の揃った質�
 
 ## 出典
 
-[mattpocock/skills](https://github.com/mattpocock/skills)(MIT)の `grilling` を土台に、日本語化・運用ルール整合で翻案したもの。インタビュー方式は upstream の commit `4ae2317`(2026-10-31。round-by-round frontier と、「はい」で推奨を採る問い方)に追随している。upstream の copyright / permission notice は [NOTICE.md](./NOTICE.md) に保持する。
+[mattpocock/skills](https://github.com/mattpocock/skills)(MIT)の `grilling` を土台に、日本語化・運用ルール整合で翻案したもの。インタビュー方式は upstream の commit `f72828b`(2026-12-05。round-by-round frontier、「はい」で推奨を採る問い方、調査を待たずに質問を出す規則の削除)に追随している。upstream の copyright / permission notice は [NOTICE.md](./NOTICE.md) に保持する。

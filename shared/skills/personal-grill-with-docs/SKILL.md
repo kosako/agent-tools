@@ -98,4 +98,4 @@ root に `CONTEXT-MAP.md` があれば複数コンテキスト(map が各コン�
 
 ## 出典
 
-[mattpocock/skills](https://github.com/mattpocock/skills)(MIT)の `grill-with-docs`(= `grilling` + `domain-modeling`)を土台に、日本語化・運用ルール整合・repo ローカル方針で翻訳したもの。書式 [CONTEXT-FORMAT.md](./CONTEXT-FORMAT.md) / [ADR-FORMAT.md](./ADR-FORMAT.md) も同 upstream を基にしている。インタビュー方式は upstream `grilling` の commit `4ae2317`(2026-10-31)に追随している。domain-modeling の CONTEXT.md → GLOSSARY.md の改名は追わない ([NOTICE.md](./NOTICE.md))。upstream の copyright / permission notice は [NOTICE.md](./NOTICE.md) に保持する。
+[mattpocock/skills](https://github.com/mattpocock/skills)(MIT)の `grill-with-docs`(= `grilling` + `domain-modeling`)を土台に、日本語化・運用ルール整合・repo ローカル方針で翻訳したもの。書式 [CONTEXT-FORMAT.md](./CONTEXT-FORMAT.md) / [ADR-FORMAT.md](./ADR-FORMAT.md) も同 upstream を基にしている。インタビュー方式と用語集の書式は upstream の commit `f72828b`(2026-12-05)に追随している。domain-modeling の CONTEXT.md → GLOSSARY.md の改名と、古い ADR を消す方針は追わない ([NOTICE.md](./NOTICE.md))。upstream の copyright / permission notice は [NOTICE.md](./NOTICE.md) に保持する。
