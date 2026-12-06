@@ -927,7 +927,8 @@ big = "x" * 1_000_000
 selected = ENV["PROBE_CHILD_CASE"]
 run_case = ->(id, &block) { block.call if selected.nil? || selected == id }
 run = ->(script, **opts) { ProbeChild.run(sh.call(script), env: {}, chdir: "/", timeout: 1, **opts) }
-# 経過は単調時計で測る (時刻の変更で、猶予を待たずに KILL した run を見逃さないため。#910)。
+# 経過は単調時計で測る (#910)。E17 は Time.now を進めるので、壁の時計で測ると、猶予を待たずに KILL した run の
+# 経過が長く出て見逃す。
 monotonic = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
 elapsed = ->(&block) { start = monotonic.call; result = block.call; [result, monotonic.call - start] }
 no_reader = "sleep 30"
@@ -1046,18 +1047,74 @@ group_remains = lambda do |pgid|
   true
 end
 term_timeout = 0.5
-# group が空になってから戻るまでの上限 (秒)。正しい実装は、group が空になったのを poll の 1 回 (STOP_POLL、0.05 秒)
-# のうちに見て、後始末をして戻る。手元の実測 (負荷なしの 30 回と、CPU に負荷をかけて 3 本を並べた 90 回) の最大は、
-# E14 の期限の後の経過が 0.121 秒 (起動の遅れを含む)、E16 の印の後が 0.064 秒。上限は、その大きい方の約 3 倍に
-# 取り、猶予 (1 秒) の半分より短くする。猶予の残りを待つ実装や、group が空になった後も 0.4 秒ほど居残る実装は
-# ここで落ちる。
+# 戻るまでの上限 (秒)。正しい実装は、TERM の後に group が空になったのを poll の 1 回 (STOP_POLL、0.05 秒) のうちに
+# 見て、後始末をして戻る。
+# early_return は、E14 の期限の後の経過と、E16 の印の後から戻るまでの上限。期限の後の経過は起動の時間を含み、印の後は
+# poll の位相で短く出るので、どちらも poll の間隔ほどの遅れは見分けられない。手元の実測 (負荷なしの 30 回と、CPU に
+# 負荷をかけて 3 本を並べた 90 回) の最大は、E14 が 0.121 秒、E16 が 0.064 秒。上限は、その大きい方の約 3 倍に取り、
+# 猶予 (1 秒) の半分より短くする。猶予の残りを待つ実装や、group が空になった後も 0.4 秒ほど居残る実装は落ちる。
 early_return = 0.4
+# term_return は、E14 の TERM を送ってから戻るまでの上限。起動の揺れが入らない。手元の実測 (負荷なしの 30 回と、
+# 30 本の CPU の負荷の下で 3 本を並べた 90 回) の最大は 0.062 秒で、上限はその約 3 倍に取る。TERM の後の poll の
+# 間隔を 0.3 秒に延ばした実装は、TERM の後の経過が 0.3 秒を下回らないので落ちる。CI の runner では測っていない。
+term_return = 0.2
+# 仕掛け (#910)。ProbeChild.kill_group と Time.now の前に挟む。record の旗が立っていれば、TERM を送った時刻を単調時計で
+# 取る (E14)。jump の旗も立っていれば、TERM を送ってから KILL を送るまでの Time.now の 2 回目から、壁の時計を 3600 秒
+# 進める (一度進めたら戻さない。E17)。1 回目で進めないのは、猶予の期限を TERM の時点の Time.now で決め、その後の比較も
+# Time.now で行う実装を捕まえるため。KILL の後は進め始めない。正しい実装は TERM から KILL までに Time.now を呼ばず、
+# KILL の後の reader の猶予 (READER_GRACE) は Time.now で測るので、そこで進めると reader を待たなくなる。旗が下りて
+# いれば素通しにして、ほかの case に影響させない。旗は case の ensure で必ず下ろす。
+module TermGraceHook
+  STATE = {}
+  def self.reset
+    STATE.replace(record: false, jump: false, term_at: nil, in_grace: false, calls: 0, jumped: false)
+  end
+  reset
+
+  module KillGroup
+    def kill_group(pid, signal)
+      s = TermGraceHook::STATE
+      if s[:record] && signal == "TERM"
+        s[:term_at] ||= Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        s[:in_grace] = true
+      elsif s[:record] && signal == "KILL"
+        s[:in_grace] = false
+      end
+      super
+    end
+  end
+
+  module Now
+    def now(*args, **kw)
+      t = kw.empty? ? super(*args) : super(*args, **kw)
+      s = TermGraceHook::STATE
+      return t unless s[:jump]
+
+      if s[:in_grace]
+        s[:calls] += 1
+        s[:jumped] = true if s[:calls] >= 2
+      end
+      s[:jumped] ? t + 3600 : t
+    end
+  end
+end
+ProbeChild.singleton_class.prepend(TermGraceHook::KillGroup)
+Time.singleton_class.prepend(TermGraceHook::Now)
 run_case.call("E14") do
-  r, seconds = elapsed.call { run.call("sleep 30", timeout: term_timeout) }
+  begin
+    TermGraceHook::STATE[:record] = true
+    r, seconds = elapsed.call { run.call("sleep 30", timeout: term_timeout) }
+    returned = monotonic.call
+    term_at = TermGraceHook::STATE[:term_at]
+  ensure
+    TermGraceHook.reset
+  end
   check("E14: TERM で止まる子は TERM で終わる", !r.completed && r.status&.termsig == 15)
-  # 期限の後の経過は、起動の時間を含むので、TERM の後の経過より長い。sleep は TERM ですぐ終わるので、これが
-  # group が空になってから戻るまでの上限になる。
-  check("E14: group が空になれば、poll の間隔ほどで戻る (TERM の猶予の残りを待たない)", seconds - term_timeout < early_return)
+  # sleep は TERM ですぐ終わるので、TERM の後の経過が、group が空になってから戻るまでの上限になる。期限の後の経過は
+  # 起動の時間を含むので、それより長い。
+  check("E14: 期限の後、#{early_return} 秒未満で戻る (TERM の猶予の残りを待たない)", seconds - term_timeout < early_return)
+  check("E14: TERM を送ってから #{term_return} 秒未満で戻る (group が空になったのを poll で見て戻る)",
+        !term_at.nil? && returned - term_at < term_return)
   check("E14: 止めた後に group が残らない", r.status && !group_remains.call(r.status.pid))
 end
 run_case.call("E15") do
@@ -1089,8 +1146,31 @@ run_case.call("E16") do
   check("E16: leader は TERM で終わる", !r.completed && r.status&.termsig == 15)
   check("E16: leader が終わっても、group の member が TERM の後に終わるまで待つ", File.file?(marker))
   check("E16: group が空になれば、TERM の猶予の残りを待たない", seconds < term_timeout + ProbeChild::TERM_GRACE)
-  check("E16: member が終われば、poll の間隔ほどで戻る", !marker_seen.nil? && returned - marker_seen < early_return)
+  check("E16: member が終わってから #{early_return} 秒未満で戻る (group が空になった後に居残らない)",
+        !marker_seen.nil? && returned - marker_seen < early_return)
   check("E16: 止めた後に group が残らない", r.status && !group_remains.call(r.status.pid))
+end
+run_case.call("E17") do
+  # 猶予の途中で壁の時計が進んでも、猶予を全部待ってから KILL する (猶予は単調時計で測る。#910)。子は E15 と同じ。
+  # 先に、仕掛けが Time.now を進めることを確かめる (効かなければ、壁の時計で測る実装もこの case を通る)。
+  begin
+    TermGraceHook::STATE.update(jump: true, in_grace: true)
+    before = Time.now
+    after = Time.now
+  ensure
+    TermGraceHook.reset
+  end
+  check("E17: 仕掛けは TERM の後の 2 回目の Time.now から壁の時計を進める", (after - before).between?(3599, 3601))
+  begin
+    TermGraceHook::STATE.update(record: true, jump: true)
+    r, seconds = elapsed.call { run.call('trap "" TERM; sleep 30 & wait', timeout: term_timeout) }
+    term_seen = !TermGraceHook::STATE[:term_at].nil?
+  ensure
+    TermGraceHook.reset
+  end
+  check("E17: 仕掛けが TERM を捉えた", term_seen)
+  check("E17: 壁の時計が進んでも、TERM を無視する子は KILL で止める", !r.completed && r.status&.termsig == 9)
+  check("E17: 壁の時計が進んでも、KILL の前に TERM の猶予を全部待つ", seconds >= term_timeout + ProbeChild::TERM_GRACE)
 end
 exit(@failed.zero? ? 0 : 1)
 RUBY
