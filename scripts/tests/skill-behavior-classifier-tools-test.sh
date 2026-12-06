@@ -182,10 +182,12 @@ ends = ["; done", "; done | cat", "; cat $x; done", "; done >out", "; done; cat 
 all = heads.product(cmds, args, tails, ends)
 text = ->((h, c, a, t, e)) { "#{h}; do #{c} #{a}#{t}#{e}" }
 check("loop: 組の数", all.length == 39_168)
-read = all.select { |x| P.classify_shell(text.call(x)) == "read" }
+# 区分は 1 回だけ求め、read の組と exec の無いことの両方に使う (classify_shell は同じ入力に同じ値を返す。#910)
+kinds = all.map { |x| P.classify_shell(text.call(x)) }
+read = all.select.with_index { |_, i| kinds[i] == "read" }
 # 頭 5 (先頭が * の語・brace・特別な変数のほか)、command 7、引数 5 (名前の直後に字が続く形と ${x} のほか)、後ろ 3、終わり 3
 check("loop: read の組の数 (#{read.length})", read.length == 5 * 7 * 5 * 3 * 3)
-check("loop: exec の組は無い", all.none? { |x| P.classify_shell(text.call(x)) == "exec" })
+check("loop: exec の組は無い", kinds.none? { |k| k == "exec" })
 ran = read.select do |h, c, a, t, e|
   (t.empty? && e == "; done") || (h == heads[3] && c == "cat" && a == "$x")
 end
@@ -209,7 +211,9 @@ read = all.select { |c| %w[read exec].include?(P.classify_shell(c)) }
 # 頭と do の間 3 (; と改行と ;改行)、do の後 2 (空白と改行)、本体の間 7 (空白 ; 改行 | && ;改行 |改行。空白なら 1 つの command)、
 # done の前 3
 check("loop の区切り: read の組の数 (#{read.length})", read.length == 3 * 2 * 7 * 3)
-syntax = ->(c) { [%w[/bin/sh -n -c], %w[/bin/bash -n -c], %w[/bin/zsh -f -n -c]].map { |sh| Open3.capture3(*sh, c, chdir: dir)[2].success? } }
+# -n は構文を読むだけで、結果は文字列で決まる (dir はこの後で変えない)。同じ文字列を 3 つの shell に何度もかけない (#910)
+checked = {}
+syntax = ->(c) { checked[c] ||= [%w[/bin/sh -n -c], %w[/bin/bash -n -c], %w[/bin/zsh -f -n -c]].map { |sh| Open3.capture3(*sh, c, chdir: dir)[2].success? } }
 check("loop の区切り: 対照。崩れた並びは構文が通らない", syntax.call("for x in a; do cat $x | done") == [false] * 3)
 broken = read.reject { |c| syntax.call(c).all? }
 check("loop の区切り: 構文の通らない並びを read にした #{broken.length} 件 #{broken.first(3).inspect}", broken.empty?)
