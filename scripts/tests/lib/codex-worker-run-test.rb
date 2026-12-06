@@ -118,7 +118,7 @@ end
 verify_log = File.join(result.fetch("run_dir"), "snapshot-verify.txt")
 assert(File.file?(verify_log), "snapshot failure retains diagnostic file in current run")
 assert(File.binread(verify_log) == verify_err.b, "snapshot diagnostic stderr preserved verbatim")
-trace = File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |l| JSON.parse(l) }
+trace = git_trace
 assert(trace.none? { |a| a.include?(CLONE) }, "snapshot failure never calls git in clone")
 File.binwrite(File.join(CLONE, ".git", "config"), config)
 reset_packet("branch: feat/7-test\n")

@@ -205,7 +205,7 @@ assert(!File.read(PACKET).include?("完了を確かめていない結果"), "N07
 assert(!File.read(PACKET).match?(/^run:/) && !File.read(PACKET).match?(/^tab:/), "record moved")
 assert(File.read(File.join(run, "pane.log")) == "PRIVATE-PANE\n", "raw pane log retained")
 assert(events.none? { |e| e.first(2) == %w[pane wait-output] }, "completed run does not wait")
-trace = File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |line| JSON.parse(line) }
+trace = git_trace
 assert(trace.none? { |a| a.include?("fetch") }, "collection never fetches")
 
 # The reused branch does not fetch main's newly advanced tip on a correction round.
@@ -217,7 +217,7 @@ finish(round_run, round.fetch("nonce"))
 File.write(ENV.fetch("FAKE_GIT_LOG"), "")
 result = invoke("collect")
 assert(result["status"] == "DONE" && result["commits_this_run"] == 1, "correction round collected after main advanced")
-trace = File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |line| JSON.parse(line) }
+trace = git_trace
 assert(trace.none? { |a| a.include?("fetch") }, "correction collection never fetches")
 [record.reject { |k, _v| k == "start_head" }, record.merge("start_head" => "f" * 40)].each do |old_record|
   finish(run, nonce)
@@ -420,7 +420,7 @@ config = File.binread(config_path)
   File.binwrite(config_path, config + "\n# changed\n")
   File.write(ENV.fetch("FAKE_GIT_LOG"), "")
   failure("collect", "clone", "snapshot-mismatch")
-  trace = File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |line| JSON.parse(line) }
+  trace = git_trace
   assert(trace.none? { |a| a.include?(CLONE) }, "no clone git after mismatched snapshot")
   assert(!File.zero?(File.join(run, "snapshot-verify.txt")), "snapshot stderr saved")
   File.binwrite(config_path, config)
@@ -536,7 +536,7 @@ reset_herdr(state)
 File.binwrite(config_path, config + "\n# changed\n")
 File.write(ENV.fetch("FAKE_GIT_LOG"), "")
 failure("retry-empty", "clone", "snapshot-mismatch")
-trace = File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |line| JSON.parse(line) }
+trace = git_trace
 assert(trace.none? { |a| a.include?(CLONE) }, "retry verifies before clone git")
 File.binwrite(config_path, config)
 failure("retry-empty", "preflight", "preflight", { "FAKE_CODEX_NO_HELP" => "1" })
