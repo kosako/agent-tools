@@ -76,6 +76,12 @@ blocked は保持し、新しい `launch` の `run-start` で `open` に戻す�
 `collect-required` なら既存 run を先に回収する。`run-unconfirmed` や `run-missing` なら人に確かめる。
 記録が読めないことを、記録が無いこととして扱わない。status ごとの次の手は `LAUNCH.md` §2。
 
+同じ script asset (`shared/scripts/` の script と、承認の id を持つその `asset.yml`) や同じ file を変える Issue は、
+先の PR が merge されてから次の worker を `launch` する。
+先の PR が review や merge を待つ間に起動すると、後の branch が main と conflict しうる。
+worker は main を取り込めず、orchestrator が載せ替えると commit の gate が止める (#891)。
+それでも conflict したときは、#891 に記録した手を人に確かめてから使う。
+
 ## 2. preflight
 
 `launch` は clone を用意してから `personal-codex-worker-preflight` を実行する。
