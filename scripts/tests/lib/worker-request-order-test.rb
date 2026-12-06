@@ -681,16 +681,46 @@ def save(model)
   Marshal.dump([packets, runs, World.tabs, World.panes, model])
 end
 
+# 保存した状態に戻す。戻した後の dir は、全部を消して書き直したときと同じ (同じ名前の file だけが、同じ byte と mode で在り、
+# 別の名前への hard link も無い)。中身と mode が既に同じ file は書き直さない (全部を書き直すと、遷移ごとの file の作成が時間の
+# 半分を占めた。#910)。mode は、file と dir を作るときと同じ umask から求める。product は launch.json を 0600 で書くので、mode を
+# 比べないと、全部を書き直したときと違う tree が残る。
+FILE_MODE = 0o666 & ~File.umask
+DIR_MODE = 0o700 & ~File.umask
+
+def sync_dir(dir, files)
+  want = files.to_h
+  Dir.children(dir).each do |name|
+    path = File.join(dir, name)
+    st = File.lstat(path)
+    bytes = want[name]
+    if bytes && st.file? && st.nlink == 1 && (st.mode & 0o7777) == FILE_MODE && st.size == bytes.bytesize && File.binread(path) == bytes
+      want.delete(name)
+    else
+      st.directory? ? FileUtils.rm_rf(path) : File.unlink(path)
+    end
+  end
+  want.each { |name, bytes| File.binwrite(File.join(dir, name), bytes) }
+end
+
 def restore(saved)
   packets, runs, tabs, panes, model = Marshal.load(saved)
-  Dir.children(PACKETS).each { |name| File.unlink(File.join(PACKETS, name)) }
-  packets.each { |name, bytes| File.binwrite(File.join(PACKETS, name), bytes) }
-  FileUtils.rm_rf(RUNS)
-  FileUtils.mkdir_p(RUNS, mode: 0700)
-  runs.each do |name, files|
+  sync_dir(PACKETS, packets)
+  st = File.lstat(RUNS) rescue nil
+  unless st&.directory? && (st.mode & 0o7777) == DIR_MODE
+    FileUtils.rm_rf(RUNS)
+    FileUtils.mkdir_p(RUNS, mode: 0700)
+  end
+  saved_runs = runs.to_h
+  Dir.children(RUNS).each do |name|
+    path = File.join(RUNS, name)
+    run_st = File.lstat(path)
+    FileUtils.rm_rf(path) unless saved_runs.key?(name) && run_st.directory? && (run_st.mode & 0o7777) == DIR_MODE
+  end
+  saved_runs.each do |name, files|
     dir = File.join(RUNS, name)
-    Dir.mkdir(dir, 0700)
-    files.each { |file, bytes| File.binwrite(File.join(dir, file), bytes) }
+    Dir.mkdir(dir, 0700) unless File.directory?(dir)
+    sync_dir(dir, files)
   end
   World.tabs, World.panes = tabs, panes
   model

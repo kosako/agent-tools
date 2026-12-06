@@ -233,7 +233,6 @@ INPUTS.each do |op, list|
     front = { "issue" => 7, "title" => "t", "state" => state, "worker" => "codex", "updated" => UPDATED }
     { "run" => run, "last_run" => last_run, "tab" => tab, "branch" => branch, "pr" => pr }.each { |k, v| front[k] = v unless v == :absent }
     original = packet_text(front)
-    before, before_body = read_packet(original)
     label = "#{op} #{input.reject { |k, _| TEXTS.key?(k) && k != 'next' }.inspect} state=#{state} run=#{run.inspect} last=#{last_run.inspect} tab=#{tab.inspect} branch=#{branch.inspect} pr=#{pr.inspect}"
     tried[op] += 1
     days = [Time.now.strftime("%Y-%m-%d")]
@@ -256,6 +255,8 @@ INPUTS.each do |op, list|
     end
 
     accepted[op] += 1
+    # 元の packet を読むのは、許した組だけ (拒んだ組は、file が変わらないことを生の text で比べる)
+    before, before_body = read_packet(original)
     after, after_body = read_packet(text)
     change, touched, add, replace = expected_change(op, state, input, today)
     wanted = before.merge(change).reject { |k, v| change.key?(k) && v.nil? }

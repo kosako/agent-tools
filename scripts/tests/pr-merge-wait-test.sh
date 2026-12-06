@@ -81,10 +81,12 @@ RB
 File.chmod(0o755, GH)
 
 $n = 0
-# script を起動する。[exit, stdout の行, stderr の行, gh の呼び出しの記録, case の directory] を返す。
-# signals は、gh の最初の呼び出しの後に script へ送る signal の並び (0.5 秒おき)。delay は、最初の signal を送る前に
-# 足す待ち。返す値の最後の要素は、最初の signal を送ってから script が終わるまでの秒数 (signal が無ければ nil)。
-def run_case(steps, args, path: nil, env: {}, signals: [], delay: 0)
+# start_case は、case の directory を作って script を起動し、[pid, case の directory, stdout の file, stderr の file,
+# gh の呼び出しの記録の file] を返す。finish_case は、起動した script を回収し、[exit, stdout の行, stderr の行,
+# gh の呼び出しの記録, case の directory, 秒数] を返す。秒数は、signaled (最初の signal を送った時刻) から script が終わる
+# までの秒数 (signal が無ければ nil)。run_case は、start_case で起動し、signal を送り、finish_case で回収する。
+# signals は、gh の最初の呼び出しの後に script へ送る signal の並び (0.5 秒おき)。delay は、最初の signal を送る前に足す待ち。
+def start_case(steps, args, path: nil, env: {})
   $n += 1
   d = File.join(ENV.fetch("T675_TMP"), "case#{$n}")
   FileUtils.mkdir_p(d)
@@ -93,6 +95,20 @@ def run_case(steps, args, path: nil, env: {}, signals: [], delay: 0)
   log = File.join(d, "calls.jsonl")
   full = { "T675_CASE" => d, "T675_STEPS" => steps, "PATH" => path || "#{File.dirname(GH)}:#{ENV.fetch('PATH')}" }.merge(env)
   pid = Process.spawn(full, RbConfig.ruby, SRC, *args, out: out, err: err)
+  [pid, d, out, err, log]
+end
+
+def finish_case(started, signaled = nil)
+  pid, d, out, err, log = started
+  _pid, status = Process.wait2(pid)
+  took = signaled && Time.now - signaled
+  calls = File.exist?(log) ? File.readlines(log).map { |l| JSON.parse(l) } : []
+  [status.exitstatus, File.readlines(out, chomp: true), File.readlines(err, chomp: true), calls, d, took]
+end
+
+def run_case(steps, args, path: nil, env: {}, signals: [], delay: 0)
+  started = start_case(steps, args, path: path, env: env)
+  pid, _d, _out, _err, log = started
   signaled = nil
   unless signals.empty?
     t0 = Time.now
@@ -104,10 +120,7 @@ def run_case(steps, args, path: nil, env: {}, signals: [], delay: 0)
       Process.kill(sig, pid)
     end
   end
-  _pid, status = Process.wait2(pid)
-  took = signaled && Time.now - signaled
-  calls = File.exist?(log) ? File.readlines(log).map { |l| JSON.parse(l) } : []
-  [status.exitstatus, File.readlines(out, chomp: true), File.readlines(err, chomp: true), calls, d, took]
+  finish_case(started, signaled)
 end
 
 def alive?(pid)
@@ -151,21 +164,29 @@ s, out, _err, calls, = run_case("open,merged", ["675", "--expect-head", H, "--in
 check "a last check at the deadline when the next interval passes it", s == 0 && calls.size == 2 && (0.8..1.8).cover?(calls[1]["time"] - calls[0]["time"])
 
 # ---- 確認の失敗
-s, out, err, calls, = run_case("fail,fail,fail,merged", base)
+# 時刻を見ない 6 case は、一緒に起動してから順に回収する (#910。case ごとに directory と env が分かれ、偽の gh の記録も
+# case の directory にあるので、互いに干渉しない)。全部を回収してから、上限の時刻の case ("open,fail") を直列で走らせる。
+# 同時に起動する gh は多くて 5 本 (gh の無い PATH の case は起動しない)。6 回呼ぶ 2 case は、5 回目の確認を上限の 8 秒より
+# 前に終える必要がある (上限は今までと同じ。5 回目の確認は、間隔 4 回分の約 4 秒に gh の起動の時間を足した時刻に始まる)。
+# 最後の case は gh の無い PATH (Ruby 2.6 は起動に uname を使うので、/usr/bin と /bin は残す)。
+batch = [["fail,fail,fail,merged"], ["json,shape,nomerge,merged"], ["badsha,fail,fail,merged"], ["fail,fail,open,fail,fail,merged"],
+         ["fail,fail,open,fail,fail,fail,merged"], ["merged", "/usr/bin:/bin"]].map { |steps, path| start_case(steps, base, path: path) }
+reaped = batch.map { |started| finish_case(started) }
+s, out, err, calls, = reaped.shift
 check "three failed checks in a row: exit 2", s == 2 && calls.size == 3 && out == [waiting] && err.size == 1
 check "gh stderr is not passed through", !err.join.include?("GH-STDERR-CANARY")
-s, _out, _err, calls, = run_case("json,shape,nomerge,merged", base)
+s, _out, _err, calls, = reaped.shift
 check "broken JSON, a wrong shape and a merge without a merge commit are failures", s == 2 && calls.size == 3
-s, _out, _err, calls, = run_case("badsha,fail,fail,merged", base)
+s, _out, _err, calls, = reaped.shift
 check "an upper-case head is a failure", s == 2 && calls.size == 3
-s, out, _err, calls, = run_case("fail,fail,open,fail,fail,merged", base)
+s, out, _err, calls, = reaped.shift
 check "a good check resets the failure count", s == 0 && calls.size == 6 && out.last == "merge-wait: merged"
-s, _out, _err, calls, = run_case("fail,fail,open,fail,fail,fail,merged", base)
+s, _out, _err, calls, = reaped.shift
 check "three failures after the reset: exit 2", s == 2 && calls.size == 6
+no_gh = reaped.shift
 s, out, err, calls, = run_case("open,fail", base[0..-3] + ["--timeout", "1"])
 check "a failed check at the deadline: exit 2 (state unknown)", s == 2 && calls.size == 2 && out == ["merge-wait: waiting (PR #675、上限 1 秒)"] && err.size == 1
-# gh の無い PATH (Ruby 2.6 は起動に uname を使うので、/usr/bin と /bin は残す)。
-s, out, err, calls, = run_case("merged", base, path: "/usr/bin:/bin")
+s, out, err, calls, = no_gh
 check "no gh on the PATH: three failed checks, exit 2", s == 2 && calls.empty? && out == [waiting] && err.size == 1
 
 # ---- 入力の誤り (gh を呼ばない)
