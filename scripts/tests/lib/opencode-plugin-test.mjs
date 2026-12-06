@@ -77,7 +77,7 @@ function readLines(path) {
 
 // timeout の止め方 (#467) の fixture の body。TERM を受けたら cwd の term.log に 1 行書いて終わる親が、同じ group
 // に子 (寿命は有限) を 1 つ起動し、親と子の pid を cwd の leaders.pids / children.pids に足す。引数 warmup では
-// 何もせずに終わる (下の P7 の前の warm-up 用。plugin は引数を渡さない)。
+// 何もせずに終わる (home を作った直後の warm-up 用。plugin は引数を渡さない)。
 function termScript(startChild) {
   return `#!/bin/sh\ncase "$1" in warmup) exit 0 ;; esac\ntrap 'echo term >> term.log; exit 0' TERM\necho $$ >> leaders.pids\n${startChild}\necho $! >> children.pids\nwait\n`
 }
@@ -112,8 +112,8 @@ const homes = {
   exit1: makeHome("exit1", "#!/bin/sh\nexit 1\n", 0o755),
   garbage: makeHome("garbage", "#!/bin/sh\necho 'not json at all'\n", 0o755),
   // pid を cwd (= fake ctx の directory) に書いてから寝る。group kill で子 (sh) と孫 (sleep) が
-  // 消えることを確かめるため。
-  slow: makeHome("slow", "#!/bin/sh\necho $$ > child.pid\nsleep 5 &\necho $! > grandchild.pid\nwait\n", 0o755),
+  // 消えることを確かめるため。引数 warmup では pid を書かずに終わる (下の warm-up 用)。
+  slow: makeHome("slow", `#!/bin/sh\ncase "$1" in warmup) exit 0 ;; esac\necho $$ > child.pid\nsleep 5 &\necho $! > grandchild.pid\nwait\n`, 0o755),
   // timeout の止め方 (#467)。termClean の子は TERM で終わる。termIgnorer の子は TERM を無視し、stdio を閉じて
   // 残る (親が TERM で終わると、group に member が居ても close が先に来る形)。
   termClean: makeHome("term-clean", termScript("sleep 15 &"), 0o755),
@@ -136,6 +136,28 @@ printf '{"hookSpecificOutput":{"additionalContext":"summary for %s"}}\\n' "$(bas
   }),
 }
 mkdirSync(homes.missing, { recursive: true })
+
+// 新しく書いた script の初回の実行は遅いことがある (2026-10-10 の macOS の実測で 90〜720 ms。2 回目からは数 ms)。
+// timeout の case は 500 ms (SHORT_TIMEOUT_MS) で script を止めるので、初回の遅さが重なると、slow は child.pid を
+// 書く前に (P5・E6・Q4)、termClean と termIgnorer は trap を置く前に (P7 から後) 止まる。途中で止められた初回の
+// 実行は温まらない (同じ case の 2 回目の実行も遅いまま) ので、home を作った直後に 1 回ずつ最後まで実行しておく。
+// exit1 と garbage も温める。初回が遅いと、fail-open の case が題材の終わり方を通らずに timeout で通ってしまうため。
+// slow・termClean・termIgnorer は引数 warmup で何も書かずに 0 で終わる。exit1 (1) と garbage (0) は本文のとおりに
+// 終わり、どちらも file を書かない。slow・exit1・garbage は、plugin が起動する 3 本だけを温める。
+const PLUGIN_SCRIPTS = [SAFE_GH, FAST_EDIT, QA]
+const WARM_UPS = [
+  [homes.slow, PLUGIN_SCRIPTS, 0],
+  [homes.exit1, PLUGIN_SCRIPTS, 1],
+  [homes.garbage, PLUGIN_SCRIPTS, 0],
+  [homes.termClean, Object.keys(SCRIPT_SOURCES), 0],
+  [homes.termIgnorer, Object.keys(SCRIPT_SOURCES), 0],
+]
+for (const [home, names, status] of WARM_UPS) {
+  for (const name of names) {
+    const res = spawnSync(join(home, ...SCRIPTS_DIR, name), ["warmup"])
+    assert(res.status === status, `warm-up of ${name} in ${home} must exit ${status}, got ${res.status} ${res.error}`)
+  }
+}
 
 const ctxDir = join(workDir, "ctx")
 mkdirSync(ctxDir, { recursive: true })
@@ -613,15 +635,6 @@ async function settleGroup() {
   for (const pid of alive) process.kill(pid, "SIGKILL")
   for (const file of [TERM_LOG, LEADER_PIDS, CHILD_PIDS]) rmSync(file, { force: true })
   return { ...record, alive }
-}
-
-// 新しく書いた script の初回の実行は遅いことがある (2026-10-10 の macOS の実測で 90〜720 ms。2 回目からは数 ms)。
-// trap を置く前に TERM が届かないように、timeout の case で使う fixture の script を 1 回ずつ実行しておく。
-for (const home of [homes.termClean, homes.termIgnorer]) {
-  for (const name of Object.keys(SCRIPT_SOURCES)) {
-    const res = spawnSync(join(home, ...SCRIPTS_DIR, name), ["warmup"])
-    assert(res.status === 0, `warm-up of ${name} in ${home} must exit 0, got ${res.status} ${res.error}`)
-  }
 }
 
 // timeout の warn は今と同じ文言で 1 回だけ。
