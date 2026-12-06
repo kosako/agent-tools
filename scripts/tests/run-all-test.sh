@@ -5,8 +5,9 @@
 #   1 本が失敗しても残りを走らせること、走らせた数を数えることも、この組で見る。LANE の test の終わり方も、同じ規則で見る。
 # - T3: 同時に走ること、並べても出力が混ざらないこと、stdin が空なこと。
 # - T4: 単独で走らせる test の表 (ALONE。pool と LANE の test が全部終わった後に始まり、ALONE どうしは 2 本まで並べる。
-#   --jobs 1 では 1 本ずつ。無い名前は exit 2、--dir では使わない)。並べ方は、題材の印に加えて、runner 自身の行の順
-#   (start: と --- L/) でも見る。誤った runner が行の順の判定で落ちることも、この中で見る。
+#   表が 3 本で --jobs 4 でも、3 本目は先の 2 本の片方が終わってから始まる。--jobs 1 では 1 本ずつ。無い名前は exit 2、
+#   --dir では使わない)。並べ方は、題材の印に加えて、runner 自身の行の順 (start: と --- L/) でも見る。誤った runner が
+#   行の順の判定で落ちることも、この中で見る。
 # - T5: INT と TERM で、走っている test の子まで止まること (LANE の test を含む位置の全部でも)。
 # - T6: workflow が runner を呼び、job の名前と必要な check の一覧が合うこと。
 # - T7: test に RUBYOPT の --disable-gems を足して渡し、先に設定された RUBYOPT を残すこと (#910)。
@@ -168,8 +169,9 @@ ruby -r"$script_dir/lib/check_helper" - "$runner" "$tmp" "$script_dir" <<'RUBY'
 require "stringio"
 require ARGV[0]
 tmp = ARGV[1]
-# a と c が ALONE、b と d が pool、l が LANE。
+# a と c が ALONE、b と d が pool、l が LANE。e は、ALONE の 3 本目を見る case でだけ表に入れる。
 table = { "a-test.sh" => "why", "c-test.sh" => "why" }
+table3 = table.merge("e-test.sh" => "why")
 lane = { "l-test.sh" => "why" }
 partner = { "a" => "c", "b" => "d", "c" => "a", "d" => "b" }
 # 相手と同時に走るはずの組の待つ回数 (混んでいても、すれ違わない) と、同時に走らないことを見る対照の待つ回数。
@@ -184,6 +186,7 @@ quick = 1
 #   ALONE_TRIES と short の小さい方の回数 (ALONE_LANE_TRIES) だけ待つ。pool より長く走ることを、題材の速さによらずに
 #   保つ (ALONE が LANE の終わりを待たない runner は、l が走る間に ALONE を起動する)。runner の出力は、l が読めるように
 #   file に出す。
+# - e は待たずに終わる (相手を持たない。T4 を長くしないため)。
 # 印の dir (ALONE_STATE)、待つ回数、runner の出力の file (ALONE_OUT) は、run ごとに env で渡す (前の run の印を使い
 # 回さない)。script は 1 回だけ作り、run ごとの dir には hard link で置く (macOS は、新しい script の初回の起動に 0.1 秒
 # 以上かける)。
@@ -204,7 +207,8 @@ reaped = "{ grep -qxF -- '--- L/b-test.sh' \"$ALONE_OUT\" && grep -qxF -- '--- L
 File.write(File.join(scripts, "l"), "#!/bin/sh\n: > \"$ALONE_STATE/l.run\"\n#{until_mark.call(reaped, long)}#{reaped} || exit 9\n" \
                                     "#{until_mark.call("ls \"$ALONE_STATE\" | grep -q '^[ace][.]run$'", '"$ALONE_LANE_TRIES"')}#{saw_line.call('l')}" \
                                     "rm \"$ALONE_STATE/l.run\"\nexit 0\n")
-%w[a b c d l].each { |n| File.chmod(0o755, File.join(scripts, n)) }
+File.write(File.join(scripts, "e"), "#!/bin/sh\nexit 0\n")
+%w[a b c d e l].each { |n| File.chmod(0o755, File.join(scripts, n)) }
 make = lambda do |names|
   dir = Dir.mktmpdir("alone-", tmp)
   names.each { |n| File.link(File.join(scripts, n), File.join(dir, "#{n}-test.sh")) }
@@ -266,9 +270,18 @@ end
 apart = lambda do |code, text|
   code == 0 && events.call(text) == ["start: a", "--- a", "start: c", "--- c"] && alone_lines.call(text, table, 1) == [1, []]
 end
+# - capped (a c e、--jobs 4): 表が 3 本でも、並べるのは 2 本まで。a と c がそろって始まり、e は a か c の終わりの行の後に
+#   始まる。
+capped = lambda do |code, text|
+  e = events.call(text)
+  code == 0 && e.length == 6 && e.values_at(0, 1) == ["start: a", "start: c"] && ["--- a", "--- c"].include?(e[2]) &&
+    e[3] == "start: e" && e.values_at(4, 5).sort == (["--- a", "--- c", "--- e"] - [e[2]]).sort &&
+    alone_lines.call(text, table3, 2) == [2, []]
+end
 configs = {
   together: [%w[a b c d l], 4, table, lane, together],
   apart: [%w[a c], 1, table, {}, apart],
+  capped: [%w[a c e], 4, table3, {}, capped],
 }
 run_config = lambda do |config, tries, wrong = nil|
   names, jobs, alone, lane_table, _ok = configs.fetch(config)
@@ -283,8 +296,12 @@ check "alone: the two see only each other, and the pool and the LANE test see no
 code, text, saw = result = run_config.call(:apart, short)
 check "alone: with --jobs 1, they run one at a time: #{result.inspect}", ok_lines.call(:apart, result)
 check "alone: with --jobs 1, they do not see each other: #{code} #{saw.inspect} #{text}", saw == { "a" => [], "c" => [] }
+result = run_config.call(:capped, quick)
+check "alone: with three in the table and --jobs 4, the third starts after one of the first two ends: #{result.inspect}",
+      ok_lines.call(:capped, result)
 # 対照: 誤った runner は、行の順の判定で落ちる (待つ回数によらない)。
 #   - ALONE を 1 本ずつ走らせる (a と c がそろって始まらない)。
+#   - ALONE を 3 本まで並べる (a c e が 3 本そろって始まる)。上限を --jobs だけで決める、表の長さで決めるものも同じ。
 #   - ALONE を、走っている LANE の test の終わりを待たずに始める (l が終わる前に a が始まる)。
 #   - ALONE を、pool の test と 1 回で走らせる (b と d が走る間に a と c が始まる)。
 #   - ALONE を並べる数に --jobs を効かせない (--jobs 1 でも a と c がそろって始まる)。
@@ -317,6 +334,9 @@ in_one_drain = lambda do |runner|
 end
 wrongs = [
   ["one at a time", :together, alone_limit.call(-> { 1 })],
+  ["three at once", :capped, alone_limit.call(-> { 3 })],
+  ["with --jobs as the cap", :capped, alone_limit.call(-> { @jobs })],
+  ["with the length of the table as the cap", :capped, alone_limit.call(-> { [@jobs, @alone.length].min })],
   ["before the LANE test ends", :together, before_lane_ends],
   ["in one drain with the pool", :together, in_one_drain],
   ["without the cap of --jobs", :apart, alone_limit.call(-> { RunAll::ALONE_JOBS })],
