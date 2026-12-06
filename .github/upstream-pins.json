@@ -4,16 +4,17 @@
     {
       "name": "takt-policies",
       "repo": "nrslib/takt",
-      "pin": "2726b3cc4a22bfb967caf49d5e884a902814649f",
+      "pin": "b3990700bc5ff51a4ba7e7f232b15407d8276cd6",
       "notice": "shared/skills/personal-production-rail/references/policies/NOTICE.md",
       "files": {
-        "builtins/ja/facets/policies/ai-antipattern.md": "c7bef2b0597d2696e42205172c3c4b06e778851a",
+        "builtins/ja/facets/policies/ai-antipattern.md": "f283beacd1f47ae5f8d2a5bcf15026db65add467",
         "builtins/ja/facets/policies/coding.md": "59b9ff10c78cd71cd476b60c247127d48a9e9a40",
         "builtins/ja/facets/policies/existing-system-respect.md": "638af69285d35cad319a2c5cf5cc838de2ea21db",
         "builtins/ja/facets/policies/design-planning.md": "eed7d8a49e03739a8a8826c86fd851dbf0e6838c",
         "builtins/ja/facets/policies/review.md": "090f29ca2a8413ade8f66407bb22a748b2e6dbf9",
-        "builtins/ja/facets/partials/policies/review-common.md": "0024d97c88ed6acf9f47546dec51e9aa546115e2",
-        "builtins/ja/facets/partials/policies/applicable-inputs.md": "e1457d36af3c8df9ca5a60efe4360fbb78b4a56f",
+        "builtins/ja/facets/partials/policies/review-common.md": "1e351f212fa59c6f4d4bc1819bef565d718a85b0",
+        "builtins/ja/facets/partials/policies/applicable-inputs.md": "115cd916969d300ae0a894564b10180e5998178f",
+        "builtins/ja/facets/partials/knowledge/applicable-inputs.md": "9a6bcaac7eb14519b265b83538f3a0180edec19c",
         "builtins/ja/facets/partials/policies/evidence-based-judgment.md": "449d9fd90b983c91d6c7d4e3f3c1ec293af203d0",
         "builtins/ja/facets/partials/policies/finding-validity.md": "0c43b606f7266f5fd27f2570dd19bc3aa2710521",
         "builtins/ja/facets/partials/policies/reviewer-evidence.md": "9b1631c21fbcb40bd0b9623d66cb10e12f241142"

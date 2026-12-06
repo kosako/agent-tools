@@ -38,7 +38,7 @@ output contract は lens ではなく出力 schema の companion として別枠
 ### review
 
 - **file**: `policies/review.md`
-- **要旨**: レビュー専用の検出・判定基準(根拠に基づく判断・反例に使う入力の適用範囲・finding の判定不変条件・REJECT/Warning/APPROVE のスコープ判定・ファクトチェック・振る舞い証跡・finding 管理・再オープン条件)。第三者由来の本文で、upstream の include を展開した写し (本文の文言は無改変。`policies/NOTICE.md`)。**review lens の土台**。
+- **要旨**: レビュー専用の検出・判定基準(根拠に基づく判断・入力と状態の適用範囲と信頼境界・finding の判定不変条件・REJECT/Warning/APPROVE のスコープ判定・ファクトチェック・振る舞い証跡・finding 管理・再オープン条件)。第三者由来の本文で、upstream の include を展開した写し (本文の文言は無改変。`policies/NOTICE.md`)。**review lens の土台**。
 - **applies_to(作業種別)**: `review`(レビュー)が主。`debug` の検証にも補助。
 - **load_when**: production レール on かつ「レビューする」とき。
 - **severity_default**: `policies/review.md` の REJECT / ブロッキングを 🔴 must、Warning /
