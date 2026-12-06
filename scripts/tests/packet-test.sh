@@ -906,8 +906,25 @@ when "missing" then comments = []
 when "other" then comments = [{ "author_trust" => "other", "body" => body }]
 when "previous"
   comments = [{ "author_trust" => "self", "body" => body.sub(/published=\S+/, "published=2026-01-01T00:00:00Z") }]
+when "same_time_different"
+  comments = [{ "author_trust" => "self", "body" => body.sub("NEW-SECTION-LINE", "OLDER-SECTION-LINE") }]
+when "different_and_same"
+  comments = [{ "author_trust" => "self", "body" => body.sub("NEW-SECTION-LINE", "OLDER-SECTION-LINE") },
+              { "author_trust" => "self", "body" => body }]
+when "extra_newline"
+  comments = [{ "author_trust" => "self", "body" => body + "\n" }]
+when "fewer_newline"
+  comments = [{ "author_trust" => "self", "body" => body.sub(/\n\z/, "") }]
+when "crlf"
+  comments = [{ "author_trust" => "self", "body" => body.gsub("\n", "\r\n") }]
+when "different_middle"
+  comments = [{ "author_trust" => "self", "body" => body.sub("NEW-SECTION-LINE", "NEW-SECTIOX-LINE") }]
 when "malformed"
   comments = [{ "author_trust" => "self", "body" => body + "## unexpected\n" }]
+when "marker_only"
+  comments = [{ "author_trust" => "self", "body" => body.lines.first }]
+when "crlf_marker_only"
+  comments = [{ "author_trust" => "self", "body" => body.lines.first.gsub("\n", "\r\n") }]
 when "bad_item" then comments = [nil]
 else comments = [{ "author_trust" => "self", "body" => body }]
 end
@@ -941,8 +958,23 @@ echo "$out" | grep -q '^published: issue #7 (gh は失敗を返しましたが�
 grep -q '^published:' "$repo/.agent-packets/7.md" || fail "B02: published must advance"
 [ ! -e "$repo/.agent-packets/.7.md.tmp" ] || fail "B02: temp must be removed"
 
-# B03, B06, B07: 該当する self の時刻の写しがなければ失敗として片付ける。
-for mode in missing other previous; do
+# R04-R06: 別の写しが先にあっても一致を探し、末尾改行と CR LF の差を許す。
+for mode in different_and_same extra_newline fewer_newline crlf; do
+  cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
+  echo "$mode" > "$reader_mode"
+  set +e
+  out=$(cd "$repo" && with_gh "$pkt" publish 7 2>&1)
+  rc=$?
+  set -e
+  [ "$rc" -eq 0 ] || fail "R04-R06 ($mode): matching copy must succeed: $out"
+  echo "$out" | grep -q '投稿を確認しました' || fail "R04-R06 ($mode): verified output changed: $out"
+  marker_at=$(sed -n 's/.*published=\([^ ]*\).*/\1/p' "$gh_body" | head -1)
+  grep -q "^published: $marker_at$" "$repo/.agent-packets/7.md" || fail "R04-R06 ($mode): published did not match marker"
+  [ ! -e "$repo/.agent-packets/.7.md.tmp" ] || fail "R04-R06 ($mode): temp remains"
+done
+
+# B03, B06, B07 と R03, R11: 今回の本文に一致する self の写しがなければ失敗として片付ける。
+for mode in missing other previous same_time_different different_middle; do
   cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
   echo "$mode" > "$reader_mode"
   calls=$(gh_calls)
@@ -964,7 +996,7 @@ echo "$out" | grep -q '^published: https://example.invalid/comment/1$' || fail "
 echo 1 > "$gh_rc"
 
 # B04, B05, B08: 読めない場合は一時 file を残し、再実行を止める。
-for mode in read_fail shape bad_item malformed; do
+for mode in read_fail shape bad_item malformed marker_only crlf_marker_only; do
   cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
   echo "$mode" > "$reader_mode"
   calls=$(gh_calls)
@@ -974,6 +1006,9 @@ for mode in read_fail shape bad_item malformed; do
   set -e
   [ "$rc" -eq 2 ] || fail "B04/B08 ($mode): exit 2 expected: $out"
   echo "$out" | grep -q 'Issue のコメントを人が見て' || fail "B04/B08 ($mode): manual instructions: $out"
+  if [ "$mode" = malformed ] || [ "$mode" = marker_only ] || [ "$mode" = crlf_marker_only ]; then
+    echo "$out" | grep -q '今回の写しの形が読めません' || fail "R10: malformed copy reason changed: $out"
+  fi
   echo "$out" | grep -q 'を消してから再実行' || fail "B04/B08 ($mode): deletion instruction: $out"
   cmp -s "$tmp/7.bak" "$repo/.agent-packets/7.md" || fail "B04/B08 ($mode): packet changed"
   [ -f "$repo/.agent-packets/.7.md.tmp" ] || fail "B04/B08 ($mode): temp missing"

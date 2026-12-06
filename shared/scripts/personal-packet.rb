@@ -743,13 +743,17 @@ module Packet
                                comment["body"].is_a?(String) }
           raise Error, "#{READER_NAME} の comment の形が読めません"
         end
+        # CR LF だけをそろえて写しの形を検査する。末尾の改行は本文の比較時だけ無視する。
+        comments = comments.map { |comment| comment.merge("body" => comment["body"].gsub("\r\n", "\n")) }
         current_marker = "#{marker(issue, at)}\n"
         if comments.any? { |comment| comment.is_a?(Hash) && comment["author_trust"] == "self" &&
                             comment["body"].is_a?(String) && comment["body"].lines.first == current_marker &&
                             published_copy(comment, front.issue).nil? }
           raise Error, "今回の写しの形が読めません"
         end
-        if comments.any? { |comment| (copy = published_copy(comment, front.issue)) && copy.published.iso8601 == at.iso8601 }
+        expected_body = normalized_publish_body(text)
+        if comments.any? { |comment| published_copy(comment, front.issue) &&
+                             normalized_publish_body(comment["body"]) == expected_body }
           url = ""
           verified_after_failure = true
         else
@@ -780,6 +784,10 @@ module Packet
                    "(#{e.class})。再実行せず、更新内容 #{tmp} を #{path} に手で移してください"
     end
     puts "published: #{where}#{verified_after_failure ? ' (gh は失敗を返しましたが、投稿を確認しました)' : ''}"
+  end
+
+  def normalized_publish_body(body)
+    body.gsub("\r\n", "\n").sub(/\n+\z/, "")
   end
 
   # 差し替える前の packet が、読んだときと同じ byte か (#719)。読めなければ同じと見なさない。
