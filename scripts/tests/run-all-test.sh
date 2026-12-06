@@ -4,7 +4,10 @@
 # - T2: 終わり方 (成功、失敗、signal、起動できない) の 2 本の組の全部と、並べる数の全部で、exit code と出力の規則。
 #   1 本が失敗しても残りを走らせること、走らせた数を数えることも、この組で見る。LANE の test の終わり方も、同じ規則で見る。
 # - T3: 同時に走ること、並べても出力が混ざらないこと、stdin が空なこと。
-# - T4: 単独で走らせる test の表 (ほかが終わった後に 1 本ずつ、無い名前は exit 2、--dir では使わない)。
+# - T4: 単独で走らせる test の表 (ALONE。pool と LANE の test が全部終わった後に始まり、ALONE どうしは 2 本まで並べる。
+#   表が 3 本で --jobs 4 でも、3 本目は先の 2 本の片方が終わってから始まる。--jobs 1 では 1 本ずつ。無い名前は exit 2、
+#   --dir では使わない)。並べ方は、題材の印に加えて、runner 自身の行の順 (start: と --- L/) でも見る。誤った runner が
+#   行の順の判定で落ちることも、この中で見る。
 # - T5: INT と TERM で、走っている test の子まで止まること (LANE の test を含む位置の全部でも)。
 # - T6: workflow が runner を呼び、job の名前と必要な check の一覧が合うこと。
 # - T7: test に RUBYOPT の --disable-gems を足して渡し、先に設定された RUBYOPT を残すこと (#910)。
@@ -166,30 +169,187 @@ ruby -r"$script_dir/lib/check_helper" - "$runner" "$tmp" "$script_dir" <<'RUBY'
 require "stringio"
 require ARGV[0]
 tmp = ARGV[1]
-dir = Dir.mktmpdir("alone-", tmp)
-state = File.join(tmp, "alone-state")
-Dir.mkdir(state)
-# 走っている間だけ印を置き、相手の印を待つ。b と d (並べる test) は、互いの印を見るまで長く待つ (混んでいてもすれ違わない)。
-# a と c (単独の test) は、相手の印が出ないことを見るために、短く待つ。並べて走らせれば、相手の印が見える。
+# a と c が ALONE、b と d が pool、l が LANE。e は、ALONE の 3 本目を見る case でだけ表に入れる。
+table = { "a-test.sh" => "why", "c-test.sh" => "why" }
+table3 = table.merge("e-test.sh" => "why")
+lane = { "l-test.sh" => "why" }
+partner = { "a" => "c", "b" => "d", "c" => "a", "d" => "b" }
+# 相手と同時に走るはずの組の待つ回数 (混んでいても、すれ違わない) と、同時に走らないことを見る対照の待つ回数。
+# 誤った runner の対照は、待つ回数によらずに行の順で落ちるので、ほとんど待たせない。
+long = 200
+short = 16
+quick = 1
+# 題材は、走っている間だけ印 (run) を置き、相手の印を待ってから、見えた印を saw に書く。
+# - b と d (pool) は、相手と l の印を長く待つ。a と c (ALONE) は、相手の印を ALONE_TRIES 回まで待つ。相手が見えたら、
+#   見終わった印 (met) も待ち合わせる。先に終わった側の run の印が消えて、相手が見逃すのを防ぐ。
+# - l (LANE) は、runner が b と d を回収した行 (--- L/b-test.sh と --- L/d-test.sh) が出るまで長く待ち、続けて ALONE の印を
+#   ALONE_TRIES と short の小さい方の回数 (ALONE_LANE_TRIES) だけ待つ。pool より長く走ることを、題材の速さによらずに
+#   保つ (ALONE が LANE の終わりを待たない runner は、l が走る間に ALONE を起動する)。runner の出力は、l が読めるように
+#   file に出す。
+# - e は待たずに終わる (相手を持たない。T4 を長くしないため)。
+# 印の dir (ALONE_STATE)、待つ回数、runner の出力の file (ALONE_OUT) は、run ごとに env で渡す (前の run の印を使い
+# 回さない)。script は 1 回だけ作り、run ごとの dir には hard link で置く (macOS は、新しい script の初回の起動に 0.1 秒
+# 以上かける)。
+scripts = Dir.mktmpdir("alone-scripts-", tmp)
+until_mark = ->(cond, tries) { "i=0; until #{cond} || [ $i -ge #{tries} ]; do i=$((i + 1)); sleep 0.05; done\n" }
+exists = ->(mark) { "[ -e \"$ALONE_STATE/#{mark}\" ]" }
+saw_line = ->(n) { "ls \"$ALONE_STATE\" | grep run | grep -v '^#{n}' > \"$ALONE_STATE/#{n}.saw\"\n" }
 %w[a b c d].each do |n|
-  path = File.join(dir, "#{n}-test.sh")
-  other = { "a" => "c", "b" => "d", "c" => "a", "d" => "b" }.fetch(n)
-  tries = %w[b d].include?(n) ? 200 : 16
-  wait = ->(mark) { "i=0; until [ -e '#{state}/#{other}.#{mark}' ] || [ $i -ge #{tries} ]; do i=$((i + 1)); sleep 0.05; done\n" }
-  # 見終わった印 (met) も待ち合わせる。先に終わった側の run の印が消えて、相手が見逃すのを防ぐ。
-  meet = %w[b d].include?(n) ? ": > '#{state}/#{n}.met'\n#{wait.call('met')}" : ""
-  File.write(path, "#!/bin/sh\n: > '#{state}/#{n}.run'\n#{wait.call('run')}ls '#{state}' | grep run | grep -v '^#{n}' > '#{state}/#{n}.saw'\n" \
-                   "#{meet}rm '#{state}/#{n}.run'\nexit 0\n")
-  File.chmod(0o755, path)
+  other = partner.fetch(n)
+  tries = table.key?("#{n}-test.sh") ? '"$ALONE_TRIES"' : long
+  seen = table.key?("#{n}-test.sh") ? exists.call("#{other}.run") : "{ #{exists.call("#{other}.run")} && #{exists.call('l.run')}; }"
+  File.write(File.join(scripts, n), "#!/bin/sh\n: > \"$ALONE_STATE/#{n}.run\"\n#{until_mark.call(seen, tries)}#{saw_line.call(n)}" \
+                                    "if #{exists.call("#{other}.run")}; then\n: > \"$ALONE_STATE/#{n}.met\"\n" \
+                                    "#{until_mark.call(exists.call("#{other}.met"), tries)}fi\n" \
+                                    "rm \"$ALONE_STATE/#{n}.run\"\nexit 0\n")
 end
-out = StringIO.new
-code = RunAll.new(dir: dir, jobs: 4, label: "L", alone: { "a-test.sh" => "why", "c-test.sh" => "why" }, out: out).run
-saw = %w[a b c d].map { |n| [n, File.read(File.join(state, "#{n}.saw")).split] }.to_h
-started = out.string.scan(/^start: L\/(\w)/).flatten
-check "alone: they run after the others, one at a time, in name order: #{started.inspect} #{saw.inspect}",
-      code == 0 && started == %w[b d a c] && saw["a"].empty? && saw["c"].empty? && saw["b"] == ["d.run"] && saw["d"] == ["b.run"]
+reaped = "{ grep -qxF -- '--- L/b-test.sh' \"$ALONE_OUT\" && grep -qxF -- '--- L/d-test.sh' \"$ALONE_OUT\"; }"
+File.write(File.join(scripts, "l"), "#!/bin/sh\n: > \"$ALONE_STATE/l.run\"\n#{until_mark.call(reaped, long)}#{reaped} || exit 9\n" \
+                                    "#{until_mark.call("ls \"$ALONE_STATE\" | grep -q '^[ace][.]run$'", '"$ALONE_LANE_TRIES"')}#{saw_line.call('l')}" \
+                                    "rm \"$ALONE_STATE/l.run\"\nexit 0\n")
+File.write(File.join(scripts, "e"), "#!/bin/sh\nexit 0\n")
+%w[a b c d e l].each { |n| File.chmod(0o755, File.join(scripts, n)) }
+make = lambda do |names|
+  dir = Dir.mktmpdir("alone-", tmp)
+  names.each { |n| File.link(File.join(scripts, n), File.join(dir, "#{n}-test.sh")) }
+  dir
+end
+# runner を走らせ、[exit code, runner の出力, test ごとに見えた相手の印] を返す。wrong は、誤った runner を作るために
+# runner を書き換える (下の対照)。alone と lane は runner に渡す表。
+run = lambda do |names, alone_tries, jobs, wrong = nil, alone: table, lane: {}|
+  dir = make.call(names)
+  state = Dir.mktmpdir("alone-state-", tmp)
+  out = File.join(Dir.mktmpdir("alone-out-", tmp), "out")
+  ENV["ALONE_STATE"] = state
+  ENV["ALONE_TRIES"] = alone_tries.to_s
+  ENV["ALONE_LANE_TRIES"] = [alone_tries, short].min.to_s
+  ENV["ALONE_OUT"] = out
+  code = File.open(out, "w") do |f|
+    f.sync = true
+    runner = RunAll.new(dir: dir, jobs: jobs, label: "L", alone: alone, lane: lane, out: f)
+    wrong&.call(runner)
+    runner.run
+  end
+  saw = names.map { |n| [n, File.file?(File.join(state, "#{n}.saw")) ? File.read(File.join(state, "#{n}.saw")).split : nil] }.to_h
+  [code, File.read(out), saw]
+end
+# 始まりと終わりの行の順 ("start: b" と "--- b")。
+events = ->(text) { text.scan(/^(start: |--- )L\/(\w)-test\.sh$/).map(&:join) }
+# runner 自身の行の順から、ALONE の test を起動したときに走っていた test を数える (T8 の crowded と同じ読み方。#920)。
+# runner は start: の行を起動の前に出してから @running に足し、@running から外してから --- L/<名前> の行を出す。なので
+# start: の行の時点で、起動して --- がまだ出ていない test が、そのときに走っていた test になる。題材の速さに左右されない。
+# 規則: ALONE の test は、走っている test が全部 ALONE で、limit 本より少ないときだけ起動する。
+# 戻り値は [ALONE の test が同時に走った最大の本数, 規則に合わない起動の一覧]。
+alone_lines = lambda do |text, alone, limit|
+  running = []
+  most = 0
+  bad = []
+  text.each_line do |line|
+    if (name = line[%r{\Astart: L/(\S+)\n\z}, 1])
+      if alone.key?(name)
+        bad << [name, running.dup] unless running.all? { |n| alone.key?(n) } && running.length < limit
+        most = [most, running.count { |n| alone.key?(n) } + 1].max
+      end
+      running << name
+    elsif (name = line[%r{\A--- L/(\S+)\n\z}, 1])
+      running.delete(name)
+    end
+  end
+  [most, bad]
+end
+# 行の順の判定 (題材の速さによらない)。誤った runner の対照は、これだけで落ちることを見る。
+# - together (l b d a c、--jobs 3。CI と同じ並べ数): l、b、d の順に始まり、b と d の後に l が終わる (この組が、pool より長く走る LANE を
+#   見ていること)。その後に a と c が名前の順にそろって始まる。ALONE は 2 本が同時に走り、ほかの test とは重ならない。
+together = lambda do |code, text|
+  e = events.call(text)
+  code == 0 && e.length == 10 && e.values_at(0, 1, 2) == ["start: l", "start: b", "start: d"] &&
+    e.values_at(3, 4).sort == ["--- b", "--- d"] && e[5] == "--- l" && e.values_at(6, 7) == ["start: a", "start: c"] &&
+    e.values_at(8, 9).sort == ["--- a", "--- c"] && alone_lines.call(text, table, 2) == [2, []]
+end
+# - apart (a c、--jobs 1): 表の test も 1 本ずつ走る。
+apart = lambda do |code, text|
+  code == 0 && events.call(text) == ["start: a", "--- a", "start: c", "--- c"] && alone_lines.call(text, table, 1) == [1, []]
+end
+# - capped (a c e、--jobs 4): 表が 3 本でも、並べるのは 2 本まで。a と c がそろって始まり、e は a か c の終わりの行の後に
+#   始まる。
+capped = lambda do |code, text|
+  e = events.call(text)
+  code == 0 && e.length == 6 && e.values_at(0, 1) == ["start: a", "start: c"] && ["--- a", "--- c"].include?(e[2]) &&
+    e[3] == "start: e" && e.values_at(4, 5).sort == (["--- a", "--- c", "--- e"] - [e[2]]).sort &&
+    alone_lines.call(text, table3, 2) == [2, []]
+end
+configs = {
+  together: [%w[a b c d l], 3, table, lane, together],
+  apart: [%w[a c], 1, table, {}, apart],
+  capped: [%w[a c e], 4, table3, {}, capped],
+}
+run_config = lambda do |config, tries, wrong = nil|
+  names, jobs, alone, lane_table, _ok = configs.fetch(config)
+  run.call(names, tries, jobs, wrong, alone: alone, lane: lane_table)
+end
+ok_lines = ->(config, result) { configs.fetch(config).last.call(*result.first(2)) }
+code, text, saw = result = run_config.call(:together, long)
+check "alone: after the pool and the LANE test, the two start together in name order, beside no other test: #{result.inspect}",
+      ok_lines.call(:together, result)
+check "alone: the two see only each other, and the pool and the LANE test see no ALONE test: #{code} #{saw.inspect} #{text}",
+      saw == { "a" => ["c.run"], "b" => ["d.run", "l.run"], "c" => ["a.run"], "d" => ["b.run", "l.run"], "l" => [] }
+code, text, saw = result = run_config.call(:apart, short)
+check "alone: with --jobs 1, they run one at a time: #{result.inspect}", ok_lines.call(:apart, result)
+check "alone: with --jobs 1, they do not see each other: #{code} #{saw.inspect} #{text}", saw == { "a" => [], "c" => [] }
+result = run_config.call(:capped, quick)
+check "alone: with three in the table and --jobs 4, the third starts after one of the first two ends: #{result.inspect}",
+      ok_lines.call(:capped, result)
+# 対照: 誤った runner は、行の順の判定で落ちる (待つ回数によらない)。
+#   - ALONE を 1 本ずつ走らせる (a と c がそろって始まらない)。
+#   - ALONE を 3 本まで並べる (a c e が 3 本そろって始まる)。上限を --jobs だけで決める、表の長さで決めるものも同じ。
+#   - ALONE を、走っている LANE の test の終わりを待たずに始める (l が終わる前に a が始まる)。
+#   - ALONE を、pool の test と 1 回で走らせる (b と d が走る間に a と c が始まる)。
+#   - ALONE を並べる数に --jobs を効かせない (--jobs 1 でも a と c がそろって始まる)。
+real_drain = RunAll.instance_method(:drain)
+# queue が表の test だけか (書き換えた drain の中で、その run の runner の表 @alone を渡す)。
+alone_queue = ->(queue, alone) { !queue.empty? && queue.all? { |n| alone.key?(n) } }
+# ALONE の drain の上限を、cap が返す本数にする (cap は runner の中で評価する)。
+alone_limit = lambda do |cap|
+  lambda do |runner|
+    runner.define_singleton_method(:drain) do |queue, limit|
+      real_drain.bind(self).call(queue, alone_queue.call(queue, @alone) ? instance_exec(&cap) : limit)
+    end
+  end
+end
+# pool の drain が、走っている LANE の test を待たずに終わる。外した LANE の test は、ALONE の drain が待つ。
+before_lane_ends = lambda do |runner|
+  runner.define_singleton_method(:drain) do |queue, limit|
+    next real_drain.bind(self).call(queue, limit) if alone_queue.call(queue, @alone)
+
+    lanes = @running.select { |_pid, t| @lane.key?(t.name) }
+    lanes.each_key { |pid| @running.delete(pid) }
+    real_drain.bind(self).call(queue, limit).tap { @running.merge!(lanes) }
+  end
+end
+# pool の drain に ALONE の test も入れ、ALONE の drain を空にする。
+in_one_drain = lambda do |runner|
+  runner.define_singleton_method(:drain) do |queue, limit|
+    real_drain.bind(self).call(alone_queue.call(queue, @alone) ? [] : queue + (RunAll.names(@dir) & @alone.keys), limit)
+  end
+end
+wrongs = [
+  ["one at a time", :together, alone_limit.call(-> { 1 })],
+  ["two only from --jobs 4", :together, alone_limit.call(-> { @jobs >= 4 ? RunAll::ALONE_JOBS : 1 })],
+  ["three at once", :capped, alone_limit.call(-> { 3 })],
+  ["with --jobs as the cap", :capped, alone_limit.call(-> { @jobs })],
+  ["with the length of the table as the cap", :capped, alone_limit.call(-> { [@jobs, @alone.length].min })],
+  ["before the LANE test ends", :together, before_lane_ends],
+  ["in one drain with the pool", :together, in_one_drain],
+  ["without the cap of --jobs", :apart, alone_limit.call(-> { RunAll::ALONE_JOBS })],
+]
+# 書き換えない runner は、同じ組と同じ待つ回数 (quick) で、判定を通る (対照が落ちるのは、待つ回数でなく runner の誤りのため)。
+unpatched = configs.keys.map { |config| [config, run_config.call(config, quick)] }.reject { |config, result| ok_lines.call(config, result) }
+check "alone: with quick waits, the runner passes the checks of the line order: #{unpatched.inspect}", unpatched.empty?
+passed = wrongs.map { |name, config, wrong| [name, config, run_config.call(config, quick, wrong)] }
+               .select { |_name, config, result| ok_lines.call(config, result) }
+check "alone: the checks of the line order reject a wrong runner: #{passed.inspect}", passed.empty?
 missing = begin
-  RunAll.new(dir: dir, jobs: 1, label: "L", alone: { "gone-test.sh" => "why" }, out: StringIO.new).run
+  RunAll.new(dir: make.call(%w[a c]), jobs: 1, label: "L", alone: { "gone-test.sh" => "why" }, out: StringIO.new).run
   nil
 rescue RunAll::Usage => e
   e.message
@@ -407,7 +567,8 @@ others = ->(n, quiet = "") { "ls '#{state}' | grep '[.]run$' | grep -v#{quiet} '
 # 外してから --- L/<名前> の行を出す (1 本の thread で、間に別の出し入れが無い)。なので start: の行の時点で、起動して
 # --- がまだ出ていない test が、runner がその起動を決めたときに走っていた test になる。題材の速さに左右されない。
 # 規則: pool の test は、走っている LANE でない test が jobs 本より少ないときだけ起動する。ALONE の test は、何も
-# 走っていないときだけ起動する。戻り値は [pool の test を起動した回数, 規則に合わない起動の一覧]。
+# 走っていないときだけ起動する (この組の ALONE は 1 本で、jobs は 1。ALONE どうしを並べる規則は T4 が見る)。
+# 戻り値は [pool の test を起動した回数, 規則に合わない起動の一覧]。
 crowded = lambda do |text, jobs, lane, alone|
   running = []
   starts = 0

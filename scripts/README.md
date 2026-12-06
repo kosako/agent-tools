@@ -17,6 +17,8 @@ self-tests は `tests/lib/run-all.rb` が 3 本ずつ並べて走らせます (#
 (`ruby scripts/tests/lib/run-all.rb --jobs 4`。memory と時間の上限は `personal-safe-run` で付ける)。
 test は自分の一時 dir の中だけを書き換えます。repo の作業ツリー、HOME、決まった path、決まった port は、並んで走るほかの
 test と共有です。実時間の上限に厳しく、並べると揺れる test は、`run-all.rb` の表 (`ALONE`) に理由と一緒に入れます。
+`ALONE` の test は、ほかの test (下の `LANE` を含む) が全部終わった後に走らせ、ほかの test とは重ねません。`ALONE` の
+test どうしは 2 本 (`ALONE_JOBS`) まで並べます。`--jobs` が 1 なら 1 本ずつです (#910)。
 待つ時間が大半で CPU をほとんど使わない test (今は `ci-runner-test.sh`) は、表 (`LANE`) に理由と一緒に入れます。
 並べる数に数えずに、最初から走らせます。ほかの test は、表 (`ORDER`) の長い test を先に起動し、残りを名前の順に
 起動します (#910)。`ORDER` の秒は CI の目安で、古くなっても結果は変わらず、詰め方が悪くなるだけです。

@@ -10,7 +10,8 @@
 # 起動の順 (#910): LANE の test は、並べる数 (--jobs) に数えずに最初から走らせる。待つ時間が大半で、CPU をほとんど
 # 使わない test を、理由と一緒に入れる。ほかの test (pool) は、ORDER の表の test を表の順 (長い順) に先に起動し、
 # 残りを名前の順に起動する。長い test が最後に 1 本だけ走る時間を減らすため。ALONE の test は、pool と LANE の test が
-# 全部終わってから始める。--dir を渡したときは、3 つの表を使わない (名前の順に並べて走らせる)。
+# 全部終わってから始め、ALONE の test どうしは ALONE_JOBS 本 (--jobs がそれより小さければ --jobs 本) まで並べる。
+# --dir を渡したときは、3 つの表を使わない (名前の順に並べて走らせる)。
 #
 # 責務の境界:
 #   - 1 本が失敗しても、残りを全部走らせる (1 回の CI で全失敗を見るため)。
@@ -40,12 +41,16 @@ class RunAll
   TESTS_DIR = File.expand_path("..", __dir__)
   JOBS = (1..16).freeze
   SLOWEST = 10
-  # 1 本ずつ、ほかが終わった後に走らせる test と、その理由。
+  # pool と LANE の test が全部終わった後に走らせる test と、その理由。pool と LANE の test とは重ねない。ALONE の test
+  # どうしは、ALONE_JOBS 本まで並べる (--jobs がそれより小さければ --jobs 本まで。--jobs 1 では 1 本ずつ)。表の test は
+  # どれも待つ時間が大半で、揺れたのは pool と重ねて混んだときなので、互いには並べてよい (#910)。
   ALONE = {
-    "opencode-plugin-test.sh" => "短い時間の上限 (500 ms) で題材の script を止める。混むと、script が pid を書く前に止まる。" \
+    "opencode-plugin-test.sh" => "短い時間の上限 (500 ms) で題材の script を止める。pool と重なって混むと、script が pid を書く前に止まる。" \
                                  "手元で core の 2 倍に並べると揺れた。題材は先に 1 回起動して温め、node の 2 つの pass は test の中で並べる",
-    "safe-run-test.sh" => "続けて届く signal の順序と、止めるまでの実時間を見る。手元で core の 2 倍に並べると揺れた",
+    "safe-run-test.sh" => "続けて届く signal の順序と、止めるまでの実時間を見る。pool と重ねると揺れる (手元で core の 2 倍に並べると揺れた)",
   }.freeze
+  # ALONE の test を並べる上限 (#910)。表の長さを上限にしないのは、表に 3 本目を足したときに、意図せず並べないため。
+  ALONE_JOBS = 2
   # 並べる数に数えずに、最初から走らせる test と、その理由 (#910)。止める対象、終わりの記録、走らせた数の照合には入れる。
   LANE = {
     "ci-runner-test.sh" => "期限と子の終わりを待つ時間が大半で、CPU は手元で約 15% (270 秒のうち約 40 秒) しか使わない。" \
@@ -122,9 +127,9 @@ class RunAll
     finished = Dir.mktmpdir("run-all-") do |logs|
       @logs = logs
       # LANE の test を最初に起動する。ALONE は、pool と LANE の test が全部終わった後に始まる (drain は @running が
-      # 空になるまで待つ)。
+      # 空になるまで待つ)。ALONE の test どうしは、ALONE_JOBS 本と --jobs 本の小さい方まで並べる。
       (names & @lane.keys).each { |name| start(name) unless @stop_requested }
-      drain((@order.keys & pool) + (pool - @order.keys), @jobs) && drain(names & @alone.keys, 1)
+      drain((@order.keys & pool) + (pool - @order.keys), @jobs) && drain(names & @alone.keys, [@jobs, ALONE_JOBS].min)
     end
     return 1 unless finished
 
