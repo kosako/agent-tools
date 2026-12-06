@@ -178,7 +178,7 @@ File.write(write_fault, <<~'RUBY')
 RUBY
 %w[brief.md run.zsh launch.json.tmp].each do |artifact|
   before_packet = File.binread(PACKET)
-  result = blocked("launch-path", "io", { "RUBYOPT" => "-r#{write_fault}", "FAIL_ARTIFACT" => artifact })
+  result = blocked("launch-path", "io", { "RUBYOPT" => "--disable-gems -r#{write_fault}", "FAIL_ARTIFACT" => artifact })
   assert(result["phase"] == "artifacts" && !result["packet"]["written"], "artifact failure before record #{artifact}")
   assert(File.binread(PACKET) == before_packet, "artifact failure leaves packet unchanged #{artifact}")
   assert(!File.exist?(File.join(result.fetch("run_dir"), artifact)), "failed artifact absent #{artifact}")

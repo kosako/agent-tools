@@ -501,7 +501,7 @@ File.write(fault, <<~'CODE')
 CODE
 %w[unstaged tar].each do |step|
   finish(run, nonce, RESULT, 17)
-  result = failure("collect", "clone", "backup", { "RUBYOPT" => "-r#{fault}", "FAKE_BACKUP_FAIL" => step })
+  result = failure("collect", "clone", "backup", { "RUBYOPT" => "--disable-gems -r#{fault}", "FAKE_BACKUP_FAIL" => step })
   assert(result["backup_step"] == (step == "tar" ? "untracked" : step), "specific backup step")
 end
 
@@ -612,7 +612,7 @@ File.write(clock, <<~'CODE')
 CODE
 finish(run, nonce)
 File.unlink(File.join(run, "done.txt"))
-result = invoke("collect", 0, { "RUBYOPT" => "-r#{clock}", "FAKE_SLEEP_DONE" => run })
+result = invoke("collect", 0, { "RUBYOPT" => "--disable-gems -r#{clock}", "FAKE_SLEEP_DONE" => run })
 assert(result["status"] == "DONE", "exit observation allows done publication before stopping")
 state = JSON.parse(File.read(ENV.fetch("FAKE_HERDR_FILE")))
 state["running"] = ["p1"]
@@ -625,7 +625,7 @@ reset_herdr(state)
   reset_herdr(state)
   sleep_log = File.join(ROOT, "sleep.log")
   File.write(sleep_log, "")
-  result = invoke("collect", 3, { "RUBYOPT" => "-r#{clock}", "FAKE_SLEEP_LOG" => sleep_log }.merge(env), ["--wait-minutes", "1"])
+  result = invoke("collect", 3, { "RUBYOPT" => "--disable-gems -r#{clock}", "FAKE_SLEEP_LOG" => sleep_log }.merge(env), ["--wait-minutes", "1"])
   assert(result["status"] == "RUNNING" && result["elapsed_minutes"] >= 1 && result["pane_id"] == "p1", "running cap")
   assert(!result["packet"]["written"] && File.binread(PACKET) == before, "running retains packet")
   assert(!result.key?("blocked_at"), "RUNNING has no blocked_at")
