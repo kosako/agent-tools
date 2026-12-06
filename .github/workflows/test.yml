@@ -11,6 +11,13 @@ on:
 permissions:
   contents: read
 
+# 同じ PR に続けて push したら、古い head の run を取り消す (#903)。PR の run は PR ごとの group にする。
+# main への push の run は取り消さない。group を ref にすると、待っている main の run が後の run に置き換えられて
+# 取り消される (GitHub は同じ group の pending を 1 つに保つ) ので、push の run は run ごとに別の group にする。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: true
+
 jobs:
   self-tests:
     runs-on: macos-latest
