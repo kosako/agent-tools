@@ -7,6 +7,7 @@
 # - T4: 単独で走らせる test の表 (ほかが終わった後に 1 本ずつ、無い名前は exit 2、--dir では使わない)。
 # - T5: INT と TERM で、走っている test の子まで止まること。
 # - T6: workflow が runner を呼び、job の名前と必要な check の一覧が合うこと。
+# - T7: test に RUBYOPT の --disable-gems を足して渡し、先に設定された RUBYOPT を残すこと (#910)。
 # 題材の test は、この test の一時 dir の中に作る。repo の test は走らせない。
 set -eu
 
@@ -337,5 +338,34 @@ check "workflow: nothing hides a failure of the step", !step.key?("continue-on-e
 check "workflow: no other loop runs the tests", text.lines.reject { |l| l.strip.start_with?("#") }.none? { |l| l.include?("scripts/tests/*.sh") }
 exit(@failed.zero? ? 0 : 1)
 RUBY
+
+# --- T7: test の RUBYOPT -------------------------------------------------------------------------------
+# この test も runner の下で走り、RUBYOPT を受け取っている。runner を起動するときの RUBYOPT は、case ごとに決めて渡す。
+# 題材は、受け取った RUBYOPT と、その下で起動した Ruby が RubyGems を読んだか、-w が効いたかを出す。
+mkdir "$tmp/gems"
+cat > "$tmp/gems/a-test.sh" <<'SH'
+#!/bin/sh
+echo "RUBYOPT=[${RUBYOPT-unset}]"
+ruby -e 'puts "Gem=#{defined?(Gem).inspect} verbose=#{$VERBOSE.inspect}"'
+SH
+chmod +x "$tmp/gems/a-test.sh"
+# 対照: runner を通さず、RUBYOPT も無ければ、RubyGems を読む (下の判定は、--disable-gems が届かなければ落ちる)。
+env -u RUBYOPT "$tmp/gems/a-test.sh" > "$tmp/out" 2>&1 || fail "gems: the control did not run: $(cat "$tmp/out")"
+grep -qxF 'Gem="constant" verbose=false' "$tmp/out" || fail "gems: without the runner, Ruby should load RubyGems: $(cat "$tmp/out")"
+# 使い方: gems_case <runner に渡す RUBYOPT (unset なら外す)> <test が受け取る RUBYOPT> <test の Ruby の $VERBOSE>
+gems_case() {
+  gems_got=0
+  if [ "$1" = unset ]; then
+    env -u RUBYOPT ruby "$runner" --dir "$tmp/gems" > "$tmp/out" 2> "$tmp/err" || gems_got=$?
+  else
+    env RUBYOPT="$1" ruby "$runner" --dir "$tmp/gems" > "$tmp/out" 2> "$tmp/err" || gems_got=$?
+  fi
+  [ "$gems_got" -eq 0 ] || fail "gems ($1): expected exit 0, got $gems_got: $(cat "$tmp/out" "$tmp/err")"
+  grep -qxF "RUBYOPT=[$2]" "$tmp/out" || fail "gems ($1): the test should get RUBYOPT=[$2]: $(cat "$tmp/out")"
+  grep -qxF "Gem=nil verbose=$3" "$tmp/out" || fail "gems ($1): the test should run Ruby without RubyGems: $(cat "$tmp/out")"
+}
+gems_case unset --disable-gems false
+gems_case '' --disable-gems false
+gems_case -w '-w --disable-gems' true
 
 echo "run-all-test: ok"

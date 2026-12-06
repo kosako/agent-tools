@@ -1174,7 +1174,7 @@ grep -q "^v5$" "$atarget/SKILL.md" || fail "the new version should be deployed o
 # (実装に test 用の hook は入れない)。patch は INJECT_RENAME_AT で選んだ File.rename (placement = source が staging で
 # destination が配置先 / evacuation = source が配置先で destination が .agent-tools-old-) だけを INJECT_RENAME_ERROR の
 # 例外にする (INJECT_RENAME_AFTER=1 なら実処理を行ってから raise。復旧の rename はどちらにも当たらない)。RUBYOPT は空白で分割されるので、
-# path に空白があれば理由を出して fail。patch が効いた根拠は fail: の行の例外 class (Errno::EIO)。RUBYOPT を付けない対照
+# path に空白があれば理由を出して fail。patch が効いた根拠は fail: の行の例外 class (Errno::EIO)。-r の注入の無い対照
 # (46c) が同じ fixture で v6 に更新されることで、注入が他の起動に漏れていないことも見る。
 case $tmp in *[[:space:]]*) fail "case 46 needs a tmp path without whitespace for RUBYOPT: $tmp" ;; esac
 inject="$tmp/inject-rename.rb"

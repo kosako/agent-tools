@@ -920,7 +920,8 @@ set -e
 case "$out" in *'--full-run is only for --tool codex'*) : ;; *) fail "the error should say --full-run is codex only: $out" ;; esac
 
 # ---- unit: ProbeChild の stdin と期限 (#843) -----------------------------------------------
-ruby -r"$script_dir/lib/check_helper" - "$repo_root/scripts/lib/probe_child.rb" "$tmp/interrupt-ready" <<'RUBY'
+# E12 は RbConfig.ruby を使う。RubyGems を読まない起動 (run-all.rb の --disable-gems。#910) でも在るように、明示して読む。
+ruby -r"$script_dir/lib/check_helper" -rrbconfig - "$repo_root/scripts/lib/probe_child.rb" "$tmp/interrupt-ready" <<'RUBY'
 load ARGV[0]
 sh = ->(script) { ["/bin/sh", "-c", script] }
 big = "x" * 1_000_000

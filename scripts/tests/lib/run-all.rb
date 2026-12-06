@@ -14,6 +14,12 @@
 #   - test の数は、この file が数える。走らせた数と見つけた数が違えば、失敗にする。
 #   - test の時間の上限は付けない (job の上限と、手元では personal-safe-run が持つ)。
 #
+# RubyGems の起動を省く (#910): test には RUBYOPT に --disable-gems を足して渡す (先に設定された値は前に残す)。
+# test と、test が起動する product の script は、標準ライブラリだけを使う。Ruby の起動ごとの RubyGems の読み込みが、
+# CI の時間の多くを占めていた。RubyGems が先に読んでいた標準ライブラリ (RbConfig など) は、使う所で明示して読む。
+# gems を読んだまま走る所も残る。workflow のほかの step (canary、build・register・status・doctor)、RUBYOPT を -r の
+# 注入で差し替える test、RUBYOPT を外す test (env -u RUBYOPT、unsetenv_others、plugin の子の env の allowlist) がそう。
+#
 # exit: 0 全部が通った、1 失敗した test がある (INT と TERM で止められたときも)、2 使い方の誤り・test が無い。
 
 require "fileutils"
@@ -121,11 +127,16 @@ class RunAll
     say "start: #{test.label}"
     # 名前を shell に解釈させない ([path, argv0] の形)。group を分けるのは、止めるときに test の子まで届かせるため。
     path = File.join(@dir, name)
-    test.pid = Process.spawn([path, path], in: File::NULL, out: [test.log, "w"], err: %i[child out], pgroup: true)
+    test.pid = Process.spawn(child_env, [path, path], in: File::NULL, out: [test.log, "w"], err: %i[child out], pgroup: true)
     @running[test.pid] = test
   rescue SystemCallError => e
     File.write(test.log, "#{e.class.name.split('::').last}\n")
     complete(test, "cannot start")
+  end
+
+  # 子の RUBYOPT (頭の注記)。起動のたびに今の ENV から作る。
+  def child_env
+    { "RUBYOPT" => [ENV["RUBYOPT"], "--disable-gems"].compact.join(" ").strip }
   end
 
   def finish(test, status)
