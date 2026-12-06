@@ -100,11 +100,12 @@ generated/
   opencode/       生成された OpenCode artifacts。build 時に作られ、すべて ignored。
 
 scripts/          check-manifests / check-injection / check-credential-isolation /
-                  check-skill-routing / build / register / connect / sync / status /
-                  doctor / setup scripts と、実機観測の probe-credential-isolation /
-                  probe-skill-routing / probe-opencode-plugin harness、分類器の不変条件を
-                  隔離の中で確かめる probe-classifier-invariants。
-                  usage は scripts/README.md を参照。
+                  check-skill-routing / check-skill-behavior / build / register /
+                  connect / sync / status / doctor / setup scripts と、実機観測の
+                  probe-credential-isolation / probe-skill-routing / probe-skill-behavior /
+                  probe-opencode-plugin harness、分類器の不変条件を隔離の中で確かめる
+                  probe-classifier-invariants、vendored な policy の include を展開する
+                  expand-vendored-policy。usage は scripts/README.md を参照。
 docs/             boundary と policy documents。
 ```
 
