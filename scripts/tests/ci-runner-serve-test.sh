@@ -41,6 +41,8 @@ log = ->(text) { File.open(File.join(dir, "events.log"), "a") { |f| f.puts("#{mo
 count_file = File.join(dir, "count-#{key}")
 n = File.exist?(count_file) ? File.read(count_file).to_i : 0
 File.write(count_file, (n + 1).to_s)
+delay_file = File.join(dir, "delay-#{key}-#{n}")
+sleep File.read(delay_file).to_f if File.exist?(delay_file)
 plan_file = File.join(dir, "plan-#{key}")
 lines = File.exist?(plan_file) ? File.readlines(plan_file, chomp: true) : ["0.05 0"]
 seconds, action = lines[[n, lines.length - 1].min].split(" ", 2)
@@ -77,7 +79,8 @@ write_conf() { # 残り=repos
 }
 reset() { # 残り=repos
   pkill -KILL -f -- "$tmp/stub/child" 2>/dev/null || true
-  rm -rf "$state" "$tmp/stub/events.log" "$tmp/stub/spawned.log" "$tmp/stub"/plan-* "$tmp/stub"/count-* "$tmp/out" "$tmp/err"
+  rm -rf "$state" "$tmp/stub/events.log" "$tmp/stub/parent.log" "$tmp/stub/spawned.log" \
+    "$tmp/stub"/plan-* "$tmp/stub"/count-* "$tmp/stub"/delay-* "$tmp/out" "$tmp/err"
   write_conf "$@"
   extra=
 }
@@ -96,6 +99,34 @@ end
 stub = ENV.fetch("STUB_CHILD")
 CiRunner.define_singleton_method(:serve_child_command) { |*a| [RbConfig.ruby, stub, *a] }
 eval(ENV.fetch("SERVE_EXTRA"))
+# 子の START/EXIT は exec と scheduling の遅れを含む。serve が使った時刻を親側で記録する。
+trace_file = File.join(ENV.fetch("STUB_DIR"), "parent.log")
+trace = ->(repo, event, *values) { File.open(trace_file, "a") { |f| f.puts(([repo, event] + values).join(" ")) } }
+original_now = CiRunner.method(:now)
+record_finish = false
+finished_at = nil
+CiRunner.define_singleton_method(:now) do
+  value = original_now.call
+  finished_at ||= value if record_finish
+  value
+end
+original_spawn = CiRunner.method(:spawn_serve_child)
+CiRunner.define_singleton_method(:spawn_serve_child) do |children, child, output|
+  started = original_spawn.call(children, child, output)
+  trace.call(child[:repo].tr("/", "_"), "START", children.values.last[:started]) if started && child[:repo]
+  started
+end
+original_finished = CiRunner.method(:once_finished)
+CiRunner.define_singleton_method(:once_finished) do |slot, child, status, output|
+  finished_at = nil
+  record_finish = true
+  begin
+    original_finished.call(slot, child, status, output)
+  ensure
+    record_finish = false
+  end
+  trace.call(child[:repo].tr("/", "_"), "NEXT", finished_at, slot[:next_at])
+end
 # SERVE_BROKEN_OUT があれば、書くと IOError になる出力を渡す (serve が書けなくても止める処理を続けるかを見る)
 out = $stdout
 unless ENV["SERVE_BROKEN_OUT"].to_s.empty?
@@ -158,13 +189,23 @@ gap_end_start() { # $1=key  $2=n (1 から)
     printf("%.2f", starts[n] - ends[n - 1])
   ' -- "$tmp/stub/events.log" "$1" "$2"
 }
-gap_start_start() { # $1=key  $2=n (1 から)。n 回目と n+1 回目の起動の間の秒
+gap_start_start() { # $1=key  $2=n (1 から)。親が保存した n 回目と n+1 回目の起動の間の秒
   ruby -e '
     key, n = ARGV[1], ARGV[2].to_i
-    starts = File.readlines(ARGV[0]).map(&:split).select { |_, _, k, w| k == key && w == "START" }.map { |e| e[0].to_f }
+    starts = File.readlines(ARGV[0]).map(&:split).select { |k, event, _| k == key && event == "START" }.map { |e| e[2].to_f }
     abort "no data" unless starts[n]
     printf("%.2f", starts[n] - starts[n - 1])
-  ' -- "$tmp/stub/events.log" "$1" "$2"
+  ' -- "$tmp/stub/parent.log" "$1" "$2"
+}
+scheduled_interval() { # $1=key  $2=n (1 から)  $3=START または NEXT。親の次回予定までの秒
+  ruby -e '
+    key, n, basis = ARGV[1], ARGV[2].to_i, ARGV[3]
+    rows = File.readlines(ARGV[0]).map(&:split).select { |row| row[0] == key }
+    next_at = rows.select { |row| row[1] == "NEXT" }[n - 1]
+    source = rows.select { |row| row[1] == basis }[n - 1]
+    abort "no data" unless next_at && source
+    printf("%.2f", next_at[3].to_f - source[2].to_f)
+  ' -- "$tmp/stub/parent.log" "$1" "$2" "$3"
 }
 between() { # $1=値  $2=下限  $3=上限  $4=説明
   ruby -e 'v, lo, hi = ARGV[0..2].map(&:to_f); abort "#{ARGV[3]}: #{v} is not in [#{lo}, #{hi})" unless v >= lo && v < hi' -- "$1" "$2" "$3" "$4" ||
@@ -241,9 +282,12 @@ out_has "cleanup が exit 1 で終わりました" S11
 reset kosako/a
 plan kosako_a "1.5 0"
 plan cleanup "0.05 0"
+[ -z "${CI_RUNNER_TEST_DELAY_S02:-}" ] || printf '%s\n' "$CI_RUNNER_TEST_DELAY_S02" > "$tmp/stub/delay-kosako_a-0"
 start_serve
 wait_count kosako_a START 3 S02
 stop_serve S02
+between "$(scheduled_interval kosako_a 1 START)" 1.99 2.01 "S02: the next once is scheduled GAP seconds after the previous start"
+between "$(scheduled_interval kosako_a 2 START)" 1.99 2.01 "S02: the third once is scheduled GAP seconds after the previous start"
 between "$(gap_start_start kosako_a 1)" 1.9 2.6 "S02: the next once starts GAP seconds after the previous start"
 between "$(gap_end_start kosako_a 2)" 0 1 "S02: no extra wait after a long enough exit 0"
 
@@ -304,11 +348,12 @@ between "$(gap_end_start kosako_a 2)" 2.9 3.6 "S06: exit 2 does not double"
 reset kosako/a
 plan kosako_a "0.1 3" "0.1 3" "300 0"
 plan cleanup "0.05 0"
+[ -z "${CI_RUNNER_TEST_DELAY_S07:-}" ] || printf '%s\n' "$CI_RUNNER_TEST_DELAY_S07" > "$tmp/stub/delay-kosako_a-1"
 start_serve
 wait_count kosako_a START 3 S07
 stop_serve S07
-between "$(gap_end_start kosako_a 1)" 0.4 0.9 "S07: exit 3 waits BUSY_RETRY"
-between "$(gap_end_start kosako_a 2)" 0.4 0.9 "S07: exit 3 does not double"
+between "$(scheduled_interval kosako_a 1 NEXT)" 0.49 0.51 "S07: exit 3 waits BUSY_RETRY"
+between "$(scheduled_interval kosako_a 2 NEXT)" 0.49 0.51 "S07: exit 3 does not double"
 
 # S10: 子を起こせない -> 失敗の間を空けて起こし直し、serve は落ちない。ほかの repo は動く
 reset kosako/a kosako/b
