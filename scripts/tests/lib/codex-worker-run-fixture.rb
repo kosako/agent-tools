@@ -21,6 +21,8 @@ end
 
 REAL_GIT = Open3.capture3("which", "git").first.strip
 ENV.keys.grep(/\A(?:GIT_|CODEX_|GH_|HERDR_|FAKE_)/).each { |k| ENV.delete(k) }
+# 短命な Ruby 子 process が多い。標準ライブラリだけなので RubyGems の起動を省く。
+ENV["RUBYOPT"] = "--disable-gems"
 ENV["HOME"] = File.join(ROOT, "home")
 ENV["XDG_CONFIG_HOME"] = File.join(ROOT, "config")
 CONFIG_FILE = File.join(ENV.fetch("HOME"), ".gitconfig")

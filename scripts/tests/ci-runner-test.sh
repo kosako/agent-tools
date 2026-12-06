@@ -13,6 +13,8 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 src=${1:-"$repo_root/shared/scripts/personal-ci-runner.rb"}
 [ -f "$src" ] || fail "missing $src"
 real_ruby=$(ruby -rrbconfig -e 'print RbConfig.ruby')
+# 本体と偽の command は標準ライブラリだけを使う。各 process の RubyGems 起動を省く。
+export RUBYOPT=--disable-gems
 
 tmp=$(mktemp -d)
 trap 'chmod -R u+rwx "$tmp" 2>/dev/null || true; rm -rf "$tmp"' EXIT
