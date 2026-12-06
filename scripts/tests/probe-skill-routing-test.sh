@@ -1059,7 +1059,8 @@ early_return = 0.4
 # 間隔を 0.3 秒に延ばした実装は、TERM の後の経過が 0.3 秒を下回らないので落ちる。CI の runner では測っていない。
 term_return = 0.2
 # 仕掛け (#910)。ProbeChild.kill_group と Time.now の前に挟む。record の旗が立っていれば、TERM を送った時刻を単調時計で
-# 取る (E14)。jump の旗も立っていれば、TERM を送ってから KILL を送るまでの Time.now の 2 回目から、壁の時計を 3600 秒
+# 取る (E14)。最初の KILL を送った時刻も取る (E15・E17)。KILL は猶予の後のほかに後始末でも送るので、最初の 1 回だけを
+# 残す。jump の旗も立っていれば、TERM を送ってから KILL を送るまでの Time.now の 2 回目から、壁の時計を 3600 秒
 # 進める (一度進めたら戻さない。E17)。1 回目で進めないのは、猶予の期限を TERM の時点の Time.now で決め、その後の比較も
 # Time.now で行う実装を捕まえるため。KILL の後は進め始めない。正しい実装は TERM から KILL までに Time.now を呼ばず、
 # KILL の後の reader の猶予 (READER_GRACE) は Time.now で測るので、そこで進めると reader を待たなくなる。旗が下りて
@@ -1067,7 +1068,7 @@ term_return = 0.2
 module TermGraceHook
   STATE = {}
   def self.reset
-    STATE.replace(record: false, jump: false, term_at: nil, in_grace: false, calls: 0, jumped: false)
+    STATE.replace(record: false, jump: false, term_at: nil, kill_at: nil, in_grace: false, calls: 0, jumped: false)
   end
   reset
 
@@ -1078,6 +1079,7 @@ module TermGraceHook
         s[:term_at] ||= Process.clock_gettime(Process::CLOCK_MONOTONIC)
         s[:in_grace] = true
       elsif s[:record] && signal == "KILL"
+        s[:kill_at] ||= Process.clock_gettime(Process::CLOCK_MONOTONIC)
         s[:in_grace] = false
       end
       super
@@ -1100,6 +1102,12 @@ module TermGraceHook
 end
 ProbeChild.singleton_class.prepend(TermGraceHook::KillGroup)
 Time.singleton_class.prepend(TermGraceHook::Now)
+# TERM から最初の KILL までに、猶予を全部待ったか。run の全体の経過では、猶予の途中で KILL を送り、その後に残りを
+# 待つ実装を見逃す。仕掛けは TERM を送る前に時刻を取り、正しい実装は TERM を送った後に猶予の期限を決めるので、
+# 差は TERM_GRACE を下回らない。小さな差 (0.001 秒) は浮動小数の丸めの分だけを見込む。
+grace_waited = lambda do |term_at, kill_at|
+  !term_at.nil? && !kill_at.nil? && kill_at - term_at >= ProbeChild::TERM_GRACE - 0.001
+end
 run_case.call("E14") do
   begin
     TermGraceHook::STATE[:record] = true
@@ -1118,9 +1126,16 @@ run_case.call("E14") do
   check("E14: 止めた後に group が残らない", r.status && !group_remains.call(r.status.pid))
 end
 run_case.call("E15") do
-  r, seconds = elapsed.call { run.call('trap "" TERM; sleep 30 & wait', timeout: term_timeout) }
+  begin
+    TermGraceHook::STATE[:record] = true
+    r, seconds = elapsed.call { run.call('trap "" TERM; sleep 30 & wait', timeout: term_timeout) }
+    term_at, kill_at = TermGraceHook::STATE.values_at(:term_at, :kill_at)
+  ensure
+    TermGraceHook.reset
+  end
   check("E15: TERM を無視する子は KILL で止める", !r.completed && r.status&.termsig == 9)
   check("E15: KILL の前に TERM の猶予を全部待つ", seconds >= term_timeout + ProbeChild::TERM_GRACE)
+  check("E15: TERM から最初の KILL までに TERM の猶予を全部待つ", grace_waited.call(term_at, kill_at))
   check("E15: 猶予の後に KILL を送る (reader の猶予まで待たない)", seconds < 4)
   check("E15: 止めた後に group が残らない", r.status && !group_remains.call(r.status.pid))
 end
@@ -1164,13 +1179,15 @@ run_case.call("E17") do
   begin
     TermGraceHook::STATE.update(record: true, jump: true)
     r, seconds = elapsed.call { run.call('trap "" TERM; sleep 30 & wait', timeout: term_timeout) }
-    term_seen = !TermGraceHook::STATE[:term_at].nil?
+    term_at, kill_at = TermGraceHook::STATE.values_at(:term_at, :kill_at)
+    term_seen = !term_at.nil?
   ensure
     TermGraceHook.reset
   end
   check("E17: 仕掛けが TERM を捉えた", term_seen)
   check("E17: 壁の時計が進んでも、TERM を無視する子は KILL で止める", !r.completed && r.status&.termsig == 9)
   check("E17: 壁の時計が進んでも、KILL の前に TERM の猶予を全部待つ", seconds >= term_timeout + ProbeChild::TERM_GRACE)
+  check("E17: 壁の時計が進んでも、TERM から最初の KILL までに TERM の猶予を全部待つ", grace_waited.call(term_at, kill_at))
 end
 exit(@failed.zero? ? 0 : 1)
 RUBY
