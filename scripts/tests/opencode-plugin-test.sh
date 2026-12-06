@@ -115,12 +115,14 @@ signal_leftovers() {
   done
 }
 
-# leftover_processes の行 ($1) の process が消えるか、猶予の時計 ($cl_timer) が終わるまで、0.05 秒ごとに kill -0
-# で見る (走査より軽く、消えたらすぐ分かる)。node の pass は数えない (KILL してあり、回収するまで zombie で残る)。
+# leftover_processes の行 ($1) の process が消えるか、猶予が切れるまで、0.05 秒ごとに kill -0 で見る (走査より
+# 軽く、消えたらすぐ分かる)。猶予は、猶予の時計 ($cl_timer) が終わるまで。ただし時計が先に終わっても、$2 回の
+# 0.05 秒の待ちは待つ (下限)。node の pass は数えない (KILL してあり、回収するまで zombie で残る)。
 # すべて消えたら 0、猶予が切れたら 1 を返す。
 wait_leftovers() {
   wl_pids=$(printf '%s\n' "$1" | cut -d ' ' -f 1)
-  while kill -0 "$cl_timer" 2>/dev/null; do
+  wl_min=$2
+  while :; do
     wl_alive=
     for wl_pid in $wl_pids; do
       case " $default_pid $no_detect_pid " in *" $wl_pid "*) continue ;; esac
@@ -130,9 +132,10 @@ wait_leftovers() {
       fi
     done
     [ -n "$wl_alive" ] || return 0
+    [ "$wl_min" -gt 0 ] || kill -0 "$cl_timer" 2>/dev/null || return 1
     sleep 0.05
+    wl_min=$((wl_min - 1))
   done
-  return 1
 }
 
 # 中断で抜けるとき (node の 2 つの pass を待ち終える前) だけ、pass と、pass が起動した process (plugin が別の
@@ -144,12 +147,16 @@ wait_leftovers() {
 # 2. pass を STOP する (題材を新しく起動させず、親子のつながりを走査まで保つ)。
 # 3. 走査して見つけた process を止めることを、走査が何も見つけなくなるまで繰り返す (上限つき)。時計が動いている
 #    間は TERM を送り、送った process が消えるのを待つ (実物の hook は TERM で check を止め、自分の一時 dir を消して
-#    から終わる)。時計が終わっても残る process と、その後に見つけた process には KILL を送る。pass 自身は、1 回目の
-#    走査の結果によらず KILL する (STOP のまま残すと、下の wait が終わらない)。
-#    猶予を時間で決めるのは、走査の速さによらず hook に同じ時間を渡すため。手元の計測では、走査は 1 回約 0.1 秒で、
-#    猶予は最初の TERM から約 0.9 秒になる。hook は TERM から 0.2 秒以内に消えた。猶予が切れた後の KILL、確認の
-#    走査、log と $tmp の削除は約 0.3 秒で、signal から終わるまでは長くて約 1.5 秒になる。後片付けが猶予より長い
-#    hook (TERM を無視する check を safe-run が 2 秒待つときなど) は、外の 2 秒に収めるために KILL する。
+#    から終わる)。最初の走査で見つけた process には、時計が終わっていても TERM を送る。このときは、時計が先に
+#    終わっても、0.05 秒の待ちを 4 回 (約 0.2 秒) は待つ。待っても残る process には KILL を送る。時計が終わった
+#    後の走査で初めて見つけた process には、TERM を送らずに KILL を送る。pass 自身は、1 回目の走査の結果によらず
+#    KILL する (STOP のまま残すと、下の wait が終わらない)。
+#    時計を後片付けの始めから数えるのは、後片付け全体を外の runner の 2 秒に収めるため。そのため、最初の走査が
+#    遅いほど hook の猶予は縮む。最初の TERM が後片付けの始めから 0.8 秒より後になると、猶予は下限の約 0.2 秒に
+#    なる。手元の計測 (走査は 1 回約 0.1 秒) では、猶予は最初の TERM から約 0.9 秒で、hook は TERM から 0.2 秒
+#    以内に消えた。猶予が切れた後の KILL、確認の走査、log と $tmp の削除は約 0.3 秒で、signal から sh が終わる
+#    までは長くて約 1.5 秒だった。後片付けが猶予より長い hook (TERM を無視する check を safe-run が 2 秒待つ
+#    ときなど) は、外の 2 秒に収めるために KILL する。
 # 4. 時計を止めて回収し、pass を回収し、log を出して、$tmp を消す。
 cleanup() {
   if [ -n "$default_pid$no_detect_pid" ]; then
@@ -158,6 +165,8 @@ cleanup() {
     cl_timer=$!
     for cl_pid in $default_pid $no_detect_pid; do kill -STOP "$cl_pid" 2>/dev/null || :; done
     cl_round=0
+    # 最初の TERM の後に、時計が終わっていても待つ回数 (wait_leftovers の下限)。2 回目からの TERM には付けない。
+    cl_floor=4
     while :; do
       cl_found=$(leftover_processes) || cl_found=
       if [ "$cl_round" -eq 0 ]; then
@@ -169,9 +178,11 @@ cleanup() {
         echo "interrupted; processes of the test are still running: $(printf '%s\n' "$cl_found" | cut -d ' ' -f 1 | tr '\n' ' ')" >&2
         break
       fi
-      if kill -0 "$cl_timer" 2>/dev/null; then
+      if [ "$cl_floor" -gt 0 ] || kill -0 "$cl_timer" 2>/dev/null; then
         signal_leftovers TERM "$cl_found"
-        if wait_leftovers "$cl_found"; then continue; fi
+        cl_min=$cl_floor
+        cl_floor=0
+        if wait_leftovers "$cl_found" "$cl_min"; then continue; fi
       fi
       signal_leftovers KILL "$cl_found"
       sleep 0.1
