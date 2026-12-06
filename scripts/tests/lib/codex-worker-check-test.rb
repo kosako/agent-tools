@@ -2,11 +2,12 @@
 require_relative "codex-worker-run-fixture"
 
 # Only the three permitted, read-only gh commands exist in this fixture.
-ENV["FAKE_CHECK_LOG"] = File.join(ROOT, "check.jsonl")
+# gh と下の検査の wrapper は、同じ記録に名前と引数を書く。形は偽の git と同じ (要素の数と各要素を NUL で区切る)。
+ENV["FAKE_CHECK_LOG"] = File.join(ROOT, "check-trace.bin")
 write_exec(File.join(BIN, "gh"), <<~'FAKE')
   #!/usr/bin/env ruby
   require "json"
-  File.open(ENV.fetch("FAKE_CHECK_LOG"), "a") { |f| f.puts JSON.generate(["gh", *ARGV]) }
+  File.open(ENV.fetch("FAKE_CHECK_LOG"), "a") { |f| f.write([ARGV.size + 1, "gh", *ARGV].join("\0") + "\0") }
   case ARGV
   when %w[repo view --json nameWithOwner]
     exit 1 if ENV["FAKE_GH_VIEW_FAIL"]
@@ -74,26 +75,27 @@ FAKE
 %w[personal-ja-style-check personal-work-marker-check personal-public-safety-gate].each do |name|
   FileUtils.cp(File.join(SOURCE, "shared/scripts", name + ".rb"), File.join(DEPLOY, name + "-real"))
   File.chmod(0755, File.join(DEPLOY, name + "-real"))
-  write_exec(File.join(DEPLOY, name), <<~'WRAPPER')
-    #!/usr/bin/env ruby
-    require "json"
-    name = File.basename(__FILE__)
-    File.open(ENV.fetch("FAKE_CHECK_LOG"), "a") { |f| f.puts JSON.generate([name, *ARGV]) }
-    if name == "personal-public-safety-gate"
-      if ARGV == ["--paths"] && ENV["FAKE_GATE_PATHS_FAIL"]
-        warn "path gate diagnostic"
+  # 記録して <name>-real を exec する。gate の分岐は、WARNING を FAIL だけの分岐より先に見る (両方のときは警告を出して exit 1)。
+  # env の真偽は Ruby の ENV["X"] と同じく、空の値も設定ありとみなす (${X+set})。記録に失敗したら止める。
+  write_exec(File.join(DEPLOY, name), "#!#{FAKE_SHELL}\n" + <<~'WRAPPER')
+    name=${0##*/}
+    printf '%s\0' "$(($# + 1))" "$name" "$@" >> "$FAKE_CHECK_LOG" || exit 1
+    if [ "$name" = personal-public-safety-gate ] && [ "$#" -eq 1 ]; then
+      if [ "$1" = --paths ] && [ -n "${FAKE_GATE_PATHS_FAIL+set}" ]; then
+        echo "path gate diagnostic" >&2
         exit 2
-      end
-      if ARGV == ["--stdin"] && ENV["FAKE_GATE_WARNING"]
-        warn "public-safety-gate: warning: PRIVATE-BODY"
-        exit(ENV["FAKE_GATE_FAIL"] ? 1 : 0)
-      end
-      if ARGV == ["--stdin"] && ENV["FAKE_GATE_FAIL"]
-        warn "PRIVATE-BODY"
+      fi
+      if [ "$1" = --stdin ] && [ -n "${FAKE_GATE_WARNING+set}" ]; then
+        echo "public-safety-gate: warning: PRIVATE-BODY" >&2
+        [ -n "${FAKE_GATE_FAIL+set}" ] && exit 1
+        exit 0
+      fi
+      if [ "$1" = --stdin ] && [ -n "${FAKE_GATE_FAIL+set}" ]; then
+        echo PRIVATE-BODY >&2
         exit 2
-      end
-    end
-    exec(File.join(File.dirname(__FILE__), name + "-real"), *ARGV)
+      fi
+    fi
+    exec "$0-real" "$@"
   WRAPPER
 end
 # Local patterns make each public material independently detectable, without real secrets.
@@ -143,7 +145,7 @@ def collected!
 end
 
 def check_events
-  File.readlines(ENV.fetch("FAKE_CHECK_LOG")).map { |line| JSON.parse(line) }
+  nul_trace(ENV.fetch("FAKE_CHECK_LOG"))
 end
 
 def git_events

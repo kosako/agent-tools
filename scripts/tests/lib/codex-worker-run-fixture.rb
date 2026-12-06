@@ -167,23 +167,32 @@ write_exec(File.join(BIN, "herdr"), <<~'FAKE')
   puts JSON.generate("result" => result)
 FAKE
 ENV["FAKE_CODEX_FILE"] = File.join(ROOT, "codex.json")
-write_exec(File.join(BIN, "codex"), <<~'FAKE')
-  #!/usr/bin/env ruby
+# preflight が launch のたびに出す 3 つの問い合わせ (--version、exec --help、features list) は sh で返す。
+# exec の形 (worker の起動) だけを、BIN の外に置いた Ruby の本体に渡す。本体は問い合わせの形を持たない。
+ENV["FAKE_CODEX_BODY"] = File.join(ROOT, "codex-body.rb")
+File.write(ENV.fetch("FAKE_CODEX_BODY"), <<~'BODY')
   require "json"
-  case ARGV
-  when ["--version"] then puts "codex-cli 0.156.0"
-  when ["exec", "--help"]
-    exit 1 if ENV["FAKE_CODEX_NO_HELP"]
-    puts '--sandbox workspace-write --config --disable --ignore-user-config --ignore-rules --output-last-message --add-dir `-`'
-  when ["features", "list"]
-    %w[apps computer_use browser_use].each { |n| puts "#{n}  stable  true" }
-  else
-    File.write(ENV.fetch("FAKE_CODEX_FILE"), JSON.generate("argv" => ARGV, "cwd" => Dir.pwd, "stdin" => STDIN.read))
-    File.write(ARGV[ARGV.index("-o") + 1], "fixture result\n")
-    puts "fixture stdout"
-    warn "fixture stderr"
-    exit ENV.fetch("FAKE_CODEX_EXIT", "0").to_i
-  end
+  File.write(ENV.fetch("FAKE_CODEX_FILE"), JSON.generate("argv" => ARGV, "cwd" => Dir.pwd, "stdin" => STDIN.read))
+  File.write(ARGV[ARGV.index("-o") + 1], "fixture result\n")
+  puts "fixture stdout"
+  warn "fixture stderr"
+  exit ENV.fetch("FAKE_CODEX_EXIT", "0").to_i
+BODY
+write_exec(File.join(BIN, "codex"), "#!#{FAKE_SHELL}\n" + <<~'FAKE')
+  if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+    printf '%s\n' 'codex-cli 0.156.0'
+    exit 0
+  fi
+  if [ "$#" -eq 2 ] && [ "$1" = exec ] && [ "$2" = --help ]; then
+    [ -n "${FAKE_CODEX_NO_HELP+set}" ] && exit 1
+    printf '%s\n' '--sandbox workspace-write --config --disable --ignore-user-config --ignore-rules --output-last-message --add-dir `-`'
+    exit 0
+  fi
+  if [ "$#" -eq 2 ] && [ "$1" = features ] && [ "$2" = list ]; then
+    printf '%s\n' 'apps  stable  true' 'computer_use  stable  true' 'browser_use  stable  true'
+    exit 0
+  fi
+  exec ruby "$FAKE_CODEX_BODY" "$@"
 FAKE
 ENV["PATH"] = BIN + File::PATH_SEPARATOR + ENV.fetch("PATH")
 ENTRY = File.join(DEPLOY, "personal-codex-worker-run")

@@ -21,11 +21,14 @@ write_exec(File.join(DEPLOY, "personal-public-safety-gate"), <<~'GATE')
   File.write(ENV.fetch("FAKE_GATE_TRACE"), "called") if ENV["FAKE_GATE_TRACE"]
   exit PublicSafetyGate.run(ARGV)
 GATE
-write_exec(File.join(BIN, "pgrep"), <<~'FAKE')
-  #!/usr/bin/env ruby
-  exit 2 if ENV["FAKE_PGREP_FAIL"]
-  puts "12345" if ENV["FAKE_PGREP_FOUND"]
-  exit(ENV["FAKE_PGREP_FOUND"] ? 0 : 1)
+# env の真偽は Ruby の ENV["X"] と同じく、空の値も設定ありとみなす (${X+set})。
+write_exec(File.join(BIN, "pgrep"), "#!#{FAKE_SHELL}\n" + <<~'FAKE')
+  [ -n "${FAKE_PGREP_FAIL+set}" ] && exit 2
+  if [ -n "${FAKE_PGREP_FOUND+set}" ]; then
+    echo 12345
+    exit 0
+  fi
+  exit 1
 FAKE
 write_exec(File.join(BIN, "ps"), "#!/bin/sh\nprintf 'ruby\\n'\n")
 RESULT = <<~TEXT.gsub(" なし。\n", " なし。 \n")
