@@ -536,9 +536,10 @@ expect_rc 1 "bad jit"
 reached "bad jit" "gh:POST-RESPONSE runner=hash id=4242 cfg=7 end" "gh:DELETE 4242"
 
 # E30: 同じ repo の once を 2 つ
-# 検知の期限を 10 秒、あきらめを 4 秒にして once を流す (load して定数を替える。時間の case 用)
+# 検知の期限を 7 秒、あきらめを 3 秒、止め直しの間を 3 秒にして once を流す (load して定数を替える。時間の case 用)。
+# 止め直しの間を期限の残り (7 - 3 = 4 秒) より短くし、名前で止め直す case (B-E29 ps) が、期限のうちに 2 回目を試せるようにする
 short_main='load ARGV.shift
-{ STOP_GIVE_UP_SECONDS: 10, ABANDON_SECONDS: 4 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
+{ STOP_GIVE_UP_SECONDS: 7, ABANDON_SECONDS: 3, STOP_RETRY_SECONDS: 3 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
 exit CiRunner.main(ARGV)'
 # 背景で once を起動する。$1=待つもの (running / post / none)。short=1 なら期限を短くする。main_script があれば、それを
 # ruby -e で流す (helper を差し替える case 用。ARGV の先頭が本体の path)
@@ -588,7 +589,7 @@ wait_bg
 # - 偽の GitHub に agent-tools-ci- の runner が残っていれば、その名前の記録も残っている
 # - 偽の docker に動いている container が残っていれば、その名前の記録も残っている
 # - 偽の gh と docker の process が残っていない
-# - TERM を送った case では、once が期限のうちに戻った (検知 + 60 秒。期限を短くした case は 10 秒。余裕を 3 秒ほど)
+# - TERM を送った case では、once が期限のうちに戻った (検知 + 60 秒。期限を短くした case は 7 秒。余裕を 3 秒ほど)
 # - そのあと、全部を成功にし、記録を 10 分より前に作ったことにして cleanup を流すと、runner も記録も container も残らない
 #   (残った container は cleanup が止める。#803 の PR B)
 invariant() { # $1=case
@@ -627,7 +628,7 @@ converge() { # $1=case
 }
 now_s() { ruby -e 'print Process.clock_gettime(Process::CLOCK_MONOTONIC)'; }
 # case を流す。$1=case 名  $2=TERM の時機 (none / post / running)  $3=遅れて効く偽の子を待つ秒
-# short=1 なら期限を 10 秒にして流す。TERM を送った時刻を $sent に残す。late_list があれば、待つ所まで進んだ後に一覧の
+# short=1 なら期限を 7 秒にして流す。TERM を送った時刻を $sent に残す。late_list があれば、待つ所まで進んだ後に一覧の
 # 結果をそれに替える (起動の前の一覧は成功させ、後片付けの一覧だけを返らなくする case 用)
 run_case() {
   case $2 in
@@ -640,7 +641,7 @@ run_case() {
       kill -TERM "$bg"
       wait_bg
       limit=63
-      [ "${short:-0}" = 1 ] && limit=13.5
+      [ "${short:-0}" = 1 ] && limit=10.5
       ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
         abort "#{ARGV[2]}: once must return within the deadline after TERM (took #{took.round(1)}s)" unless took < ARGV[1].to_f' \
         -- "$sent" "$limit" "$1" || fail "$1: deadline"
@@ -816,23 +817,32 @@ for v in public mixed; do
   reached "M15 $v" "gh:VIS $v" docker:stop
   converge "M15 $v"
 done
-# M22: 動いている間の確かめが返らない -> 1 回ずつ 20 秒で切る。1 回の期限切れでは止めず、2 回目の期限切れで止める。
-# 判定できない状態を許す秒を 25 秒に縮める。数え始めは 1 回目の確かめを始めた時 (1 秒) なので、2 回目の答え (42 秒) で
-# 25 秒を過ぎて止まる (答えを受けた時から数えると、3 回目の 63 秒まで止まらない)。60 秒の期限ごとは待たない
-unknown=25
+# M22: 動いている間の確かめが返らない -> 1 回ずつ gh の期限で切る。1 回の期限切れでは止めず、2 回目の期限切れで止める。
+# gh の期限 (本物は 20 秒) を process の中で 12 秒に縮める (ほかの 10 秒の定数を使う誤りと見分けられる値。本物の 20 秒は、
+# 下の R1 の helper の検査が固定する)。判定できない状態を許す秒は 17 秒に縮める。数え始めは 1 回目の確かめを始めた時 (1 秒)
+# なので、2 回目の答え (26 秒) で 17 秒を過ぎて止まる (答えを受けた時から数えると、3 回目の 39 秒まで止まらない)。60 秒の
+# 期限ごとは待たない。下限の 25 秒は、期限どおりに 2 回切れば必ず過ぎる時刻のすぐ手前 (10 秒で切る誤りは 22 秒ほどで落ちる)
+unknown=17
 reset
 printf '90\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nhang\n' > "$tmp/gh/vis-seq"
+main_script='load ARGV.shift
+CiRunner.send(:remove_const, :VISIBILITY_TIMEOUT_SECONDS)
+CiRunner.const_set(:VISIBILITY_TIMEOUT_SECONDS, 12)
+exit CiRunner.main(ARGV)'
 t0=$(now_s)
-run_case M22 none
+start_once none
+wait_bg
+main_script=
+invariant M22
 ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
-  abort "M22: each hanging check must be cut at 20 seconds, and one timeout must not stop (took #{took.round(1)}s)" unless took > 40 && took < 60' \
+  abort "M22: each hanging check must be cut at 12 seconds, and one timeout must not stop (took #{took.round(1)}s)" unless took > 25 && took < 36' \
   -- "$t0" || fail "M22: timing"
 expect_rc 1 "M22"
 [ "$(grep -c -F -e ' VIS-HANG' "$tmp/gh/events.log")" -eq 2 ] || fail "M22: the second hanging check must be the one that stops"
 [ "$(grep -c -F -e '公開範囲を確かめられませんでした (gh が期限までに終わらない)' "$tmp/out")" -eq 2 ] ||
   fail "M22: each timeout must be reported once: $(cat "$tmp/out")"
-case $(cat "$tmp/out") in *"公開範囲を 25 秒のあいだ確かめられなかったので container を止めました (最後は gh が期限までに終わらない)"*) ;;
+case $(cat "$tmp/out") in *"公開範囲を 17 秒のあいだ確かめられなかったので container を止めました (最後は gh が期限までに終わらない)"*) ;;
   *) fail "M22: unexpected output: $(cat "$tmp/out")" ;; esac
 reached M22 "gh:VIS-HANG" docker:stop
 converge M22
@@ -901,7 +911,7 @@ run_case M21 running
 reached M21 "gh:DELETE-MODE fail" docker:stop
 converge M21
 
-# 期限を 10 秒にした once (返らない gh と docker を、本物の偽の子で置く。helper は差し替えない)
+# 期限を 7 秒にした once (返らない gh と docker を、本物の偽の子で置く。helper は差し替えない)
 short=1
 # T3: 動いている間に TERM、一覧が返らない -> container は登録の削除を待たずにすぐ止め、once は期限のうちに戻る
 reset
@@ -912,7 +922,7 @@ late_list=
 [ "$rc" -eq 1 ] || fail "T3: expected exit 1, got $rc"
 ruby -e '
   ex = File.readlines(ARGV[0]).map(&:split).select { |_, e| e == "EXIT" }.map { |t, _| t.to_f }.min
-  abort "T3: the container must stop well before the deadline (exit at #{ex.inspect})" unless ex && ex - ARGV[1].to_f < 8
+  abort "T3: the container must stop well before the deadline (exit at #{ex.inspect})" unless ex && ex - ARGV[1].to_f < 5
 ' -- "$tmp/docker/events.log" "$sent_wall" || fail "T3: the container stop must not wait for the registration removal"
 [ -n "$(ls "$state" | grep '\.json$' || true)" ] || fail "T3: the record must be kept"
 reached T3 "gh:LIST-HANG" docker:stop
@@ -990,7 +1000,7 @@ kept_alive_checks() { # $1=case
 }
 within_short_deadline() { # $1=case  $2=始めの時刻
   ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
-    abort "#{ARGV[1]}: once must return within the deadline (took #{took.round(1)}s)" unless took < 13.5' -- "$2" "$1" || fail "$1: deadline"
+    abort "#{ARGV[1]}: once must return within the deadline (took #{took.round(1)}s)" unless took < 10.5' -- "$2" "$1" || fail "$1: deadline"
 }
 # T10: 止めている途中で docker の client が KILL される (docker stop も返らない)
 reset
@@ -1775,10 +1785,10 @@ ruby -e '
 # ---- 持ち主の居ない記録の container を止める (#803 の PR B) ------------------------------------------------------------
 # case の ID は、#803 の PR B の期待値の表 (B-E01〜B-E30) と同じ番号。cleanup は、lock を取れた記録 (記録を書いた once が居ない)
 # の container が動いていれば止め、止まったと docker ps で確かめてから後片付けをする。止める期限は、記録ごとに止め始めてから
-# 60 秒。ここでは 6 秒、確かめ直しの間を 1 秒に縮めた cleanup を流す (load して定数を替える)。
+# 60 秒。ここでは 5 秒、確かめ直しの間を 1 秒に縮めた cleanup を流す (load して定数を替える)。
 n3=agent-tools-ci-0000000000000003
 short_cleanup='load ARGV.shift
-{ STOP_GIVE_UP_SECONDS: 6, STOP_RETRY_SECONDS: 1 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
+{ STOP_GIVE_UP_SECONDS: 5, STOP_RETRY_SECONDS: 1 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
 exit CiRunner.main(ARGV)'
 run_short_cleanup() {
   rc=0
@@ -1883,13 +1893,16 @@ out_has B-E12 "$(stopped_line "$n1")"
 [ ! -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E12: the registration and the record must be removed"
 reached B-E12 docker:stop docker:kill
 invariant B-E12
-# B-E13: stop も kill も効かない -> 期限で止めるのをやめ、登録は消し、記録を残して exit 1。期限まで止め直す
+# B-E13: stop も kill も効かない -> 期限で止めるのをやめ、登録は消し、記録を残して exit 1。期限まで止め直す。
+# 期限の残りが 2 秒を切った試しは、docker stop の猶予が 1 秒未満になるので kill だけになる。stop と kill の 4 回に届くには、
+# 2 回目の試しを残り 2 秒以上のうちに始める (期限 5 秒では、1 回目の試しの偽の docker の 3 つの起動 (stop・kill・ps) に、1 秒の
+# 間を除いて約 2 秒を使える)
 reset
 orphan "$n1" 7
 printf '99\n' > "$tmp/docker/stop-fail"
 t0=$(now_s)
 run_short_cleanup
-took_under B-E13 "$t0" 10
+took_under B-E13 "$t0" 9
 expect_rc 1 B-E13
 out_has B-E13 "$(unconfirmed_line "$n1")"
 out_has B-E13 "$(maybe_alive_line "$n1")"
@@ -1957,8 +1970,8 @@ orphan "$n1" 7
 touch "$tmp/docker/stop-hang"
 t0=$(now_s)
 run_short_cleanup
-# 上限は、期限 6 秒 + 期限の直前の docker ps の 1 秒 + 期限を過ぎた子を止める猶予 5 秒 + 起動の分 (docs の「約 66 秒」の縮めた形)
-took_under B-E14 "$t0" 14
+# 上限は、期限 5 秒 + 期限の直前の docker ps の 1 秒 + 期限を過ぎた子を止める猶予 5 秒 + 起動の分 (docs の「約 66 秒」の縮めた形)
+took_under B-E14 "$t0" 13
 expect_rc 1 B-E14
 out_has B-E14 "$(unconfirmed_line "$n1")"
 [ -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E14: the record must be kept and the registration deleted"
@@ -1971,7 +1984,7 @@ orphan "$n1" 7
 printf 'running hang' > "$tmp/docker/ps-seq"
 t0=$(now_s)
 run_short_cleanup
-took_under "B-E14 ps" "$t0" 14
+took_under "B-E14 ps" "$t0" 13
 expect_rc 1 "B-E14 ps"
 out_has "B-E14 ps" "$(unconfirmed_line "$n1")"
 [ -e "$state/$n1.json" ] || fail "B-E14 ps: the record must be kept"
@@ -2009,7 +2022,7 @@ printf 'running' > "$tmp/docker/ps-seq"
 touch "$tmp/docker/ps-fail"
 t0=$(now_s)
 run_short_cleanup
-took_under B-E17 "$t0" 10
+took_under B-E17 "$t0" 9
 expect_rc 1 B-E17
 out_has B-E17 "$(unconfirmed_line "$n1")"
 [ -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E17: the record must be kept and the registration deleted"
@@ -2025,7 +2038,7 @@ put_record "$n3" 3600
 printf '99\n' > "$tmp/docker/stop-fail-$n1"
 t0=$(now_s)
 run_short_cleanup
-took_under B-E18 "$t0" 12
+took_under B-E18 "$t0" 11
 expect_rc 1 B-E18
 out_has B-E18 "$(unconfirmed_line "$n1")"
 out_has B-E18 "$(stopped_line "$n2")"
@@ -2118,7 +2131,8 @@ invariant "B-E26 KILL"
 # ---- 公開範囲を判定できないとき (#824) ----------------------------------------------------------------------------------
 # case の ID は、#824 の期待値の表 (V-E01〜V-E30) と同じ番号。動いている間の確かめで判定できない答えは、1 回では止めず、
 # 確かめ直す。判定できない答えが 2 回以上続き、続いた最初の確かめを始めてから許す秒がたったら止める。public を示す返事は
-# すぐ止める。確かめの間隔は 1 秒に縮める (判定できないときの確かめ直しも 1 秒になる)
+# すぐ止める。確かめの間隔は 1 秒に縮める (判定できないときの確かめ直しも 1 秒になる)。V-E16・V-E14・V-E08 は、half_poll で
+# poll_seconds を 0.5 秒に替えて流す (確かめ直しも 0.5 秒になる)
 poll=1
 out_count() { # $1=出力にあるはずの語。その行の数
   grep -c -F -e "$1" "$tmp/out" || true
@@ -2126,41 +2140,64 @@ out_count() { # $1=出力にあるはずの語。その行の数
 no_stop_line() { # $1=case。container を止めた行が無い
   if grep -F -e "container を止めました" "$tmp/out" >/dev/null; then fail "$1: the container must not be stopped: $(cat "$tmp/out")"; fi
 }
+# 確かめの間隔を 0.5 秒にして once を流す。env は整数の秒だけを受けるので、load して poll_seconds を替える (判定できないときの
+# 確かめ直しの間も、確かめの間隔との短い方なので 0.5 秒になる)。env の読み方は、R1 と V-E19 の helper の表と、poll=1 のままの
+# case (V-E17・V-E15・F1・V-E23・V-E28) が見る
+half_poll='load ARGV.shift
+CiRunner.define_singleton_method(:poll_seconds) { 0.5 }
+exit CiRunner.main(ARGV)'
+run_half_poll() {
+  main_script=$half_poll
+  start_once none
+  wait_bg
+  main_script=
+}
+# 最後の判定できない答えの後に、private の確かめがある (container が、失敗の後の確かめまで動いていた)。$1=case
+private_after_failure() {
+  ruby -e '
+    ev = File.readlines(ARGV[0]).map(&:split).select { |_, w| w == "VIS" }.map { |e| e[2] }
+    i = ev.rindex { |v| v != "private" } or abort "#{ARGV[1]}: no failed check"
+    abort "#{ARGV[1]}: no private check after the last failure (the case did not reach its target state)" unless ev[(i + 1)..-1].include?("private")
+  ' -- "$tmp/gh/events.log" "$1" || fail "$1: reached"
+}
 # V-E16・V-E25: 判定できない答えが 1 回だけで、次に private -> 止めずに続け、container が自分で終わって exit 0
 reset
-printf '4\n' > "$tmp/docker/run-seconds"
+printf '2.5\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nfail\nprivate\n' > "$tmp/gh/vis-seq"
-run once kosako/prism
+run_half_poll
 expect_rc 0 V-E16
-[ "$(out_count '公開範囲を確かめられませんでした (gh の exit 1)。1 秒後に確かめ直します')" -eq 1 ] ||
+[ "$(out_count '公開範囲を確かめられませんでした (gh の exit 1)。0.5 秒後に確かめ直します')" -eq 1 ] ||
   fail "V-E16: one failed check must be reported once: $(cat "$tmp/out")"
 no_stop_line V-E16
 reached V-E16 "gh:VIS fail" "dockerlog:EXIT 0"
+private_after_failure V-E16
 converge V-E16
 # V-E16 (#824 の D3): 許す秒 (1 秒) より長くかかった (2 秒) 1 回の判定できない答えでも、1 回では止めない
 unknown=1
 reset
-printf '6\n' > "$tmp/docker/run-seconds"
+printf '5\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nslow-fail\nprivate\n' > "$tmp/gh/vis-seq"
-run once kosako/prism
+run_half_poll
 expect_rc 0 "V-E16 slow"
 [ "$(out_count '公開範囲を確かめられませんでした (gh の exit 1)')" -eq 1 ] || fail "V-E16 slow: one failed check must be reported once: $(cat "$tmp/out")"
 no_stop_line "V-E16 slow"
 reached "V-E16 slow" "gh:VIS slow-fail"
+private_after_failure "V-E16 slow"
 converge "V-E16 slow"
 unknown=
-# V-E14・V-E06: 判定できないと private が交互に来る -> private で数え直すので、許す秒 (3 秒) を超えて続いても止めない
-unknown=3
+# V-E14・V-E06: 判定できないと private が交互に来る -> private で数え直すので、許す秒 (1 秒) を超えて続いても止めない
+unknown=1
 reset
-printf '8\n' > "$tmp/docker/run-seconds"
+printf '5.5\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nfail\nprivate\nfail\nprivate\nfail\nprivate\n' > "$tmp/gh/vis-seq"
-run once kosako/prism
+run_half_poll
 expect_rc 0 V-E14
 [ "$(out_count '公開範囲を確かめられませんでした')" -eq 3 ] || fail "V-E14: three failed checks must be reported: $(cat "$tmp/out")"
 no_stop_line V-E14
 [ "$(grep -c -F -e ' VIS private' "$tmp/gh/events.log")" -ge 5 ] || fail "V-E14: the private answers between the failures must be reached"
 converge V-E14
 # V-E17・V-E18・V-E27: 判定できない答えが続く -> 許す秒 (3 秒) を過ぎた後の判定できない答えで止め、登録を消して記録を外す
+unknown=3
 reset
 printf '30\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nfail\n' > "$tmp/gh/vis-seq"
@@ -2210,14 +2247,15 @@ for pair in 'notfound:gh の exit 1 (HTTP 404)' 'garbage:返事が JSON でな�
   kind=${pair%%:*}
   label=${pair#*:}
   reset
-  printf '4\n' > "$tmp/docker/run-seconds"
+  printf '2.5\n' > "$tmp/docker/run-seconds"
   printf 'private\nprivate\n%s\nprivate\n' "$kind" > "$tmp/gh/vis-seq"
-  run once kosako/prism
+  run_half_poll
   expect_rc 0 "V-E08 $kind"
   [ "$(out_count "公開範囲を確かめられませんでした ($label)。")" -eq 1 ] || fail "V-E08 $kind: unexpected output: $(cat "$tmp/out")"
   no_stop_line "V-E08 $kind"
   if grep -F -e "Not Found" -e "Server Error" -e "not json" "$tmp/out" "$tmp/err" >/dev/null; then fail "V-E08 $kind: the gh body must not be printed"; fi
   reached "V-E08 $kind" "gh:VIS $kind"
+  private_after_failure "V-E08 $kind"
   converge "V-E08 $kind"
 done
 # V-E23: 判定できない答えの後の確かめ直しを待つ間に TERM -> 許す秒を待たずに、signal として止める
@@ -2298,22 +2336,29 @@ wait_bg
 [ "$rc" -eq 1 ] || fail "V-E23 before: expected exit 1, got $rc"
 out_has "V-E23 before" "unknown (signal で gh を止めた) なので runner を作りません"
 ! posted || fail "V-E23 before: no runner may be created"
-# V-E19: 判定できない答えの後は、確かめの間隔 (12 秒に縮める) より短い 10 秒で確かめ直す。間は、判定できない答えを受けた
-# 時から数える。偽の gh は 2 秒かかって失敗するので、gh を起動した時刻の差は約 12 秒になる (確かめを始めた時から数えると
-# 約 10 秒、確かめの間隔で確かめ直すと約 14 秒)
-poll=12
+# V-E19: 判定できない答えの後は、確かめの間隔 (6 秒に縮める) より短い確かめ直しの間で確かめ直す。確かめ直しの間 (本物は
+# 10 秒) は process の中で 4 秒に縮める。本物の 10 秒と、確かめの間隔との短い方を取ることは、下の unknown_retry_seconds の
+# helper の表が固定する。間は、判定できない答えを受けた時から数える。偽の gh は 2 秒かかって失敗するので、gh を起動した時刻の
+# 差は約 6 秒になる (確かめを始めた時から数えると約 4 秒、確かめの間隔で確かめ直すと約 8 秒)
+poll=6
 reset
-printf '28\n' > "$tmp/docker/run-seconds"
+printf '16\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nslow-fail\nprivate\n' > "$tmp/gh/vis-seq"
-run once kosako/prism
+main_script='load ARGV.shift
+CiRunner.send(:remove_const, :UNKNOWN_RETRY_SECONDS)
+CiRunner.const_set(:UNKNOWN_RETRY_SECONDS, 4)
+exit CiRunner.main(ARGV)'
+start_once none
+wait_bg
+main_script=
 expect_rc 0 V-E19
-out_has V-E19 "公開範囲を確かめられませんでした (gh の exit 1)。10 秒後に確かめ直します"
+out_has V-E19 "公開範囲を確かめられませんでした (gh の exit 1)。4 秒後に確かめ直します"
 ruby -e '
   ev = File.readlines(ARGV[0]).map(&:split).select { |_, k, _| k == "VIS" }
   at = ev.index { |e| e[2] == "slow-fail" } or abort "V-E19: no failed check (the case did not reach its target state)"
   abort "V-E19: no retry after the failed check" unless ev[at + 1]
   gap = ev[at + 1][0].to_f - ev[at][0].to_f
-  abort "V-E19: the retry must start about 10 seconds after the failed answer (gap #{gap.round(1)}s)" unless gap > 11.5 && gap < 13.5
+  abort "V-E19: the retry must start about 4 seconds after the failed answer (gap #{gap.round(1)}s)" unless gap > 5.5 && gap < 7.5
 ' -- "$tmp/gh/events.log" || fail "V-E19: the retry interval"
 converge V-E19
 poll=
@@ -2361,15 +2406,17 @@ ruby -rrbconfig -e '
 ' -- "$src" || fail "V-E08: the failure kinds, the visibility split and the env"
 
 # ---- helper を直接呼ぶ case ----------------------------------------------------------------------------------------
-# R1: 動いている間の確かめの間隔は 40 秒が上限
+# R1: 動いている間の確かめの間隔は 40 秒が上限。確かめの gh の期限は 20 秒 (M22 は process の中で縮めて流すので、本物の値を
+# ここで固定する)
 ruby -e '
   load ARGV[0]
+  abort "M22: the visibility check timeout must be 20 seconds" unless CiRunner::VISIBILITY_TIMEOUT_SECONDS == 20
   { "3600" => 40, "41" => 40, "40" => 40, "1" => 1, "0" => 40, "x" => 40 }.each do |value, want|
     ENV["AGENT_TOOLS_CI_RUNNER_POLL_SECONDS"] = value
     got = CiRunner.poll_seconds
     abort "R1: poll_seconds for #{value} must be #{want}, got #{got}" unless got == want
   end
-' -- "$src" || fail "R1: the poll interval must be capped at 40 seconds"
+' -- "$src" || fail "R1: the poll interval must be capped at 40 seconds, and the visibility check timeout must be 20 seconds"
 # 子の待ちには期限がある
 ruby -e '
   load ARGV[0]
@@ -2379,13 +2426,14 @@ ruby -e '
   abort "R4: a timed-out child must give a nil status" unless status.nil?
   abort "R4: the timeout must stop the child promptly (#{took})" unless took < 10
 ' -- "$src" || fail "R4: run_child must time out"
-# T1: 検知の期限は、返らない gh と返らない docker が同時にあっても効く (上限を 8 秒・あきらめを 2 秒にして呼ぶ)
+# T1: 検知の期限は、返らない gh と返らない docker が同時にあっても効く (上限を 6 秒・あきらめを 2 秒にして呼ぶ。docker stop は
+# 猶予 2 秒で呼ばれる)
 reset
 touch "$tmp/docker/stop-hang"
 printf 'hang\n' > "$tmp/gh/mode-list"
 env PATH="$tmp/fake:$PATH" GH_REPO= GH_HOST= ruby -e '
   load ARGV[0]
-  { STOP_GIVE_UP_SECONDS: 8, ABANDON_SECONDS: 2 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
+  { STOP_GIVE_UP_SECONDS: 6, ABANDON_SECONDS: 2 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
   CiRunner.instance_variable_set(:@interrupted, true)
   pid = Process.spawn("sleep", "60")
   record = { "repo" => "kosako/prism", "name" => "agent-tools-ci-0000000000000002", "container" => "agent-tools-ci-0000000000000002" }
@@ -2393,7 +2441,7 @@ env PATH="$tmp/fake:$PATH" GH_REPO= GH_HOST= ruby -e '
   result = CiRunner.wait_container({ "docker_context" => "colima-ci" }, "kosako/prism", { record: record, pid: pid })
   took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t
   abort "T1: expected :stop_failed, got #{result}" unless result == :stop_failed
-  abort "T1: the detection deadline must bound everything (took #{took.round(1)}s)" unless took < 12
+  abort "T1: the detection deadline must bound everything (took #{took.round(1)}s)" unless took < 10
 ' -- "$src" || fail "T1: the detection deadline must apply to gh and docker together"
 reached T1 "gh:LIST-HANG" docker:stop dockerlog:STOP-HANG
 rm -f "$tmp/docker/stop-hang" "$tmp/gh/mode-list"
