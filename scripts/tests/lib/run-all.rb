@@ -7,6 +7,11 @@
 # 並べてよい前提: test は自分の一時 dir の中だけを書き換える。repo の作業ツリー、HOME、決まった path、決まった port は、
 # ほかの test と共有なので書き換えない。実時間の上限に厳しく、並べると揺れる test は ALONE に理由と一緒に入れる。
 #
+# 起動の順 (#910): LANE の test は、並べる数 (--jobs) に数えずに最初から走らせる。待つ時間が大半で、CPU をほとんど
+# 使わない test を、理由と一緒に入れる。ほかの test (pool) は、ORDER の表の test を表の順 (長い順) に先に起動し、
+# 残りを名前の順に起動する。長い test が最後に 1 本だけ走る時間を減らすため。ALONE の test は、pool と LANE の test が
+# 全部終わってから始める。--dir を渡したときは、3 つの表を使わない (名前の順に並べて走らせる)。
+#
 # 責務の境界:
 #   - 1 本が失敗しても、残りを全部走らせる (1 回の CI で全失敗を見るため)。
 #   - 出力は test ごとに file に取り、終わってからまとめて出す (並べても混ざらない)。止まった test が分かるように、
@@ -40,18 +45,45 @@ class RunAll
     "opencode-plugin-test.sh" => "短い時間の上限で題材の script を止める。混むと、script が pid を書く前に止まる。手元で core の 2 倍に並べると揺れた",
     "safe-run-test.sh" => "続けて届く signal の順序と、止めるまでの実時間を見る。手元で core の 2 倍に並べると揺れた",
   }.freeze
+  # 並べる数に数えずに、最初から走らせる test と、その理由 (#910)。止める対象、終わりの記録、走らせた数の照合には入れる。
+  LANE = {
+    "ci-runner-test.sh" => "期限と子の終わりを待つ時間が大半で、CPU は手元で約 15% (270 秒のうち約 40 秒) しか使わない。" \
+                           "一番長い test (手元で約 270 秒) で、pool の枠を 1 つ占めると、その間の枠の CPU が余っていた",
+  }.freeze
+  # pool で先に起動する test と、CI の system 行での目安の秒 (#910)。長い順に並べる。表に無い test は、表の後に名前の順に起動する。
+  # 秒は目安で、古くなっても結果は変わらず、詰め方が悪くなるだけ。test の時間が大きく変わったら、log の末尾の秒を見て直す。
+  ORDER = {
+    "codex-worker-collect-test.sh" => 165,
+    "codex-worker-check-test.sh" => 110,
+    "skill-behavior-classifier-tools-test.sh" => 75,
+    "codex-worker-run-test.sh" => 70,
+    "ci-runner-serve-test.sh" => 65,
+    "fast-edit-default-checks-test.sh" => 60,
+    "probe-skill-routing-test.sh" => 50,
+    "probe-classifier-invariants-test.sh" => 47,
+    "packet-worker-update-test.sh" => 46,
+    "opencode-home-canary-test.sh" => 43,
+    "worker-request-order-test.sh" => 40,
+    "session-progress-test.sh" => 33,
+    "quality-loop-hooks-test.sh" => 33,
+    "sync-test.sh" => 32,
+    "merge-preflight-test.sh" => 31,
+  }.freeze
   # 止めるときに、TERM から KILL までに待つ秒。
   GRACE = 2
-  POLL = 0.05
+  # 止めるときに、test の group が消えたかを見る間隔の秒。KILL までに待つ長さは GRACE が決める。
+  POLL = 0.01
 
   Test = Struct.new(:name, :label, :log, :pid, :started, :seconds, :failure, keyword_init: true)
 
-  # out は出力先。alone は単独で走らせる test の表 (--dir を渡したときは空)。
-  def initialize(dir:, jobs:, label:, alone: {}, out: $stdout)
+  # out は出力先。alone、lane、order は ALONE、LANE、ORDER の表 (--dir を渡したときは、どれも空)。
+  def initialize(dir:, jobs:, label:, alone: {}, lane: {}, order: {}, out: $stdout)
     @dir = dir
     @jobs = jobs
     @label = label
     @alone = alone
+    @lane = lane
+    @order = order
     @out = out
     @running = {}
     @done = []
@@ -69,8 +101,14 @@ class RunAll
     names = self.class.names(@dir)
     raise Usage, "no tests (*.sh) in the directory" if names.empty?
 
-    unknown = @alone.keys - names
-    raise Usage, "ALONE names a test that does not exist: #{unknown.join(', ')}" unless unknown.empty?
+    tables = { "ALONE" => @alone, "LANE" => @lane, "ORDER" => @order }
+    tables.each do |table, entries|
+      unknown = entries.keys - names
+      raise Usage, "#{table} names a test that does not exist: #{unknown.join(', ')}" unless unknown.empty?
+    end
+    # 1 本の test は、表の 1 つにだけ入れる (2 つにあると、2 回走るか、どちらの扱いか決まらない)。
+    twice = tables.values.flat_map(&:keys).group_by(&:itself).select { |_, v| v.length > 1 }.keys
+    raise Usage, "a test is in more than one of ALONE, LANE and ORDER: #{twice.join(', ')}" unless twice.empty?
 
     with_signals { run_names(names) }
   end
@@ -79,9 +117,13 @@ class RunAll
 
   def run_names(names)
     started = now
+    pool = names - @alone.keys - @lane.keys
     finished = Dir.mktmpdir("run-all-") do |logs|
       @logs = logs
-      drain(names - @alone.keys, @jobs) && drain(names & @alone.keys, 1)
+      # LANE の test を最初に起動する。ALONE は、pool と LANE の test が全部終わった後に始まる (drain は @running が
+      # 空になるまで待つ)。
+      (names & @lane.keys).each { |name| start(name) unless @stop_requested }
+      drain((@order.keys & pool) + (pool - @order.keys), @jobs) && drain(names & @alone.keys, 1)
     end
     return 1 unless finished
 
@@ -97,14 +139,15 @@ class RunAll
     @out.write("#{line}\n")
   end
 
-  # queue の test を、limit 本まで並べて走らせ切る。止められたら false。
+  # queue の test を、limit 本まで並べて走らせ切る。走っている LANE の test は、limit に数えないが、終わるまで待つ。
+  # 止められたら false。
   # INT と TERM の印は、待っている間だけでなく、1 本ごとと、走らせ切った後にも見る (子の終わりと重なって届くことがある)。
   def drain(queue, limit)
     queue = queue.dup
     until queue.empty? && @running.empty?
       return stop if @stop_requested
 
-      start(queue.shift) while !@stop_requested && !queue.empty? && @running.length < limit
+      start(queue.shift) while !@stop_requested && !queue.empty? && pooled < limit
       # どれも起動できなかったとき。子が無いと wait2 は例外を上げる。
       next if @running.empty?
 
@@ -116,6 +159,11 @@ class RunAll
       end
     end
     @stop_requested ? stop : true
+  end
+
+  # 走っている test のうち、LANE でないものの数。
+  def pooled
+    @running.each_value.count { |t| !@lane.key?(t.name) }
   end
 
   # 子が終わるか、INT か TERM が届くまで待つ。
@@ -281,7 +329,7 @@ class RunAll
     opts = parse(argv.dup)
     given = opts[:dir]
     new(dir: given ? File.expand_path(given) : TESTS_DIR, jobs: opts[:jobs], label: given ? given.chomp("/") : "scripts/tests",
-        alone: given ? {} : ALONE).run
+        alone: given ? {} : ALONE, lane: given ? {} : LANE, order: given ? {} : ORDER).run
   rescue Usage => e
     warn "error: #{e.message}"
     warn USAGE
