@@ -2,11 +2,12 @@
 require_relative "codex-worker-run-fixture"
 
 # Only the three permitted, read-only gh commands exist in this fixture.
-ENV["FAKE_CHECK_LOG"] = File.join(ROOT, "check.jsonl")
+# gh と下の検査の wrapper は、同じ記録に名前と引数を書く。形は偽の git と同じ (要素の数と各要素を NUL で区切る)。
+ENV["FAKE_CHECK_LOG"] = File.join(ROOT, "check-trace.bin")
 write_exec(File.join(BIN, "gh"), <<~'FAKE')
   #!/usr/bin/env ruby
   require "json"
-  File.open(ENV.fetch("FAKE_CHECK_LOG"), "a") { |f| f.puts JSON.generate(["gh", *ARGV]) }
+  File.open(ENV.fetch("FAKE_CHECK_LOG"), "a") { |f| f.write([ARGV.size + 1, "gh", *ARGV].join("\0") + "\0") }
   case ARGV
   when %w[repo view --json nameWithOwner]
     exit 1 if ENV["FAKE_GH_VIEW_FAIL"]
@@ -32,55 +33,69 @@ write_exec(File.join(BIN, "gh"), <<~'FAKE')
   end
 FAKE
 # Select late git failures without breaking packet reads or the earlier trailer scan.
-git_wrapper = File.read(File.join(BIN, "git"))
-write_exec(File.join(BIN, "git"), git_wrapper.sub('exec(ENV.fetch("FAKE_GIT_REAL"), *ARGV)', <<~'FAKE'))
+# 偽の git (fixture の write_fake_git) の exec の前に足す sh の分岐。引数は git -C <dir> <verb> ... の形で、$3 が verb。
+write_fake_git(<<~'FAKE')
   # 取り込みの直前に clone の branch を進める形 (#718。状態を読んだ後に branch が動く)。
-  if (moved = ENV["FAKE_CHECK_MOVE_CLONE"]) && ARGV[2] == "fetch" && ARGV.include?(moved)
-    system(ENV.fetch("FAKE_GIT_REAL"), "-C", moved, "commit", "--allow-empty", "-qm", "moved\n\nCo-Authored-By: Codex <codex@example.invalid>") || exit(1)
-  end
-  step = ENV["FAKE_CHECK_GIT_STEP"]
-  fail_here = case step
-              when "origin-fetch" then ARGV[2, 2] == %w[fetch origin]
-              when "head" then ARGV[2, 2] == %w[rev-parse --verify] && ARGV.last.start_with?("refs/heads/")
-              when "base" then ARGV[2, 3] == %w[rev-parse --verify --end-of-options]
-              when "messages" then ARGV.include?("--format=%B")
-              when "patches" then ARGV.include?("-p")
-              when "paths" then ARGV[2] == "diff-tree"
-              else false
-              end
-  if fail_here
-    warn "PRIVATE-BODY"
+  if [ -n "${FAKE_CHECK_MOVE_CLONE+set}" ] && [ "${3-}" = fetch ]; then
+    for arg in "$@"; do
+      if [ "$arg" = "$FAKE_CHECK_MOVE_CLONE" ]; then
+        "$FAKE_GIT_REAL" -C "$FAKE_CHECK_MOVE_CLONE" commit --allow-empty -qm "moved
+
+  Co-Authored-By: Codex <codex@example.invalid>" || exit 1
+        break
+      fi
+    done
+  fi
+  fail_here=
+  case ${FAKE_CHECK_GIT_STEP-} in
+    origin-fetch) [ "${3-}" = fetch ] && [ "${4-}" = origin ] && fail_here=1 ;;
+    head)
+      for last in "$@"; do :; done
+      if [ "${3-}" = rev-parse ] && [ "${4-}" = --verify ]; then
+        case $last in refs/heads/*) fail_here=1 ;; esac
+      fi ;;
+    base) [ "${3-}" = rev-parse ] && [ "${4-}" = --verify ] && [ "${5-}" = --end-of-options ] && fail_here=1 ;;
+    messages) for arg in "$@"; do [ "$arg" = --format=%B ] && fail_here=1; done ;;
+    patches) for arg in "$@"; do [ "$arg" = -p ] && fail_here=1; done ;;
+    paths) [ "${3-}" = diff-tree ] && fail_here=1 ;;
+  esac
+  if [ -n "$fail_here" ]; then
+    echo PRIVATE-BODY >&2
     exit 1
-  end
-  if ENV["FAKE_ORIGIN_FETCH_URL"] && ARGV[2, 2] == %w[fetch origin]
-    exec(ENV.fetch("FAKE_GIT_REAL"), *ARGV.first(3), ENV.fetch("FAKE_ORIGIN_FETCH_URL"), *ARGV.drop(4))
-  end
-  warn "early git diagnostic" if ENV["FAKE_PATHS_GIT_NOTE"] && ARGV[2] == "diff-tree"
-  exec(ENV.fetch("FAKE_GIT_REAL"), *ARGV)
+  fi
+  if [ -n "${FAKE_ORIGIN_FETCH_URL+set}" ] && [ "${3-}" = fetch ] && [ "${4-}" = origin ]; then
+    a1=$1 a2=$2 a3=$3
+    shift 4
+    exec "$FAKE_GIT_REAL" "$a1" "$a2" "$a3" "$FAKE_ORIGIN_FETCH_URL" "$@"
+  fi
+  if [ -n "${FAKE_PATHS_GIT_NOTE+set}" ] && [ "${3-}" = diff-tree ]; then
+    echo "early git diagnostic" >&2
+  fi
 FAKE
 %w[personal-ja-style-check personal-work-marker-check personal-public-safety-gate].each do |name|
   FileUtils.cp(File.join(SOURCE, "shared/scripts", name + ".rb"), File.join(DEPLOY, name + "-real"))
   File.chmod(0755, File.join(DEPLOY, name + "-real"))
-  write_exec(File.join(DEPLOY, name), <<~'WRAPPER')
-    #!/usr/bin/env ruby
-    require "json"
-    name = File.basename(__FILE__)
-    File.open(ENV.fetch("FAKE_CHECK_LOG"), "a") { |f| f.puts JSON.generate([name, *ARGV]) }
-    if name == "personal-public-safety-gate"
-      if ARGV == ["--paths"] && ENV["FAKE_GATE_PATHS_FAIL"]
-        warn "path gate diagnostic"
+  # 記録して <name>-real を exec する。gate の分岐は、WARNING を FAIL だけの分岐より先に見る (両方のときは警告を出して exit 1)。
+  # env の真偽は Ruby の ENV["X"] と同じく、空の値も設定ありとみなす (${X+set})。記録に失敗したら止める。
+  write_exec(File.join(DEPLOY, name), "#!#{FAKE_SHELL}\n" + <<~'WRAPPER')
+    name=${0##*/}
+    printf '%s\0' "$(($# + 1))" "$name" "$@" >> "$FAKE_CHECK_LOG" || exit 1
+    if [ "$name" = personal-public-safety-gate ] && [ "$#" -eq 1 ]; then
+      if [ "$1" = --paths ] && [ -n "${FAKE_GATE_PATHS_FAIL+set}" ]; then
+        echo "path gate diagnostic" >&2
         exit 2
-      end
-      if ARGV == ["--stdin"] && ENV["FAKE_GATE_WARNING"]
-        warn "public-safety-gate: warning: PRIVATE-BODY"
-        exit(ENV["FAKE_GATE_FAIL"] ? 1 : 0)
-      end
-      if ARGV == ["--stdin"] && ENV["FAKE_GATE_FAIL"]
-        warn "PRIVATE-BODY"
+      fi
+      if [ "$1" = --stdin ] && [ -n "${FAKE_GATE_WARNING+set}" ]; then
+        echo "public-safety-gate: warning: PRIVATE-BODY" >&2
+        [ -n "${FAKE_GATE_FAIL+set}" ] && exit 1
+        exit 0
+      fi
+      if [ "$1" = --stdin ] && [ -n "${FAKE_GATE_FAIL+set}" ]; then
+        echo PRIVATE-BODY >&2
         exit 2
-      end
-    end
-    exec(File.join(File.dirname(__FILE__), name + "-real"), *ARGV)
+      fi
+    fi
+    exec "$0-real" "$@"
   WRAPPER
 end
 # Local patterns make each public material independently detectable, without real secrets.
@@ -130,11 +145,11 @@ def collected!
 end
 
 def check_events
-  File.readlines(ENV.fetch("FAKE_CHECK_LOG")).map { |line| JSON.parse(line) }
+  nul_trace(ENV.fetch("FAKE_CHECK_LOG"))
 end
 
 def git_events
-  File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |line| JSON.parse(line) }
+  git_trace
 end
 
 def invoke_check(expected = 0, env = {}, title: "検査を追加する (#7)", body: BODY, args: [])

@@ -118,7 +118,7 @@ end
 verify_log = File.join(result.fetch("run_dir"), "snapshot-verify.txt")
 assert(File.file?(verify_log), "snapshot failure retains diagnostic file in current run")
 assert(File.binread(verify_log) == verify_err.b, "snapshot diagnostic stderr preserved verbatim")
-trace = File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |l| JSON.parse(l) }
+trace = git_trace
 assert(trace.none? { |a| a.include?(CLONE) }, "snapshot failure never calls git in clone")
 File.binwrite(File.join(CLONE, ".git", "config"), config)
 reset_packet("branch: feat/7-test\n")
@@ -178,7 +178,7 @@ File.write(write_fault, <<~'RUBY')
 RUBY
 %w[brief.md run.zsh launch.json.tmp].each do |artifact|
   before_packet = File.binread(PACKET)
-  result = blocked("launch-path", "io", { "RUBYOPT" => "-r#{write_fault}", "FAIL_ARTIFACT" => artifact })
+  result = blocked("launch-path", "io", { "RUBYOPT" => "--disable-gems -r#{write_fault}", "FAIL_ARTIFACT" => artifact })
   assert(result["phase"] == "artifacts" && !result["packet"]["written"], "artifact failure before record #{artifact}")
   assert(File.binread(PACKET) == before_packet, "artifact failure leaves packet unchanged #{artifact}")
   assert(!File.exist?(File.join(result.fetch("run_dir"), artifact)), "failed artifact absent #{artifact}")

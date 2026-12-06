@@ -2,8 +2,10 @@
 # personal-post-check.rb の self-test (#676)。
 # 対象の script と、本物の 3 つの検査 (personal-ja-style-check・personal-work-marker-check・personal-public-safety-gate) を
 # 一時 directory に配備のときの名前で置き、外から起動して確かめる。検査を使えない・gate が想定外の exit を返す、などの状態は、
-# その directory の file を外す・小さな代用品に差し替えて作る。環境は空にして locale を C にする (HOME の pattern file を読ませず、
-# C locale でも日本語の題名と本文を扱えることを見る)。gate を止める入力と警告させる入力は、明らかに偽の文字列を組み立てる。
+# その directory の file を外す・小さな代用品に差し替えて作る。環境は PATH と LC_ALL=C と RUBYOPT=--disable-gems だけにする
+# (HOME の pattern file を読ませず、C locale でも日本語の題名と本文を扱えることを見る)。RUBYOPT は、子の Ruby が標準ライブラリ
+# だけを使うので、RubyGems の起動を省くため。配備のときと同じ RubyGems を読む起動は、最初の case
+# ("clean body is ok with the exact output") だけで見る。gate を止める入力と警告させる入力は、明らかに偽の文字列を組み立てる。
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -38,17 +40,20 @@ STYLE = "- **項目**: 確認しました。\n"
 # 明らかに偽の値。gate の「疑わしい代入」(警告) と「private key の block」(止める) に当たる形を、ここで組み立てる。
 WARNING = ["token", "=", %("POSTCHECK_ONLY_FAKE_VALUE")].join(" ") + "\n"
 BLOCKED = ["-----BEGIN ", "TEST ONLY ", "PRIVATE KEY", "-----"].join + "\n"
-ENVIRONMENT = { "PATH" => "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL" => "C" }.freeze
+# GEMS_ON は配備のときと同じ起動 (RubyGems を読む)。ほかの case は ENVIRONMENT で、子の RubyGems の起動を省く
+# (子は unsetenv_others で起動するので、RUBYOPT はこの env に入れる)。
+GEMS_ON = { "PATH" => "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL" => "C" }.freeze
+ENVIRONMENT = GEMS_ON.merge("RUBYOPT" => "--disable-gems").freeze
 
 $case = 0
 # 新しい directory に 4 つの script を置き、block で状態を作ってから post-check を起動する。[exit, stdout, stderr, dir] を返す。
-def post(args, body: CLEAN, body_name: "body.txt", dir_name: "case")
+def post(args, body: CLEAN, body_name: "body.txt", dir_name: "case", env: ENVIRONMENT)
   $case += 1
   dir = File.join(File.dirname(BASE), "#{dir_name}#{$case}")
   FileUtils.cp_r(BASE, dir)
   File.binwrite(File.join(dir, body_name), body) unless body.nil?
   yield dir if block_given?
-  out, err, status = Open3.capture3(ENVIRONMENT, File.join(dir, "personal-post-check"), *args, chdir: dir, unsetenv_others: true)
+  out, err, status = Open3.capture3(env, File.join(dir, "personal-post-check"), *args, chdir: dir, unsetenv_others: true)
   [status.exitstatus, out.force_encoding(Encoding::UTF_8), err.force_encoding(Encoding::UTF_8), dir]
 end
 
@@ -65,7 +70,8 @@ BODY = ["--body-file", "body.txt"].freeze
 PR = (BODY + ["--title", "確認 (#676)", "--marker-kind", "pr"]).freeze
 
 # ---- 通る形 (exit 0)
-s, o, e, = post(BODY)
+# この case だけは配備のときと同じく RubyGems を読んで起動し、post-check と本物の検査がその起動でも余計な出力を出さないことを見る。
+s, o, e, = post(BODY, env: GEMS_ON)
 check "clean body is ok with the exact output", s == 0 && e.empty? &&
                                                o == ["style: 0 finding(s)", "  ja-style-check: 0 finding(s) in 1 input(s)", "marker: skipped", "gate: ok", "post-check: ok"].join("\n") + "\n"
 s, o, e, = post(PR, body: "本文です。\n\nCloses #676\n")

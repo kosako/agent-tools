@@ -17,8 +17,10 @@ FileUtils.mkdir_p(BIN)
 end
 SCRIPT = File.join(BIN, "personal-session-progress")
 GATE = File.join(BIN, "personal-public-safety-gate")
+# 子の process は unsetenv_others で起動するので、RUBYOPT はこの env に入れる (shell の export は届かない)。
+# 本体と gate は標準ライブラリだけを使う。各 process の RubyGems の起動を省く。
 ENVIRONMENT = { "PATH" => "#{File.dirname(RbConfig.ruby)}:/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL" => "C", "HOME" => File.join(TMP, "home"),
-                "GIT_CONFIG_NOSYSTEM" => "1", "GIT_CONFIG_GLOBAL" => File::NULL }.freeze
+                "GIT_CONFIG_NOSYSTEM" => "1", "GIT_CONFIG_GLOBAL" => File::NULL, "RUBYOPT" => "--disable-gems" }.freeze
 FileUtils.mkdir_p(ENVIRONMENT["HOME"])
 INITIAL = { "purpose" => "調査と実装", "steps" => [{ "id" => "inspect", "title" => "規約を確かめる" }] }.freeze
 DECISION = { "id" => "place", "question" => "置き場を決める", "options" => ["作業ツリー", "別の場所"], "recommended" => 0 }.freeze

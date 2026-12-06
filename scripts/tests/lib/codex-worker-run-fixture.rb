@@ -22,6 +22,7 @@ end
 REAL_GIT = Open3.capture3("which", "git").first.strip
 ENV.keys.grep(/\A(?:GIT_|CODEX_|GH_|HERDR_|FAKE_)/).each { |k| ENV.delete(k) }
 # 短命な Ruby 子 process が多い。標準ライブラリだけなので RubyGems の起動を省く。
+# 失敗や時計を -r で注入する起動は RUBYOPT を差し替えるので、そこでも --disable-gems を前に付けて渡す。
 ENV["RUBYOPT"] = "--disable-gems"
 ENV["HOME"] = File.join(ROOT, "home")
 ENV["XDG_CONFIG_HOME"] = File.join(ROOT, "config")
@@ -56,18 +57,59 @@ end
 %w[personal-git-hook-dispatcher personal-public-safety-gate personal-git-identity-gate personal-ai-trailer-gate].each do |name|
   write_exec(File.join(DEPLOY, name), "#!/bin/sh\nexit 0\n")
 end
-ENV["FAKE_GIT_REAL"] = REAL_GIT
-ENV["FAKE_GIT_LOG"] = File.join(ROOT, "git.jsonl")
-write_exec(File.join(BIN, "git"), <<~'FAKE')
-  #!/usr/bin/env ruby
-  require "json"
-  File.open(ENV.fetch("FAKE_GIT_LOG"), "a") { |f| f.puts JSON.generate(ARGV) }
-  if ENV["FAKE_GIT_FAIL"] && ARGV.include?(ENV["FAKE_GIT_FAIL"]) && ARGV[1] == ENV["FAKE_GIT_FAIL_ROOT"]
-    warn "PRIVATE-REQUEST"
-    exit 1
+# 起動の回数が多い小さな偽の command は sh で書く (Ruby の起動を省く)。macOS の /bin/sh は bash を exec し直すので、
+# 1 回ごとに数 ms 余分にかかる。dash があれば dash を使う。
+FAKE_SHELL = File.executable?("/bin/dash") ? "/bin/dash" : "/bin/sh"
+
+# 偽の command の記録を、起動ごとの配列にして返す。記録は起動ごとに、要素の数と各要素を NUL で区切って書く形
+# (printf '%s\0' "$#" "$@")。引用符・改行・空の引数を含む値も元のとおりに戻る。
+def nul_trace(path)
+  data = File.binread(path).force_encoding(Encoding::UTF_8)
+  return [] if data.empty?
+  fields = data.split("\0", -1)
+  abort "FAIL: trace must end with NUL: #{path}" unless fields.pop == ""
+  calls = []
+  until fields.empty?
+    size = Integer(fields.shift, 10)
+    abort "FAIL: truncated trace: #{path}" if fields.size < size
+    calls << fields.shift(size)
   end
-  exec(ENV.fetch("FAKE_GIT_REAL"), *ARGV)
-FAKE
+  calls
+end
+
+ENV["FAKE_GIT_REAL"] = REAL_GIT
+ENV["FAKE_GIT_LOG"] = File.join(ROOT, "git-trace.bin")
+# 偽の git は product の git の呼び出しのたびに起動する。記録の後、FAKE_GIT_FAIL を含む呼び出しを止める。
+# 止めるのは、2 つ目の引数 (git -C <dir> の dir) が FAKE_GIT_FAIL_ROOT と一致するときだけ。2 つは組で設定する
+# (Ruby の ARGV[1] == ENV["FAKE_GIT_FAIL_ROOT"] と同じく、引数が 2 つ未満なら FAKE_GIT_FAIL_ROOT が無いときだけ一致とみなす)。
+# extra は exec の前に足す分岐 (check の test が使う)。set -e は使わない (分岐の [ ] は偽を返すのが普通)。
+def write_fake_git(extra = "")
+  write_exec(File.join(BIN, "git"), "#!#{FAKE_SHELL}\n" + <<~'HEAD' + extra + "exec \"$FAKE_GIT_REAL\" \"$@\"\n")
+    printf '%s\0' "$#" "$@" >> "$FAKE_GIT_LOG" || exit 1
+    if [ -n "${FAKE_GIT_FAIL+set}" ]; then
+      root_matches=
+      if [ "$#" -ge 2 ]; then
+        [ -n "${FAKE_GIT_FAIL_ROOT+set}" ] && [ "$2" = "$FAKE_GIT_FAIL_ROOT" ] && root_matches=1
+      else
+        [ -z "${FAKE_GIT_FAIL_ROOT+set}" ] && root_matches=1
+      fi
+      if [ -n "$root_matches" ]; then
+        for arg in "$@"; do
+          if [ "$arg" = "$FAKE_GIT_FAIL" ]; then
+            echo PRIVATE-REQUEST >&2
+            exit 1
+          fi
+        done
+      fi
+    fi
+  HEAD
+end
+write_fake_git
+
+def git_trace
+  nul_trace(ENV.fetch("FAKE_GIT_LOG"))
+end
+
 ENV["FAKE_HERDR_FILE"] = File.join(ROOT, "herdr.json")
 ENV["FAKE_HERDR_LOG"] = File.join(ROOT, "herdr.jsonl")
 write_exec(File.join(BIN, "herdr"), <<~'FAKE')
@@ -125,23 +167,32 @@ write_exec(File.join(BIN, "herdr"), <<~'FAKE')
   puts JSON.generate("result" => result)
 FAKE
 ENV["FAKE_CODEX_FILE"] = File.join(ROOT, "codex.json")
-write_exec(File.join(BIN, "codex"), <<~'FAKE')
-  #!/usr/bin/env ruby
+# preflight が launch のたびに出す 3 つの問い合わせ (--version、exec --help、features list) は sh で返す。
+# exec の形 (worker の起動) だけを、BIN の外に置いた Ruby の本体に渡す。本体は問い合わせの形を持たない。
+ENV["FAKE_CODEX_BODY"] = File.join(ROOT, "codex-body.rb")
+File.write(ENV.fetch("FAKE_CODEX_BODY"), <<~'BODY')
   require "json"
-  case ARGV
-  when ["--version"] then puts "codex-cli 0.156.0"
-  when ["exec", "--help"]
-    exit 1 if ENV["FAKE_CODEX_NO_HELP"]
-    puts '--sandbox workspace-write --config --disable --ignore-user-config --ignore-rules --output-last-message --add-dir `-`'
-  when ["features", "list"]
-    %w[apps computer_use browser_use].each { |n| puts "#{n}  stable  true" }
-  else
-    File.write(ENV.fetch("FAKE_CODEX_FILE"), JSON.generate("argv" => ARGV, "cwd" => Dir.pwd, "stdin" => STDIN.read))
-    File.write(ARGV[ARGV.index("-o") + 1], "fixture result\n")
-    puts "fixture stdout"
-    warn "fixture stderr"
-    exit ENV.fetch("FAKE_CODEX_EXIT", "0").to_i
-  end
+  File.write(ENV.fetch("FAKE_CODEX_FILE"), JSON.generate("argv" => ARGV, "cwd" => Dir.pwd, "stdin" => STDIN.read))
+  File.write(ARGV[ARGV.index("-o") + 1], "fixture result\n")
+  puts "fixture stdout"
+  warn "fixture stderr"
+  exit ENV.fetch("FAKE_CODEX_EXIT", "0").to_i
+BODY
+write_exec(File.join(BIN, "codex"), "#!#{FAKE_SHELL}\n" + <<~'FAKE')
+  if [ "$#" -eq 1 ] && [ "$1" = --version ]; then
+    printf '%s\n' 'codex-cli 0.156.0'
+    exit 0
+  fi
+  if [ "$#" -eq 2 ] && [ "$1" = exec ] && [ "$2" = --help ]; then
+    [ -n "${FAKE_CODEX_NO_HELP+set}" ] && exit 1
+    printf '%s\n' '--sandbox workspace-write --config --disable --ignore-user-config --ignore-rules --output-last-message --add-dir `-`'
+    exit 0
+  fi
+  if [ "$#" -eq 2 ] && [ "$1" = features ] && [ "$2" = list ]; then
+    printf '%s\n' 'apps  stable  true' 'computer_use  stable  true' 'browser_use  stable  true'
+    exit 0
+  fi
+  exec ruby "$FAKE_CODEX_BODY" "$@"
 FAKE
 ENV["PATH"] = BIN + File::PATH_SEPARATOR + ENV.fetch("PATH")
 ENTRY = File.join(DEPLOY, "personal-codex-worker-run")

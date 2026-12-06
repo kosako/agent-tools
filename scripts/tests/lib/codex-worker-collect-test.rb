@@ -21,11 +21,14 @@ write_exec(File.join(DEPLOY, "personal-public-safety-gate"), <<~'GATE')
   File.write(ENV.fetch("FAKE_GATE_TRACE"), "called") if ENV["FAKE_GATE_TRACE"]
   exit PublicSafetyGate.run(ARGV)
 GATE
-write_exec(File.join(BIN, "pgrep"), <<~'FAKE')
-  #!/usr/bin/env ruby
-  exit 2 if ENV["FAKE_PGREP_FAIL"]
-  puts "12345" if ENV["FAKE_PGREP_FOUND"]
-  exit(ENV["FAKE_PGREP_FOUND"] ? 0 : 1)
+# env の真偽は Ruby の ENV["X"] と同じく、空の値も設定ありとみなす (${X+set})。
+write_exec(File.join(BIN, "pgrep"), "#!#{FAKE_SHELL}\n" + <<~'FAKE')
+  [ -n "${FAKE_PGREP_FAIL+set}" ] && exit 2
+  if [ -n "${FAKE_PGREP_FOUND+set}" ]; then
+    echo 12345
+    exit 0
+  fi
+  exit 1
 FAKE
 write_exec(File.join(BIN, "ps"), "#!/bin/sh\nprintf 'ruby\\n'\n")
 RESULT = <<~TEXT.gsub(" なし。\n", " なし。 \n")
@@ -205,7 +208,7 @@ assert(!File.read(PACKET).include?("完了を確かめていない結果"), "N07
 assert(!File.read(PACKET).match?(/^run:/) && !File.read(PACKET).match?(/^tab:/), "record moved")
 assert(File.read(File.join(run, "pane.log")) == "PRIVATE-PANE\n", "raw pane log retained")
 assert(events.none? { |e| e.first(2) == %w[pane wait-output] }, "completed run does not wait")
-trace = File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |line| JSON.parse(line) }
+trace = git_trace
 assert(trace.none? { |a| a.include?("fetch") }, "collection never fetches")
 
 # The reused branch does not fetch main's newly advanced tip on a correction round.
@@ -217,7 +220,7 @@ finish(round_run, round.fetch("nonce"))
 File.write(ENV.fetch("FAKE_GIT_LOG"), "")
 result = invoke("collect")
 assert(result["status"] == "DONE" && result["commits_this_run"] == 1, "correction round collected after main advanced")
-trace = File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |line| JSON.parse(line) }
+trace = git_trace
 assert(trace.none? { |a| a.include?("fetch") }, "correction collection never fetches")
 [record.reject { |k, _v| k == "start_head" }, record.merge("start_head" => "f" * 40)].each do |old_record|
   finish(run, nonce)
@@ -420,7 +423,7 @@ config = File.binread(config_path)
   File.binwrite(config_path, config + "\n# changed\n")
   File.write(ENV.fetch("FAKE_GIT_LOG"), "")
   failure("collect", "clone", "snapshot-mismatch")
-  trace = File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |line| JSON.parse(line) }
+  trace = git_trace
   assert(trace.none? { |a| a.include?(CLONE) }, "no clone git after mismatched snapshot")
   assert(!File.zero?(File.join(run, "snapshot-verify.txt")), "snapshot stderr saved")
   File.binwrite(config_path, config)
@@ -501,7 +504,7 @@ File.write(fault, <<~'CODE')
 CODE
 %w[unstaged tar].each do |step|
   finish(run, nonce, RESULT, 17)
-  result = failure("collect", "clone", "backup", { "RUBYOPT" => "-r#{fault}", "FAKE_BACKUP_FAIL" => step })
+  result = failure("collect", "clone", "backup", { "RUBYOPT" => "--disable-gems -r#{fault}", "FAKE_BACKUP_FAIL" => step })
   assert(result["backup_step"] == (step == "tar" ? "untracked" : step), "specific backup step")
 end
 
@@ -536,7 +539,7 @@ reset_herdr(state)
 File.binwrite(config_path, config + "\n# changed\n")
 File.write(ENV.fetch("FAKE_GIT_LOG"), "")
 failure("retry-empty", "clone", "snapshot-mismatch")
-trace = File.readlines(ENV.fetch("FAKE_GIT_LOG")).map { |line| JSON.parse(line) }
+trace = git_trace
 assert(trace.none? { |a| a.include?(CLONE) }, "retry verifies before clone git")
 File.binwrite(config_path, config)
 failure("retry-empty", "preflight", "preflight", { "FAKE_CODEX_NO_HELP" => "1" })
@@ -612,7 +615,7 @@ File.write(clock, <<~'CODE')
 CODE
 finish(run, nonce)
 File.unlink(File.join(run, "done.txt"))
-result = invoke("collect", 0, { "RUBYOPT" => "-r#{clock}", "FAKE_SLEEP_DONE" => run })
+result = invoke("collect", 0, { "RUBYOPT" => "--disable-gems -r#{clock}", "FAKE_SLEEP_DONE" => run })
 assert(result["status"] == "DONE", "exit observation allows done publication before stopping")
 state = JSON.parse(File.read(ENV.fetch("FAKE_HERDR_FILE")))
 state["running"] = ["p1"]
@@ -625,7 +628,7 @@ reset_herdr(state)
   reset_herdr(state)
   sleep_log = File.join(ROOT, "sleep.log")
   File.write(sleep_log, "")
-  result = invoke("collect", 3, { "RUBYOPT" => "-r#{clock}", "FAKE_SLEEP_LOG" => sleep_log }.merge(env), ["--wait-minutes", "1"])
+  result = invoke("collect", 3, { "RUBYOPT" => "--disable-gems -r#{clock}", "FAKE_SLEEP_LOG" => sleep_log }.merge(env), ["--wait-minutes", "1"])
   assert(result["status"] == "RUNNING" && result["elapsed_minutes"] >= 1 && result["pane_id"] == "p1", "running cap")
   assert(!result["packet"]["written"] && File.binread(PACKET) == before, "running retains packet")
   assert(!result.key?("blocked_at"), "RUNNING has no blocked_at")
