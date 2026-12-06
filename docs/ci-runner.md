@@ -432,9 +432,11 @@ runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","linux"
   (残った container は、`cleanup` が止める)。
 
 T3〜T8・T10・T12〜T14 は、期限を 7 秒・あきらめを 3 秒・止め直しの間を 3 秒にした `once` を、返らない偽の gh と docker で流します
-(helper は差し替えない)。T1 は短い上限で、container を待つ helper を直接呼びます。想定外の例外 (T2) は helper の差し替えで起こし、T9 はその後の
-出力も失敗させて、出力より先に container を止めることを見ます。T11 は、止める段の例外と返らない DELETE を重ね、`once` の
-終わりに gh の process が残らないことを見ます。T15 と T16 は、docker の client だけが終わった後の例外 (名前で止める段、`docker ps`) で、名前で止めることを見ます。M27 は、
+(helper は差し替えない)。T8 だけは期限を 10 秒・あきらめを 4 秒にします。止めた POST の gh が KILL までの猶予の 5 秒を使い切った後に、
+一覧の gh が期限のうちに起動して返らない所まで進む残りを、CI の負荷でも残すためです。T1 は短い上限で、container を待つ helper を
+直接呼びます。想定外の例外 (T2) は helper の差し替えで起こし、T9 はその後の出力も失敗させて、出力より先に container を止める
+ことを見ます。T11 は、止める段の例外と返らない DELETE を重ね、`once` の終わりに gh の process が残らないことを見ます。T15 と
+T16 は、docker の client だけが終わった後の例外 (名前で止める段、`docker ps`) で、名前で止めることを見ます。M27 は、
 記録を書いた直後に自分へ TERM を送り、gh の POST を起動せずに記録を外すことを見ます。M28 は、確かめた後・起動の前に TERM を
 入れ、記録が残ることと、止めた POST が後から効いた形 (test が登録を置く) でも `cleanup` が消せることを見ます。偽の子が
 狙った状態まで進んだことは、時間でなく記録で確かめます。
@@ -480,7 +482,8 @@ exit code (と、自分への KILL、TERM の無視) で終わり、起動・TER
   消えるとき (A-E29)。
 
 持ち主の居ない記録の container を止める形 (#803 の PR B) は、B-E… の case が見ます (ID は PR B の期待値の表と同じ)。止める期限を
-5 秒、確かめ直しの間を 1 秒に縮めた `cleanup` を流します。
+5 秒、確かめ直しの間を 1 秒に縮めた `cleanup` を流します。B-E13 だけは止める期限を 6 秒にします。2 回目の試しで docker stop と
+kill の両方を呼ぶ残り (2 秒以上) を、CI の負荷でも残すためです。
 
 - KILL で落ちた `once` の container を止め、止まったと確かめてから登録を消して記録を外すこと (A-E10・E28)。止めた後の
   `docker ps` が DELETE より前にあること (E28)。動いている `once` の container には触れないこと (B-E25)。

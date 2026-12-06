@@ -589,7 +589,7 @@ wait_bg
 # - 偽の GitHub に agent-tools-ci- の runner が残っていれば、その名前の記録も残っている
 # - 偽の docker に動いている container が残っていれば、その名前の記録も残っている
 # - 偽の gh と docker の process が残っていない
-# - TERM を送った case では、once が期限のうちに戻った (検知 + 60 秒。期限を短くした case は 7 秒。余裕を 3 秒ほど)
+# - TERM を送った case では、once が期限のうちに戻った (検知 + 60 秒。期限を短くした case は 7 秒、T8 は 10 秒。余裕を 3 秒ほど)
 # - そのあと、全部を成功にし、記録を 10 分より前に作ったことにして cleanup を流すと、runner も記録も container も残らない
 #   (残った container は cleanup が止める。#803 の PR B)
 invariant() { # $1=case
@@ -629,7 +629,8 @@ converge() { # $1=case
 now_s() { ruby -e 'print Process.clock_gettime(Process::CLOCK_MONOTONIC)'; }
 # case を流す。$1=case 名  $2=TERM の時機 (none / post / running)  $3=遅れて効く偽の子を待つ秒
 # short=1 なら期限を 7 秒にして流す。TERM を送った時刻を $sent に残す。late_list があれば、待つ所まで進んだ後に一覧の
-# 結果をそれに替える (起動の前の一覧は成功させ、後片付けの一覧だけを返らなくする case 用)
+# 結果をそれに替える (起動の前の一覧は成功させ、後片付けの一覧だけを返らなくする case 用)。short_limit があれば、short=1 の
+# ときの TERM から戻るまでの上限をそれに替える (main_script で期限を別の値にした case 用。既定は 7 + 3.5 秒)
 run_case() {
   case $2 in
     none) run once kosako/prism ;;
@@ -641,7 +642,7 @@ run_case() {
       kill -TERM "$bg"
       wait_bg
       limit=63
-      [ "${short:-0}" = 1 ] && limit=10.5
+      [ "${short:-0}" = 1 ] && limit=${short_limit:-10.5}
       ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
         abort "#{ARGV[2]}: once must return within the deadline after TERM (took #{took.round(1)}s)" unless took < ARGV[1].to_f' \
         -- "$sent" "$limit" "$1" || fail "$1: deadline"
@@ -911,7 +912,7 @@ run_case M21 running
 reached M21 "gh:DELETE-MODE fail" docker:stop
 converge M21
 
-# 期限を 7 秒にした once (返らない gh と docker を、本物の偽の子で置く。helper は差し替えない)
+# 期限を 7 秒にした once (返らない gh と docker を、本物の偽の子で置く。helper は差し替えない。T8 だけは期限を 10 秒にする)
 short=1
 # T3: 動いている間に TERM、一覧が返らない -> container は登録の削除を待たずにすぐ止め、once は期限のうちに戻る
 reset
@@ -970,12 +971,23 @@ late_list=
 rm -f "$tmp/gh/ignore-term"
 reached T7 "gh:LIST-HANG" "gh:IGNORE-TERM" docker:stop
 converge T7
-# T8: 作る段で TERM、一覧が返らず、gh が TERM を無視する -> TERM から KILL までの猶予も期限の残りで切り、期限のうちに戻る
+# T8: 作る段で TERM、一覧が返らず、gh が TERM を無視する -> TERM から KILL までの猶予も期限の残りで切り、期限のうちに戻る。
+# T8 だけは、期限を 10 秒・あきらめを 4 秒にして流す (#910 の前の値。container を起動しないので、あきらめと止め直しの間は
+# 使わない)。止めた POST の gh は TERM を無視するので、KILL までの猶予 (5 秒) を使い切る。その後の一覧の gh が、期限の残りの
+# うちに起動して返らない所 (LIST-HANG) まで進むには、期限 7 秒では約 2 秒しか残らず、CI の負荷で起動が遅れると届かない。
+# 期限 10 秒なら約 5 秒残る。戻るまでの上限は、ほかと同じく期限 + 3.5 秒 (一覧の gh の猶予を期限の残りで切らないと、
+# 期限 + 5 秒の後まで戻らないので落ちる)
 reset
 printf 'hang\n' > "$tmp/gh/mode-post"
 printf 'hang\n' > "$tmp/gh/mode-list"
 touch "$tmp/gh/ignore-term"
+main_script='load ARGV.shift
+{ STOP_GIVE_UP_SECONDS: 10, ABANDON_SECONDS: 4 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
+exit CiRunner.main(ARGV)'
+short_limit=13.5
 run_case T8 post
+main_script=
+short_limit=
 [ "$rc" -eq 1 ] || fail "T8: expected exit 1, got $rc"
 [ -n "$(ls "$state" | grep '\.json$' || true)" ] || fail "T8: the record must be kept"
 rm -f "$tmp/gh/ignore-term"
@@ -1785,15 +1797,18 @@ ruby -e '
 # ---- 持ち主の居ない記録の container を止める (#803 の PR B) ------------------------------------------------------------
 # case の ID は、#803 の PR B の期待値の表 (B-E01〜B-E30) と同じ番号。cleanup は、lock を取れた記録 (記録を書いた once が居ない)
 # の container が動いていれば止め、止まったと docker ps で確かめてから後片付けをする。止める期限は、記録ごとに止め始めてから
-# 60 秒。ここでは 5 秒、確かめ直しの間を 1 秒に縮めた cleanup を流す (load して定数を替える)。
+# 60 秒。ここでは 5 秒、確かめ直しの間を 1 秒に縮めた cleanup を流す (load して定数を替える)。cleanup_give_up があれば、
+# 止める期限をそれに替える (B-E13 は 6 秒)。
 n3=agent-tools-ci-0000000000000003
 short_cleanup='load ARGV.shift
-{ STOP_GIVE_UP_SECONDS: 5, STOP_RETRY_SECONDS: 1 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
+give_up = Integer(ARGV.shift)
+{ STOP_GIVE_UP_SECONDS: give_up, STOP_RETRY_SECONDS: 1 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
 exit CiRunner.main(ARGV)'
 run_short_cleanup() {
   rc=0
   env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" \
-    GH_REPO= GH_HOST= "$real_ruby" -e "$short_cleanup" -- "$src" cleanup > "$tmp/out" 2> "$tmp/err" < /dev/null || rc=$?
+    GH_REPO= GH_HOST= "$real_ruby" -e "$short_cleanup" -- "$src" "${cleanup_give_up:-5}" cleanup \
+    > "$tmp/out" 2> "$tmp/err" < /dev/null || rc=$?
 }
 # 背景で cleanup を流す (本物の定数)。出力は $tmp/out-first、pid は $first
 start_cleanup() {
@@ -1895,14 +1910,17 @@ reached B-E12 docker:stop docker:kill
 invariant B-E12
 # B-E13: stop も kill も効かない -> 期限で止めるのをやめ、登録は消し、記録を残して exit 1。期限まで止め直す。
 # 期限の残りが 2 秒を切った試しは、docker stop の猶予が 1 秒未満になるので kill だけになる。stop と kill の 4 回に届くには、
-# 2 回目の試しを残り 2 秒以上のうちに始める (期限 5 秒では、1 回目の試しの偽の docker の 3 つの起動 (stop・kill・ps) に、1 秒の
-# 間を除いて約 2 秒を使える)
+# 2 回目の試しを残り 2 秒以上のうちに始める。B-E13 だけは止める期限を 6 秒 (#910 の前の値) にし、1 回目の試しの偽の docker の
+# 3 つの起動 (stop・kill・ps) に、1 秒の間を除いて約 3 秒を残す (期限 5 秒では約 2 秒で、CI の負荷で起動が遅れると 4 回に
+# 届かない)。上限は、ほかの cleanup の case と同じく期限 + 4 秒
 reset
 orphan "$n1" 7
 printf '99\n' > "$tmp/docker/stop-fail"
 t0=$(now_s)
+cleanup_give_up=6
 run_short_cleanup
-took_under B-E13 "$t0" 9
+cleanup_give_up=
+took_under B-E13 "$t0" 10
 expect_rc 1 B-E13
 out_has B-E13 "$(unconfirmed_line "$n1")"
 out_has B-E13 "$(maybe_alive_line "$n1")"
