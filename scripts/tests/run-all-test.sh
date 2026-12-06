@@ -258,7 +258,7 @@ alone_lines = lambda do |text, alone, limit|
   [most, bad]
 end
 # 行の順の判定 (題材の速さによらない)。誤った runner の対照は、これだけで落ちることを見る。
-# - together (l b d a c、--jobs 4): l、b、d の順に始まり、b と d の後に l が終わる (この組が、pool より長く走る LANE を
+# - together (l b d a c、--jobs 3。CI と同じ並べ数): l、b、d の順に始まり、b と d の後に l が終わる (この組が、pool より長く走る LANE を
 #   見ていること)。その後に a と c が名前の順にそろって始まる。ALONE は 2 本が同時に走り、ほかの test とは重ならない。
 together = lambda do |code, text|
   e = events.call(text)
@@ -279,7 +279,7 @@ capped = lambda do |code, text|
     alone_lines.call(text, table3, 2) == [2, []]
 end
 configs = {
-  together: [%w[a b c d l], 4, table, lane, together],
+  together: [%w[a b c d l], 3, table, lane, together],
   apart: [%w[a c], 1, table, {}, apart],
   capped: [%w[a c e], 4, table3, {}, capped],
 }
@@ -334,6 +334,7 @@ in_one_drain = lambda do |runner|
 end
 wrongs = [
   ["one at a time", :together, alone_limit.call(-> { 1 })],
+  ["two only from --jobs 4", :together, alone_limit.call(-> { @jobs >= 4 ? RunAll::ALONE_JOBS : 1 })],
   ["three at once", :capped, alone_limit.call(-> { 3 })],
   ["with --jobs as the cap", :capped, alone_limit.call(-> { @jobs })],
   ["with the length of the table as the cap", :capped, alone_limit.call(-> { [@jobs, @alone.length].min })],
