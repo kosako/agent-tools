@@ -1,7 +1,7 @@
 #!/bin/sh
 # scripts/tests/ の sync / status / doctor / setup の呼び出しが --opencode-home を渡していることの
 # 静的な検査 (#295)。読み取りの call site (status / doctor) は canary
-# (scripts/tests/lib/opencode-home-canary.sh、書き込みの検出) では捕まらないので、ここで守る。
+# (scripts/tests/opencode-home-canary-test.sh、書き込みの検出) では捕まらないので、ここで守る。
 #
 # 判定: 行末 \ の継続行をつないだ 1 行のうち、sync / status / doctor / setup の呼び出しの token
 # ("$sync" / "$status_sh" / "$doctor" / "$setup" か <name>.sh の file 名) を含む行は、すべて

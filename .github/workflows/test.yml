@@ -100,12 +100,6 @@ jobs:
           trap 'rm -f "$fragment"' EXIT
           ruby scripts/tests/lib/run-all.rb --jobs 3
 
-      # 偽の HOME の下に置いた canary で、書き込み経路を持つ suite (sync / setup / root-default)
-      # が実物の ~/.config/opencode を触らないことを確かめる (#295)。tests/lib/ は上の runner に
-      # 乗らないので別 step で呼ぶ。
-      - name: Run opencode home canary
-        run: scripts/tests/lib/opencode-home-canary.sh
-
       - name: Check repository assets
         run: |
           scripts/check-manifests.sh
