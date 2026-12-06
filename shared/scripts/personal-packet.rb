@@ -743,8 +743,8 @@ module Packet
                                comment["body"].is_a?(String) }
           raise Error, "#{READER_NAME} の comment の形が読めません"
         end
-        # gh が返した本文だけを照合用にそろえる。投稿する text と packet はそのまま保つ。
-        comments = comments.map { |comment| comment.merge("body" => normalized_publish_body(comment["body"])) }
+        # CR LF だけをそろえて写しの形を検査する。末尾の改行は本文の比較時だけ無視する。
+        comments = comments.map { |comment| comment.merge("body" => comment["body"].gsub("\r\n", "\n")) }
         current_marker = "#{marker(issue, at)}\n"
         if comments.any? { |comment| comment.is_a?(Hash) && comment["author_trust"] == "self" &&
                             comment["body"].is_a?(String) && comment["body"].lines.first == current_marker &&
@@ -752,7 +752,8 @@ module Packet
           raise Error, "今回の写しの形が読めません"
         end
         expected_body = normalized_publish_body(text)
-        if comments.any? { |comment| published_copy(comment, front.issue) && comment["body"] == expected_body }
+        if comments.any? { |comment| published_copy(comment, front.issue) &&
+                             normalized_publish_body(comment["body"]) == expected_body }
           url = ""
           verified_after_failure = true
         else

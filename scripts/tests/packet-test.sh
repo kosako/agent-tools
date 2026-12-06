@@ -921,6 +921,10 @@ when "different_middle"
   comments = [{ "author_trust" => "self", "body" => body.sub("NEW-SECTION-LINE", "NEW-SECTIOX-LINE") }]
 when "malformed"
   comments = [{ "author_trust" => "self", "body" => body + "## unexpected\n" }]
+when "marker_only"
+  comments = [{ "author_trust" => "self", "body" => body.lines.first }]
+when "crlf_marker_only"
+  comments = [{ "author_trust" => "self", "body" => body.lines.first.gsub("\n", "\r\n") }]
 when "bad_item" then comments = [nil]
 else comments = [{ "author_trust" => "self", "body" => body }]
 end
@@ -992,7 +996,7 @@ echo "$out" | grep -q '^published: https://example.invalid/comment/1$' || fail "
 echo 1 > "$gh_rc"
 
 # B04, B05, B08: 読めない場合は一時 file を残し、再実行を止める。
-for mode in read_fail shape bad_item malformed; do
+for mode in read_fail shape bad_item malformed marker_only crlf_marker_only; do
   cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
   echo "$mode" > "$reader_mode"
   calls=$(gh_calls)
@@ -1002,7 +1006,7 @@ for mode in read_fail shape bad_item malformed; do
   set -e
   [ "$rc" -eq 2 ] || fail "B04/B08 ($mode): exit 2 expected: $out"
   echo "$out" | grep -q 'Issue のコメントを人が見て' || fail "B04/B08 ($mode): manual instructions: $out"
-  if [ "$mode" = malformed ]; then
+  if [ "$mode" = malformed ] || [ "$mode" = marker_only ] || [ "$mode" = crlf_marker_only ]; then
     echo "$out" | grep -q '今回の写しの形が読めません' || fail "R10: malformed copy reason changed: $out"
   fi
   echo "$out" | grep -q 'を消してから再実行' || fail "B04/B08 ($mode): deletion instruction: $out"

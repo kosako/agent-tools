@@ -14,11 +14,12 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 # #869 で、gh の応答を失った投稿を Issue の写しで確かめる処理を追加した。
 # #901 で、投稿失敗後の再照合を時刻一致から本文一致へ変えた。
+# #901 の修正 round 1 で、壊れた写しの検査では末尾改行を残すようにした。
 # #855 で、run-start 時の担当変更と結果への記録を追加した。
 # #871 で、最新の写しや marker 日時が読めない pull を停止させた。
 review:
   human_review: approved
-  approved_build_id: sha256:08a0a8269dc2af0ecc76f950c0edddbf283376489c5769f729228a58ef1b78d8
+  approved_build_id: sha256:84e2acdcec42406a875f33b4d917cd4ebc93e16a294f9d87440840cb3760742e
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-packet.rb
