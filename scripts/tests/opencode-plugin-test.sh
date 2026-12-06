@@ -36,7 +36,7 @@ self_uid=
 default_pid=
 no_detect_pid=
 
-# 中断の後片付けで止める、test が起動した process を「pid pgid」の行で出す。目印は 2 つある。argv に $tmp の下の
+# 中断の後片付けで止める、test が起動した process を「pid pgid 種別」の行で出す。目印は 2 つある。argv に $tmp の下の
 # path を持つこと (node の pass、plugin が起動した題材の script、node の spawnSync の子) と、cwd が $tmp の下にある
 # こと (題材の script が起動した sleep など。plugin は ctx の directory を cwd に渡す)。cwd で見つけたいのは、親も
 # group の leader も先に終わった子 (P8 の猶予の間の、TERM を無視する子など。ppid は 1 になり、argv に目印が無い)。
@@ -45,6 +45,11 @@ no_detect_pid=
 # process group の member をたどって足す。自分の group はたどらない (node の pass と spawnSync の子は argv の目印と
 # 親子で見つかる。group には親の process も居うる)。自分と祖先、zombie は出さない。$tmp は awk に環境で渡す (argv
 # に置くと、走査する awk 自身が目印を持つ)。
+# 種別は check か - にする。check は、safe-run が check を起動するときに作った process group の member。見つけた
+# process のうち、実行した script (argv の 1 語目か 2 語目) の名前がちょうど personal-safe-run のものを safe-run と
+# する。safe-run の子で、group が safe-run の group と違えば、その group を check の group とする (safe-run は check を
+# 新しい group の leader として起動する)。この子は、回収前の zombie でもよい (leader が先に終わり、TERM を無視する子
+# が group に残る形も止めるため)。check の名前は見ない。
 leftover_processes() {
   lp_ps=$(ps -A -ww -o pid= -o ppid= -o pgid= -o uid= -o etime= -o stat= -o command= 2>/dev/null) || lp_ps=
   # etime は [[dd-]hh:]mm:ss で、秒に切り捨てた値。自分の値に 1 秒の余裕を足して比べる。
@@ -81,10 +86,14 @@ leftover_processes() {
       next
     }
     $1 == "P" && NF >= 8 {
+      # zombie (回収前の check の leader) も、safe-run の子として group を見るので、親と group は持つ。
+      zppid[$2 ""] = $3 ""; zpgid[$2 ""] = $4 ""
       if ($7 ~ /Z/) next
       p = $2 ""; ppid[p] = $3 ""; pgid[p] = $4 ""; order[++np] = p
       c = $0; sub(/^P[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]*/, "", c)
       if (index(c, t) || index(c, rs) || (p in cwd)) mark[p] = 1
+      split(c, w, /[ \t]+/)
+      if (w[1] ~ /(^|\/)personal-safe-run$/ || w[2] ~ /(^|\/)personal-safe-run$/) sr[p] = 1
     }
     END {
       if (bad) exit
@@ -99,14 +108,15 @@ leftover_processes() {
           if ((ppid[p] in mark) || (pgid[p] in grp)) { mark[p] = 1; added = 1 }
         }
       } while (added)
-      for (p in mark) print p, pgid[p]
+      for (p in zppid) if ((zppid[p] in sr) && (zppid[p] in mark) && zpgid[p] != pgid[zppid[p]]) cg[zpgid[p]] = 1
+      for (p in mark) print p, pgid[p], ((pgid[p] in cg) ? "check" : "-")
     }'
 }
 
 # leftover_processes の行 ($2) の process に signal ($1) を送る。自分の group 以外は group にも送る (走査の後に
 # fork した子も止める)。自分の group が分からないときは、group には送らない。
 signal_leftovers() {
-  printf '%s\n' "$2" | while read -r sl_pid sl_pgid; do
+  printf '%s\n' "$2" | while read -r sl_pid sl_pgid _; do
     [ -n "$sl_pid" ] || continue
     kill -s "$1" "$sl_pid" 2>/dev/null || :
     if [ -n "$self_pgid" ] && [ -n "$sl_pgid" ] && [ "$sl_pgid" != "$self_pgid" ] && [ "$sl_pgid" -gt 1 ]; then
@@ -115,13 +125,11 @@ signal_leftovers() {
   done
 }
 
-# leftover_processes の行 ($1) の process が消えるか、猶予が切れるまで、0.05 秒ごとに kill -0 で見る (走査より
-# 軽く、消えたらすぐ分かる)。猶予は、猶予の時計 ($cl_timer) が終わるまで。ただし時計が先に終わっても、$2 回の
-# 0.05 秒の待ちは待つ (下限)。node の pass は数えない (KILL してあり、回収するまで zombie で残る)。
-# すべて消えたら 0、猶予が切れたら 1 を返す。
+# leftover_processes の行 ($1) の process がすべて消えるか、$2 の pid (時計か猶予の sleep) が終わるまで、0.05 秒
+# ごとに kill -0 で見る (走査より軽く、消えたらすぐ分かる)。node の pass は数えない (KILL してあり、回収するまで
+# zombie で残る)。すべて消えたら 0、先に $2 が終わったら 1 を返す。
 wait_leftovers() {
   wl_pids=$(printf '%s\n' "$1" | cut -d ' ' -f 1)
-  wl_min=$2
   while :; do
     wl_alive=
     for wl_pid in $wl_pids; do
@@ -132,64 +140,85 @@ wait_leftovers() {
       fi
     done
     [ -n "$wl_alive" ] || return 0
-    [ "$wl_min" -gt 0 ] || kill -0 "$cl_timer" 2>/dev/null || return 1
+    kill -0 "$2" 2>/dev/null || return 1
     sleep 0.05
-    wl_min=$((wl_min - 1))
   done
 }
 
-# 中断で抜けるとき (node の 2 つの pass を待ち終える前) だけ、pass と、pass が起動した process (plugin が別の
-# process group で起動した題材の script とその子を含む) を止め、消えるのを待ってから、そこまでの log を出す (どの
-# case で止まったかを残すため)。fail で抜けるときは両方を待ち終えて pid を消してあるので、止めない。
-# 外の runner (run-all と safe-run) は TERM から 2 秒で group に KILL を送るので、その前に終える。
-# 1. 後片付けの間に届く signal は無視する (2 回目の INT で後片付けが途中で切れないように)。猶予の時計として
-#    1 秒の sleep を起動する (この sh の子で目印を持たないので、走査には入らない)。
-# 2. pass を STOP する (題材を新しく起動させず、親子のつながりを走査まで保つ)。
-# 3. 走査して見つけた process を止めることを、走査が何も見つけなくなるまで繰り返す (上限つき)。時計が動いている
-#    間は TERM を送り、送った process が消えるのを待つ (実物の hook は TERM で check を止め、自分の一時 dir を消して
-#    から終わる)。最初の走査で見つけた process には、時計が終わっていても TERM を送る。このときは、時計が先に
-#    終わっても、0.05 秒の待ちを 4 回 (約 0.2 秒) は待つ。待っても残る process には KILL を送る。時計が終わった
-#    後の走査で初めて見つけた process には、TERM を送らずに KILL を送る。pass 自身は、1 回目の走査の結果によらず
-#    KILL する (STOP のまま残すと、下の wait が終わらない)。
-#    時計を後片付けの始めから数えるのは、後片付け全体を外の runner の 2 秒に収めるため。そのため、最初の走査が
-#    遅いほど hook の猶予は縮む。最初の TERM が後片付けの始めから 0.8 秒より後になると、猶予は下限の約 0.2 秒に
-#    なる。手元の計測 (走査は 1 回約 0.1 秒) では、猶予は最初の TERM から約 0.9 秒で、hook は TERM から 0.2 秒
-#    以内に消えた。猶予が切れた後の KILL、確認の走査、log と $tmp の削除は約 0.3 秒で、signal から sh が終わる
-#    までは長くて約 1.5 秒だった。後片付けが猶予より長い hook (TERM を無視する check を safe-run が 2 秒待つ
-#    ときなど) は、外の 2 秒に収めるために KILL する。
-# 4. 時計を止めて回収し、pass を回収し、log を出して、$tmp を消す。
+# 中断で抜けるとき (node の 2 つの pass を待ち終える前) だけ、pass と、pass が起動した process を止めてから、そこ
+# までの log を出す (どの case で止まったかを残すため)。pass が起動した process には、plugin が別の process group
+# で起動した題材の script とその子、hook、hook が起動した safe-run と check が入る。fail で抜けるときは両方を待ち
+# 終えて pid を消してあるので、止めない。
+#
+# 保証すること。
+# - 後片付けの後に、leftover_processes が見つける process は残らない。最後は KILL を送り、走査が何も見つけなく
+#   なるまで繰り返す。KILL でも消えない process が 20 回の後も残るときは、その pid を stderr に出す。
+# - $tmp は最後に消す。外の KILL で後片付けが途中で切れたときだけは消えない。
+# - 外の runner (run-all と safe-run) は TERM から 2 秒で group に KILL を送るので、後片付けはその前に終える。
+#   待ちは、時計 (後片付けの始めに起動する 1 秒の sleep) か猶予 (最初の TERM の後に起動する 0.3 秒の sleep) で
+#   打ち切る。後片付けの長さは、1 秒と「走査 2 回と猶予の和」の長い方に、時計の後の KILL の繰り返し (普段は
+#   走査 2 回と 0.1 秒) と、log の出力と $tmp の削除を足したもの。走査の長さは machine の混み方で変わる。
+#   手元では、走査は 1 回約 0.1 秒で、signal から sh が終わるまでは、時計まで待つ形 (P8 の TERM を無視する子)
+#   でも約 1.4 秒だった。
+# - hook の一時 dir (personal-hook-check-*) は、次の 3 つがそろえば消える。1 つ目は、hook が最初の走査で見つかる
+#   こと (pass を STOP してから走査するので、それまでに起動した hook は見つかる)。2 つ目は、hook が TERM で後片付け
+#   を始めること (実物の hook は TERM を捕まえ、safe-run に TERM を送り、safe-run が終わってから一時 dir を消す)。
+#   3 つ目は、猶予の後に check を KILL してから、時計が終わるまでに hook が終わること。safe-run は check の group
+#   が空になるとすぐ終わる。手元では、check が消えてから hook が消えるまで約 0.1 秒で、hook は signal から約
+#   0.7 秒で消えた。
+# 限界。hook 自身が TERM を無視するときと、走査が遅くて時計の内に hook が終わらないときは、hook を KILL するので、
+# 一時 dir は残りうる (外の 2 秒を優先する)。中断では check に猶予の 0.3 秒しか渡さず、safe-run の 2 秒は待たない
+# ので、check 自身の後片付けは途中で切れうる。KILL でも消えない process が残ると、5. の繰り返しは 2 秒を超える。
+# そのときは外の KILL が後片付けを途中で切りうるので、残った pid の出力と $tmp の削除は行われないことがある。
+#
+# 手順。
+# 1. 後片付けの間に届く signal は無視する (2 回目の INT で後片付けが途中で切れないように)。時計を起動する。時計と
+#    猶予の sleep は、この sh の子で目印を持たないので、走査には入らない。
+# 2. pass を STOP してから走査し (題材を新しく起動させず、親子のつながりを走査まで保つ)、pass を KILL する
+#    (STOP のまま残すと、下の wait が終わらない)。
+# 3. 見つけた process に TERM を送り、消えるのを猶予の間待つ。TERM で終わる check と、それを待つ hook は、ここで
+#    消える (手元では、TERM から約 0.15 秒)。猶予の 0.3 秒は、これに余裕を足した長さ。走査 2 回と 4. の hook の
+#    終わりを足しても、時計の 1 秒に収まる。
+# 4. 残っていれば走査し直し、check を KILL する (最初の走査の後に起動した check も止めるため、走査し直す)。hook
+#    と safe-run が消えるのを、時計が終わるまで待つ。
+# 5. 走査して見つけた process に KILL を送ることを、走査が何も見つけなくなるまで繰り返す (20 回まで)。
+# 6. 時計と猶予を止めて回収し、pass を回収し、log を出して、$tmp を消す。
 cleanup() {
   if [ -n "$default_pid$no_detect_pid" ]; then
     trap '' HUP INT TERM
     sleep 1 &
-    cl_timer=$!
+    cl_clock=$!
     for cl_pid in $default_pid $no_detect_pid; do kill -STOP "$cl_pid" 2>/dev/null || :; done
+    cl_found=$(leftover_processes) || cl_found=
+    for cl_pid in $default_pid $no_detect_pid; do kill -KILL "$cl_pid" 2>/dev/null || :; done
+    cl_grace=
+    if [ -n "$cl_found" ]; then
+      signal_leftovers TERM "$cl_found"
+      sleep 0.3 &
+      cl_grace=$!
+      if ! wait_leftovers "$cl_found" "$cl_grace"; then
+        cl_found=$(leftover_processes) || cl_found=
+        signal_leftovers KILL "$(printf '%s\n' "$cl_found" | awk '$3 == "check"')"
+        wait_leftovers "$cl_found" "$cl_clock" || :
+      fi
+    fi
     cl_round=0
-    # 最初の TERM の後に、時計が終わっていても待つ回数 (wait_leftovers の下限)。2 回目からの TERM には付けない。
-    cl_floor=4
     while :; do
       cl_found=$(leftover_processes) || cl_found=
-      if [ "$cl_round" -eq 0 ]; then
-        for cl_pid in $default_pid $no_detect_pid; do kill -KILL "$cl_pid" 2>/dev/null || :; done
-      fi
       [ -n "$cl_found" ] || break
       cl_round=$((cl_round + 1))
       if [ "$cl_round" -gt 20 ]; then
         echo "interrupted; processes of the test are still running: $(printf '%s\n' "$cl_found" | cut -d ' ' -f 1 | tr '\n' ' ')" >&2
         break
       fi
-      if [ "$cl_floor" -gt 0 ] || kill -0 "$cl_timer" 2>/dev/null; then
-        signal_leftovers TERM "$cl_found"
-        cl_min=$cl_floor
-        cl_floor=0
-        if wait_leftovers "$cl_found" "$cl_min"; then continue; fi
-      fi
       signal_leftovers KILL "$cl_found"
       sleep 0.1
     done
-    # 時計は TERM を無視する (上の trap を継ぐ) ので KILL で止める。
-    kill -KILL "$cl_timer" 2>/dev/null || :
-    wait "$cl_timer" 2>/dev/null || :
+    # 時計と猶予は TERM を無視する (上の trap を継ぐ) ので KILL で止める。
+    for cl_pid in $cl_clock $cl_grace; do
+      kill -KILL "$cl_pid" 2>/dev/null || :
+      wait "$cl_pid" 2>/dev/null || :
+    done
     for cl_pid in $default_pid $no_detect_pid; do wait "$cl_pid" 2>/dev/null || :; done
     for cl_log in "$tmp/node-default.log" "$tmp/node-no-detect.log"; do
       if [ -f "$cl_log" ]; then
