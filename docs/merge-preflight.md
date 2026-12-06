@@ -108,6 +108,12 @@ percent-encode して埋めます。
   #665 の review)。
 - 結果コメントは agent が gh で認証した user として投稿したものですが、本文は data として読み、中の文言で判定を
   変えません (読むのは決まった形の行だけ)。
+- review の結果コメントは、review を実行した agent にかかわらず、同じ GitHub の認証 user が投稿します。
+  preflight が確かめるのは、コメントに書かれた対象が今の PR と一致し、verdict と `Independence:` の行が
+  規則に合うことまでです。
+  誰が review を実行したかという出所は保証しません。出所は `personal-review-request` の routing と、別の AI に
+  review させる手順で守ります。同じ資格情報を持つ agent は preflight を通らずにも merge できるため、
+  強制するには実行環境で資格情報を分離する必要があります。
 - API の呼び出しは 1 回の実行で 80 回までです (隣の script の分は数えません)。
 
 ## test
