@@ -9,7 +9,8 @@
 # - T6: workflow が runner を呼び、job の名前と必要な check の一覧が合うこと。
 # - T7: test に RUBYOPT の --disable-gems を足して渡し、先に設定された RUBYOPT を残すこと (#910)。
 # - T8: 並べる数に数えない test の表 (LANE。最初から pool の横で走る、pool は LANE の test が走る間も終わった後も
-#   数を守る、ALONE は LANE の終わりを待つ、数える、止める、表の検査。#910)。
+#   数を守る、ALONE は LANE の終わりを待つ、数える、止める、表の検査。#910)。数を守ることと、ALONE が待つことは、
+#   題材の印に加えて、runner 自身の行の順 (start: と --- L/) でも見る。
 # - T9: 先に起動する test の表 (ORDER。表の順に先に起動し、残りは名前の順、表の検査。#910)。
 # 3 つの表は --dir では使わない。使えば、表の名前が --dir の dir に無いので exit 2 になり、T1 が落ちる。
 # 題材の test は、この test の一時 dir の中に作る。repo の test は走らせない。
@@ -401,6 +402,41 @@ Dir.mkdir(state)
 until_mark = ->(cond, tries) { "i=0; until #{cond} || [ $i -ge #{tries} ]; do i=$((i + 1)); sleep 0.05; done\n" }
 exists = ->(mark) { "[ -e '#{state}/#{mark}' ]" }
 others = ->(n, quiet = "") { "ls '#{state}' | grep '[.]run$' | grep -v#{quiet} '^#{n}[.]'" }
+# runner 自身の行の順から、test を起動したときに走っていた test を数える (#920 の review)。印を短く待つ形は、題材の
+# 起動が遅れると相手の印を見逃して通る。runner は start: の行を起動の前に出してから @running に足し、@running から
+# 外してから --- L/<名前> の行を出す (1 本の thread で、間に別の出し入れが無い)。なので start: の行の時点で、起動して
+# --- がまだ出ていない test が、runner がその起動を決めたときに走っていた test になる。題材の速さに左右されない。
+# 規則: pool の test は、走っている LANE でない test が jobs 本より少ないときだけ起動する。ALONE の test は、何も
+# 走っていないときだけ起動する。戻り値は [pool の test を起動した回数, 規則に合わない起動の一覧]。
+crowded = lambda do |text, jobs, lane, alone|
+  running = []
+  starts = 0
+  bad = []
+  text.each_line do |line|
+    if (name = line[%r{\Astart: L/(\S+)\n\z}, 1])
+      if alone.include?(name)
+        bad << [name, running.dup] unless running.empty?
+      elsif !lane.include?(name)
+        starts += 1
+        bad << [name, running - lane] unless (running - lane).length < jobs
+      end
+      running << name
+    elsif (name = line[%r{\A--- L/(\S+)\n\z}, 1])
+      running.delete(name)
+    end
+  end
+  [starts, bad]
+end
+# 対照: pool の 2 本が重なる順と、LANE が走る間に ALONE を起動する順は、規則に合わないと数える。
+check "lane: the count of the runner's lines finds two pool tests at once",
+      crowded.call("start: L/b-test.sh\nstart: L/d-test.sh\n--- L/b-test.sh\n--- L/d-test.sh\n", 1, [], []) ==
+      [2, [["d-test.sh", ["b-test.sh"]]]]
+check "lane: the count of the runner's lines finds ALONE started beside a LANE test",
+      crowded.call("start: L/c-test.sh\nstart: L/a-test.sh\n--- L/a-test.sh\n--- L/c-test.sh\n", 1, ["c-test.sh"], ["a-test.sh"]) ==
+      [0, [["a-test.sh", ["c-test.sh"]]]]
+check "lane: the count of the runner's lines passes one pool test at a time beside a LANE test",
+      crowded.call("start: L/c-test.sh\nstart: L/b-test.sh\n--- L/b-test.sh\nstart: L/d-test.sh\n--- L/c-test.sh\n--- L/d-test.sh\n",
+                   1, ["c-test.sh"], []) == [2, []]
 bodies = {
   "a" => until_mark.call(others.call("a", "q"), 6),
   "b" => until_mark.call(exists.call("c.run"), 200) + "#{exists.call('c.run')} || exit 9\n" + until_mark.call(exists.call("d.run"), 6),
@@ -420,30 +456,51 @@ started = out.string.scan(/^start: L\/(\w)/).flatten
 check "lane: the LANE test starts first and runs beside the pool, and the pool runs one test at a time while it runs: #{code} #{started.inspect} #{saw.inspect}",
       code == 0 && started == %w[c b d a] && saw["b"] == ["c.run"] && saw["d"] == ["c.run"]
 check "lane: ALONE starts after the LANE test has ended: #{saw.inspect}", saw["c"] == [] && saw["a"] == []
+starts, bad = crowded.call(out.string, 1, ["c-test.sh"], ["a-test.sh"])
+# d (pool の 2 本目) の起動は c の回収の前 (この組が、LANE の test が走る間の pool を見ていること)。
+d_start = out.string.index("start: L/d-test.sh\n")
+c_end = out.string.index("--- L/c-test.sh\n")
+check "lane: by the runner's lines, the pool starts one test at a time beside the LANE test, and ALONE with nothing running: " \
+      "#{starts} #{bad.inspect} #{out.string}", starts == 2 && bad.empty? && d_start && c_end && d_start < c_end
 check "lane: the LANE test is counted with the others: #{out.string}",
       out.string.match?(/^total \d+ s over 4 tests, wall \d+ s, 1 jobs$/) && out.string.scan(/^--- L\//).length == 4 && !out.string.include?("FAIL")
 # LANE の test が先に終わった後も、pool は数を守る。上の組では c が pool より長く走るので、ここは見ていない。
-# c (LANE) はすぐ終わる。b と d (pool、1 本ずつ) は、c が終わった印を長く待ち、続けて、もう一方の印を約 1 秒待つ。
+# c (LANE) はすぐ終わる。b と d (pool、1 本ずつ) は、c が終わった印を長く待ち、runner が c を回収した行
+# (--- L/c-test.sh) が出るまでも長く待ち、続けて、もう一方の印を約 1 秒待つ。runner の出力は、題材が読めるように file に出す。
 # 走っている LANE の test でなく、表の LANE の数を引いて数えると、c の後に b と d が並んで走り、互いの印が見える。
+# b が c の回収まで走り続けるので、その数え方の runner は、c を回収した直後に、b を回収する前に d を起動する。
+# 行の順の検査 (crowded) は、これを題材の速さに依らずに見る。
 early = Dir.mktmpdir("lane-early-", tmp)
 early_state = File.join(tmp, "lane-early-state")
 Dir.mkdir(early_state)
+early_out = File.join(tmp, "lane-early.out")
 early_exists = ->(mark) { "[ -e '#{early_state}/#{mark}' ]" }
+early_reaped = "grep -qxF -- '--- L/c-test.sh' '#{early_out}'"
 File.write(File.join(early, "c-test.sh"), "#!/bin/sh\n: > '#{early_state}/c.done'\nexit 0\n")
 { "b" => "d", "d" => "b" }.each do |n, other|
   File.write(File.join(early, "#{n}-test.sh"),
              "#!/bin/sh\n: > '#{early_state}/#{n}.run'\n" + until_mark.call(early_exists.call("c.done"), 200) +
-             "#{early_exists.call('c.done')} || exit 9\n" + until_mark.call(early_exists.call("#{other}.run"), 20) +
+             "#{early_exists.call('c.done')} || exit 9\n" + until_mark.call(early_reaped, 200) + "#{early_reaped} || exit 9\n" +
+             until_mark.call(early_exists.call("#{other}.run"), 20) +
              "ls '#{early_state}' | grep '[.]run$' | grep -v '^#{n}[.]' > '#{early_state}/#{n}.saw'\n" \
              "rm '#{early_state}/#{n}.run'\nexit 0\n")
 end
 %w[b c d].each { |n| File.chmod(0o755, File.join(early, "#{n}-test.sh")) }
-out = StringIO.new
-code = RunAll.new(dir: early, jobs: 1, label: "L", lane: { "c-test.sh" => "why" }, out: out).run
+code = File.open(early_out, "w") do |f|
+  f.sync = true
+  RunAll.new(dir: early, jobs: 1, label: "L", lane: { "c-test.sh" => "why" }, out: f).run
+end
+text = File.read(early_out)
 saw = %w[b d].map { |n| [n, File.file?(File.join(early_state, "#{n}.saw")) ? File.read(File.join(early_state, "#{n}.saw")).split : nil] }.to_h
-started = out.string.scan(/^start: L\/(\w)/).flatten
+started = text.scan(/^start: L\/(\w)/).flatten
 check "lane: after the LANE test has ended, the pool still runs one test at a time: #{code} #{started.inspect} #{saw.inspect}",
       code == 0 && started == %w[c b d] && saw["b"] == [] && saw["d"] == []
+starts, bad = crowded.call(text, 1, ["c-test.sh"], [])
+# d の起動は c の回収の後 (この組が、LANE の test が先に終わった後を見ていること)。
+c_end = text.index("--- L/c-test.sh\n")
+d_start = text.index("start: L/d-test.sh\n")
+check "lane: by the runner's lines, the pool starts one test at a time after the LANE test has ended: #{starts} #{bad.inspect} #{text}",
+      starts == 2 && bad.empty? && c_end && d_start && c_end < d_start
 # 止める: LANE の test の group も止め、それまでの出力を出す。c (LANE) と b (pool) は、子を残して待つ。
 hang = Dir.mktmpdir("lane-hang-", tmp)
 File.write(File.join(hang, "c-test.sh"), "#!/bin/sh\necho 'c started'\nsleep 60 & echo $! > '#{tmp}/lane-hang.child'\n: > '#{tmp}/lane-hang.ready'\nwait\n")
