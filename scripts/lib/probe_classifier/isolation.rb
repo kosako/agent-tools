@@ -43,7 +43,7 @@ module ProbeClassifier
     # login の shell (zsh -lc) が PATH を組み直すのに呼ぶ。許さないと、PATH が実機と違う形になる。
     PATH_HELPER = "/usr/libexec/path_helper"
     DEFAULT_TIMEOUT = 5
-    # preflight の「終わらない command」の期限。止めるのに、これと ProbeChild の TERM の猶予 (1 秒) がかかる。
+    # preflight の「終わらない command」の期限。止めるのに、これと ProbeChild の TERM の猶予 (最大 1 秒) がかかる。
     # preflight は走らせるたびにかけるので、短く取る。
     HANG_TIMEOUT = 0.5
     # 止まるまでの時間の余裕。期限と猶予にこれを足した時間を超えたら、期限が効いていないとみなす。

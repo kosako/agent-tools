@@ -13,7 +13,7 @@ require "open3"
 module ProbeChild
   # 正常終了の後も reader が返らない (pipe を孫 process が握っている) 場合に、runner 自体がハングしないための床。
   READER_GRACE = 5
-  # 期限を過ぎたときに TERM から KILL までに待つ秒数。
+  # 期限を過ぎたときに TERM から KILL までに最大で待つ秒数。group が先に空になれば、その時点で KILL に進む (#910)。
   TERM_GRACE = 1
 
   # 上限つきで読むときの 1 回の量。
@@ -26,7 +26,7 @@ module ProbeChild
   #   止める前に子が終わっていれば false (completed が true)。stop_line を渡さなければ false。
   Result = Struct.new(:out, :err, :status, :completed, :drained, :truncated, :stopped, keyword_init: true)
 
-  # stop_line を渡したときに、子の終了と止める印を見る間隔 (秒)。
+  # stop_line を渡したときに子の終了と止める印を見る間隔と、TERM の後に group が空になったかを見る間隔 (秒)。
   STOP_POLL = 0.05
 
   # pgroup: true なので pgid == 子の pid。負の pid で group 全体に送る。止めるものが無ければ何もしない
@@ -35,6 +35,18 @@ module ProbeChild
     Process.kill(signal, -pid)
   rescue Errno::ESRCH, Errno::EPERM
     nil
+  end
+
+  # group が空になったか。ESRCH なら空。member が生きている間と EPERM の間 (macOS の、中が zombie だけの group。
+  # 回収を待つ) は空でない。leader の pid ではなく group 全体を見る (leader が先に終わっても、TERM を受けて
+  # 後始末をしている member が残りうる)。
+  def self.group_gone?(pid)
+    Process.kill(0, -pid)
+    false
+  rescue Errno::ESRCH
+    true
+  rescue Errno::EPERM
+    false
   end
 
   # runner 側で pipe を閉じると、read 中の thread は IOError で抜ける。それは意図した打ち切りなので握り (join で
@@ -136,8 +148,11 @@ module ProbeChild
           completed = !wait.join([limit - Time.now, 0].max).nil?
         end
         unless completed
+          # TERM の後は、group が空になるまで TERM_GRACE を上限に待つ。空になれば猶予の残りは待たない (もう誰も
+          # 居ないので、KILL は何もしない)。TERM を無視して残った member は、猶予の後の KILL で止める。
           kill_group(wait.pid, "TERM")
-          sleep TERM_GRACE
+          term_deadline = Time.now + TERM_GRACE
+          sleep STOP_POLL until group_gone?(wait.pid) || Time.now >= term_deadline
           kill_group(wait.pid, "KILL")
         end
         # 正常終了でも、CLI が残した孫 process が pipe を継承していると read が返らない。共通の deadline で

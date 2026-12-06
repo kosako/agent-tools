@@ -1027,6 +1027,49 @@ run_case.call("E13") do
   r, seconds = elapsed.call { run.call("sleep 30 &", timeout: 10) }
   check("E13: 孫が pipe を握っても reader の猶予で戻る", r.completed && !r.drained && seconds < 9)
 end
+# 期限の後の TERM の猶予 (#910)。group が空になれば猶予の残りを待たず、TERM を無視して残る member には猶予の後に
+# KILL を送る。止めた後に group が残っているかは、KILL の直後の孤児が zombie のまま回収を待って EPERM を返すことが
+# あるので、短く poll して ESRCH を待つ。ProbeChild の判定は使わない (同じ誤りで自分を確かめないため)。
+group_remains = lambda do |pgid|
+  20.times do |n|
+    sleep 0.05 if n.positive?
+    begin
+      Process.kill(0, -pgid)
+    rescue Errno::ESRCH
+      return false
+    rescue Errno::EPERM
+      nil
+    end
+  end
+  true
+end
+term_timeout = 0.5
+run_case.call("E14") do
+  r, seconds = elapsed.call { run.call("sleep 30", timeout: term_timeout) }
+  check("E14: TERM で止まる子は TERM で終わる", !r.completed && r.status&.termsig == 15)
+  check("E14: group が空になれば、TERM の猶予の残りを待たない", seconds < term_timeout + ProbeChild::TERM_GRACE)
+  check("E14: 止めた後に group が残らない", r.status && !group_remains.call(r.status.pid))
+end
+run_case.call("E15") do
+  r, seconds = elapsed.call { run.call('trap "" TERM; sleep 30 & wait', timeout: term_timeout) }
+  check("E15: TERM を無視する子は KILL で止める", !r.completed && r.status&.termsig == 9)
+  check("E15: KILL の前に TERM の猶予を全部待つ", seconds >= term_timeout + ProbeChild::TERM_GRACE)
+  check("E15: 猶予の後に KILL を送る (reader の猶予まで待たない)", seconds < 4)
+  check("E15: 止めた後に group が残らない", r.status && !group_remains.call(r.status.pid))
+end
+run_case.call("E16") do
+  # leader (外の sh) は TERM ですぐ終わる。同じ group の member (内の sh) は TERM を受けてから後始末をし、
+  # 終わる前に印を書く。leader だけを待つ実装は、後始末の途中で KILL を送るので、印が残らない。
+  marker = File.join(File.dirname(ARGV[1]), "term-grace-done")
+  member = %(trap 'sleep 0.2; echo done > "$0"; exit 0' TERM; while :; do sleep 0.05; done)
+  r, seconds = elapsed.call do
+    ProbeChild.run(["/bin/sh", "-c", 'sh -c "$1" "$0" & wait', marker, member], env: {}, chdir: "/", timeout: term_timeout)
+  end
+  check("E16: leader は TERM で終わる", !r.completed && r.status&.termsig == 15)
+  check("E16: leader が終わっても、group の member が TERM の後に終わるまで待つ", File.file?(marker))
+  check("E16: group が空になれば、TERM の猶予の残りを待たない", seconds < term_timeout + ProbeChild::TERM_GRACE)
+  check("E16: 止めた後に group が残らない", r.status && !group_remains.call(r.status.pid))
+end
 exit(@failed.zero? ? 0 : 1)
 RUBY
 
