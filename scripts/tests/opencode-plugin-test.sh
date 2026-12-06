@@ -30,13 +30,122 @@ for source in "$hook_source" "$fast_edit_source" "$qa_source" "$safe_run_source"
 done
 
 tmp=$(mktemp -d)
+tmp_real=
+self_pgid=
+self_uid=
 default_pid=
 no_detect_pid=
-# 中断で抜けるとき (node の 2 つの pass を待ち終える前) だけ、まだ走っている pass を止め、そこまでの log を出す
-# (どの case で止まったかを残すため)。fail で抜けるときは両方を待ち終えて pid を消してあるので、止めない。
+
+# 中断の後片付けで止める、test が起動した process を「pid pgid」の行で出す。目印は 2 つある。argv に $tmp の下の
+# path を持つこと (node の pass、plugin が起動した題材の script、node の spawnSync の子) と、cwd が $tmp の下にある
+# こと (題材の script が起動した sleep など。plugin は ctx の directory を cwd に渡す)。cwd で見つけたいのは、親も
+# group の leader も先に終わった子 (P8 の猶予の間の、TERM を無視する子など。ppid は 1 になり、argv に目印が無い)。
+# cwd は lsof で、この sh より後に起動した自分の process だけについて読む (test の process はすべてここに入る。
+# 全部の process を読むと、混んだ machine では 1 回に 0.5 秒かかる)。目印のある process から、子 (ppid) と、同じ
+# process group の member をたどって足す。自分の group はたどらない (node の pass と spawnSync の子は argv の目印と
+# 親子で見つかる。group には親の process も居うる)。自分と祖先、zombie は出さない。$tmp は awk に環境で渡す (argv
+# に置くと、走査する awk 自身が目印を持つ)。
+leftover_processes() {
+  lp_ps=$(ps -A -ww -o pid= -o ppid= -o pgid= -o uid= -o etime= -o stat= -o command= 2>/dev/null) || lp_ps=
+  # etime は [[dd-]hh:]mm:ss で、秒に切り捨てた値。自分の値に 1 秒の余裕を足して比べる。
+  lp_recent=$(printf '%s\n' "$lp_ps" | LP_SELF=$$ LP_UID=$self_uid awk '
+    function secs(e,   n, a) {
+      n = split(e, a, /[-:]/)
+      if (n == 2) return a[1] * 60 + a[2]
+      if (n == 3) return a[1] * 3600 + a[2] * 60 + a[3]
+      if (n == 4) return a[1] * 86400 + a[2] * 3600 + a[3] * 60 + a[4]
+      return -1
+    }
+    NF >= 6 { uid[$1 ""] = $4 ""; age[$1 ""] = secs($5) }
+    END {
+      self = ENVIRON["LP_SELF"] ""; me = ENVIRON["LP_UID"] ""
+      if (!(self in age) || age[self] < 0 || me == "") exit
+      lim = age[self] + 1
+      for (p in uid) if (p != self && uid[p] == me && age[p] >= 0 && age[p] <= lim) list = list (list == "" ? "" : ",") p
+      print list
+    }') || lp_recent=
+  lp_cwd=
+  [ -z "$lp_recent" ] || lp_cwd=$(lsof -nP -a -d cwd -p "$lp_recent" -Fpn 2>/dev/null) || :
+  { printf '%s\n' "$lp_cwd" | sed 's/^/C /'; printf '%s\n' "$lp_ps" | sed 's/^/P /'; } |
+    LP_TMP=$tmp LP_TMP_REAL=$tmp_real LP_SELF=$$ LP_SELF_PGID=$self_pgid awk '
+    BEGIN {
+      t = ENVIRON["LP_TMP"] "/"; r = ENVIRON["LP_TMP_REAL"]; rs = r "/"
+      self = ENVIRON["LP_SELF"] ""; spg = ENVIRON["LP_SELF_PGID"] ""
+      # 目印の path が分からないまま比べると、すべての process に当たる。そのときは何も出さない。
+      if (t !~ /^\/.+\/$/ || r !~ /^\/./) { bad = 1; exit }
+    }
+    $1 == "C" {
+      v = substr($0, 3)
+      if (substr(v, 1, 1) == "p") cpid = substr(v, 2)
+      else if (substr(v, 1, 1) == "n") { n = substr(v, 2); if (n == r || index(n, rs) == 1) cwd[cpid] = 1 }
+      next
+    }
+    $1 == "P" && NF >= 8 {
+      if ($7 ~ /Z/) next
+      p = $2 ""; ppid[p] = $3 ""; pgid[p] = $4 ""; order[++np] = p
+      c = $0; sub(/^P[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[0-9]+[ \t]+[^ \t]+[ \t]+[^ \t]+[ \t]*/, "", c)
+      if (index(c, t) || index(c, rs) || (p in cwd)) mark[p] = 1
+    }
+    END {
+      if (bad) exit
+      for (a = self; a != "" && !(a in anc); a = ppid[a]) anc[a] = 1
+      for (p in anc) delete mark[p]
+      do {
+        added = 0
+        if (spg != "") for (p in mark) if (pgid[p] != spg && pgid[p] + 0 > 1) grp[pgid[p]] = 1
+        for (i = 1; i <= np; i++) {
+          p = order[i]
+          if ((p in mark) || (p in anc)) continue
+          if ((ppid[p] in mark) || (pgid[p] in grp)) { mark[p] = 1; added = 1 }
+        }
+      } while (added)
+      for (p in mark) print p, pgid[p]
+    }'
+}
+
+# leftover_processes の行 ($2) の process に signal ($1) を送る。自分の group 以外は group にも送る (走査の後に
+# fork した子も止める)。自分の group が分からないときは、group には送らない。
+signal_leftovers() {
+  printf '%s\n' "$2" | while read -r sl_pid sl_pgid; do
+    [ -n "$sl_pid" ] || continue
+    kill -s "$1" "$sl_pid" 2>/dev/null || :
+    if [ -n "$self_pgid" ] && [ -n "$sl_pgid" ] && [ "$sl_pgid" != "$self_pgid" ] && [ "$sl_pgid" -gt 1 ]; then
+      kill -s "$1" -- "-$sl_pgid" 2>/dev/null || :
+    fi
+  done
+}
+
+# 中断で抜けるとき (node の 2 つの pass を待ち終える前) だけ、pass と、pass が起動した process (plugin が別の
+# process group で起動した題材の script とその子を含む) を止め、消えるのを待ってから、そこまでの log を出す (どの
+# case で止まったかを残すため)。fail で抜けるときは両方を待ち終えて pid を消してあるので、止めない。
+# 外の runner (run-all と safe-run) は TERM から 2 秒で group に KILL を送るので、1 回の走査を軽くしてある。
+# 1. 後片付けの間に届く signal は無視する (2 回目の INT で後片付けが途中で切れないように)。
+# 2. pass を STOP する (題材を新しく起動させず、親子のつながりを走査まで保つ)。
+# 3. 走査して見つけた process を止めることを、走査が何も見つけなくなるまで繰り返す (上限つき)。はじめの 2 回は
+#    TERM (実物の hook は TERM で check を止め、自分の一時 dir を消してから終わる)、3 回目からは KILL を送る (1 回は
+#    約 0.25 秒)。pass 自身は、1 回目の走査の結果によらず KILL する (STOP のまま残すと、下の wait が終わらない)。
+# 4. pass を回収し、log を出して、$tmp を消す。
 cleanup() {
   if [ -n "$default_pid$no_detect_pid" ]; then
-    for cl_pid in $default_pid $no_detect_pid; do kill "$cl_pid" 2>/dev/null || :; done
+    trap '' HUP INT TERM
+    for cl_pid in $default_pid $no_detect_pid; do kill -STOP "$cl_pid" 2>/dev/null || :; done
+    cl_round=0
+    while :; do
+      cl_found=$(leftover_processes) || cl_found=
+      if [ "$cl_round" -eq 0 ]; then
+        for cl_pid in $default_pid $no_detect_pid; do kill -KILL "$cl_pid" 2>/dev/null || :; done
+      fi
+      [ -n "$cl_found" ] || break
+      cl_round=$((cl_round + 1))
+      if [ "$cl_round" -gt 20 ]; then
+        echo "interrupted; processes of the test are still running: $(printf '%s\n' "$cl_found" | cut -d ' ' -f 1 | tr '\n' ' ')" >&2
+        break
+      fi
+      if [ "$cl_round" -le 2 ]; then cl_signal=TERM; else cl_signal=KILL; fi
+      signal_leftovers "$cl_signal" "$cl_found"
+      sleep 0.1
+    done
+    for cl_pid in $default_pid $no_detect_pid; do wait "$cl_pid" 2>/dev/null || :; done
     for cl_log in "$tmp/node-default.log" "$tmp/node-no-detect.log"; do
       if [ -f "$cl_log" ]; then
         echo "interrupted; the output of ${cl_log##*/} so far:"
@@ -50,6 +159,11 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# lsof は cwd を symlink を解いた path で返す (macOS の /var は /private/var) ので、比べる側も解いておく。
+tmp_real=$(CDPATH= cd -- "$tmp" && pwd -P)
+# 中断の後片付けで、この group を丸ごとは止めない (node の pass と spawnSync の子のほかに、親の process が居うる)。
+self_pgid=$(ps -o pgid= -p "$$" 2>/dev/null | tr -d ' ') || self_pgid=
+self_uid=$(id -u)
 # 回帰 (#396): fixture の祖先に {"type":"commonjs"} の package.json を置く。plugin の隣の宣言 (2.) が
 # 無ければ、Node の版によらず import が SyntaxError で落ちる。
 printf '{"type":"commonjs"}\n' > "$tmp/package.json"
@@ -85,7 +199,8 @@ printf '{"type":"module"}\n' > "$fixture/generated/opencode/plugins/package.json
 # 既定の pass と、構文の自動判定の無い Node の再現の pass (flag を受け付ける Node のときだけ) を並べて走らせる
 # (#910)。どちらも待ちが主で、書き込みは pass ごとの work dir の中だけ (生成物は読むだけ)。出力は pass ごとの log
 # に取り、両方を待ってから決まった順に出す。片方が落ちても、もう片方は止めずに最後まで走らせる (途中で止めると、
-# node 側の題材の後片付けが飛ぶ)。止めるのは、待ち終える前に test が中断されたときだけ (下の trap)。
+# node 側の題材の後片付けが飛ぶ)。止めるのは、待ち終える前に test が中断されたときだけ (上の cleanup。pass が
+# 起動した題材の script も止める)。
 mkdir -p "$tmp/work"
 node "$node_cases" "$generated" "$hook_source" "$fast_edit_source" "$qa_source" "$tmp/work" "$build_id" "$plugin_marker_lib" "$safe_run_source" \
   > "$tmp/node-default.log" 2>&1 &
