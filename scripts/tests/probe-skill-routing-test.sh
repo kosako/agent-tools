@@ -927,7 +927,9 @@ big = "x" * 1_000_000
 selected = ENV["PROBE_CHILD_CASE"]
 run_case = ->(id, &block) { block.call if selected.nil? || selected == id }
 run = ->(script, **opts) { ProbeChild.run(sh.call(script), env: {}, chdir: "/", timeout: 1, **opts) }
-elapsed = ->(&block) { start = Time.now; result = block.call; [result, Time.now - start] }
+# 経過は単調時計で測る (時刻の変更で、猶予を待たずに KILL した run を見逃さないため。#910)。
+monotonic = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+elapsed = ->(&block) { start = monotonic.call; result = block.call; [result, monotonic.call - start] }
 no_reader = "sleep 30"
 
 run_case.call("E01") do
@@ -1044,10 +1046,18 @@ group_remains = lambda do |pgid|
   true
 end
 term_timeout = 0.5
+# group が空になってから戻るまでの上限 (秒)。正しい実装は、group が空になったのを poll の 1 回 (STOP_POLL、0.05 秒)
+# のうちに見て、後始末をして戻る。手元の実測 (負荷なしの 30 回と、CPU に負荷をかけて 3 本を並べた 90 回) の最大は、
+# E14 の期限の後の経過が 0.121 秒 (起動の遅れを含む)、E16 の印の後が 0.064 秒。上限は、その大きい方の約 3 倍に
+# 取り、猶予 (1 秒) の半分より短くする。猶予の残りを待つ実装や、group が空になった後も 0.4 秒ほど居残る実装は
+# ここで落ちる。
+early_return = 0.4
 run_case.call("E14") do
   r, seconds = elapsed.call { run.call("sleep 30", timeout: term_timeout) }
   check("E14: TERM で止まる子は TERM で終わる", !r.completed && r.status&.termsig == 15)
-  check("E14: group が空になれば、TERM の猶予の残りを待たない", seconds < term_timeout + ProbeChild::TERM_GRACE)
+  # 期限の後の経過は、起動の時間を含むので、TERM の後の経過より長い。sleep は TERM ですぐ終わるので、これが
+  # group が空になってから戻るまでの上限になる。
+  check("E14: group が空になれば、poll の間隔ほどで戻る (TERM の猶予の残りを待たない)", seconds - term_timeout < early_return)
   check("E14: 止めた後に group が残らない", r.status && !group_remains.call(r.status.pid))
 end
 run_case.call("E15") do
@@ -1062,12 +1072,24 @@ run_case.call("E16") do
   # 終わる前に印を書く。leader だけを待つ実装は、後始末の途中で KILL を送るので、印が残らない。
   marker = File.join(File.dirname(ARGV[1]), "term-grace-done")
   member = %(trap 'sleep 0.2; echo done > "$0"; exit 0' TERM; while :; do sleep 0.05; done)
+  # 印が現れた時刻を別の thread で取る。member は印を書いてすぐ終わるので、印の後から戻るまでが、group が空に
+  # なってから戻るまでの上限 (印を見るのが遅れた分だけ短く出るが、poll は 0.005 秒ごと)。期限の後の経過で見ると、
+  # member の後始末 (0.2 秒と sleep の起動) の揺れが混ざる。印が現れなければ (leader だけを待つ実装) nil のまま。
+  marker_seen = nil
+  watch_until = monotonic.call + term_timeout + ProbeChild::TERM_GRACE + 3
+  watcher = Thread.new do
+    sleep 0.005 until File.file?(marker) || monotonic.call > watch_until
+    marker_seen = monotonic.call if File.file?(marker)
+  end
   r, seconds = elapsed.call do
     ProbeChild.run(["/bin/sh", "-c", 'sh -c "$1" "$0" & wait', marker, member], env: {}, chdir: "/", timeout: term_timeout)
   end
+  returned = monotonic.call
+  watcher.join(1) || watcher.kill.join
   check("E16: leader は TERM で終わる", !r.completed && r.status&.termsig == 15)
   check("E16: leader が終わっても、group の member が TERM の後に終わるまで待つ", File.file?(marker))
   check("E16: group が空になれば、TERM の猶予の残りを待たない", seconds < term_timeout + ProbeChild::TERM_GRACE)
+  check("E16: member が終われば、poll の間隔ほどで戻る", !marker_seen.nil? && returned - marker_seen < early_return)
   check("E16: 止めた後に group が残らない", r.status && !group_remains.call(r.status.pid))
 end
 exit(@failed.zero? ? 0 : 1)

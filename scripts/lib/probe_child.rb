@@ -49,6 +49,11 @@ module ProbeChild
     false
   end
 
+  # 経過を測る時計。時刻の変更 (NTP の補正や手での変更) で進み戻りしない。
+  def self.monotonic_now
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
   # runner 側で pipe を閉じると、read 中の thread は IOError で抜ける。それは意図した打ち切りなので握り (join で
   # 再送出させない)、読めた分だけを残す。
   # max_bytes があれば、越えたところで読むのをやめて口を閉じる (書き続ける子は EPIPE を受ける)。
@@ -150,9 +155,10 @@ module ProbeChild
         unless completed
           # TERM の後は、group が空になるまで TERM_GRACE を上限に待つ。空になれば猶予の残りは待たない (もう誰も
           # 居ないので、KILL は何もしない)。TERM を無視して残った member は、猶予の後の KILL で止める。
+          # 猶予は単調時計で測る。時刻が進むと猶予の途中で KILL を送り、戻ると猶予より長く待つため (#910)。
           kill_group(wait.pid, "TERM")
-          term_deadline = Time.now + TERM_GRACE
-          sleep STOP_POLL until group_gone?(wait.pid) || Time.now >= term_deadline
+          term_deadline = monotonic_now + TERM_GRACE
+          sleep STOP_POLL until group_gone?(wait.pid) || monotonic_now >= term_deadline
           kill_group(wait.pid, "KILL")
         end
         # 正常終了でも、CLI が残した孫 process が pipe を継承していると read が返らない。共通の deadline で
