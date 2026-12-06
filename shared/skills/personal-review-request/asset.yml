@@ -11,7 +11,7 @@ risk:
 source:
   path: shared/skills/personal-review-request
   format: directory
-summary: post a PR review request and results only with explicit GitHub-write authorization, keeping process verdict separate from finding severity
-description: "Outcome: manage review request, result, and follow-up on a GitHub PR. Trigger: explicit PR-comment writes, draft-before-diff confirmation for ambiguous review, or no-write delegation. Use: PR-backed review lifecycle with metadata-only target identity. Do not use: unbound diffs or merge, approve, fix, commit, and push actions. Side effects: GitHub comments only with current explicit trusted-user authorization. Compose with: personal-github-safe-reader, trailer routing, and the opposite-author review executor."
+summary: post a PR review request and results only with explicit GitHub-write authorization or a higher-priority standing rule, keeping process verdict separate from finding severity
+description: "Outcome: manage review request, result, and follow-up on a GitHub PR. Trigger: explicit PR-comment writes, a review request covered by a higher-priority standing rule, draft-before-diff confirmation for other ambiguous review, or no-write delegation. Use: PR-backed review lifecycle with metadata-only target identity. Do not use: unbound diffs or merge, approve, fix, commit, and push actions. Side effects: GitHub comments only with current explicit trusted-user authorization or within a higher-priority trusted standing rule that names PR review comments. Compose with: personal-github-safe-reader, trailer routing, and the opposite-author review executor."
 review:
   human_review: pending
