@@ -17,6 +17,9 @@ self-tests は `tests/lib/run-all.rb` が 3 本ずつ並べて走らせます (#
 (`ruby scripts/tests/lib/run-all.rb --jobs 4`。memory と時間の上限は `personal-safe-run` で付ける)。
 test は自分の一時 dir の中だけを書き換えます。repo の作業ツリー、HOME、決まった path、決まった port は、並んで走るほかの
 test と共有です。実時間の上限に厳しく、並べると揺れる test は、`run-all.rb` の表 (`ALONE`) に理由と一緒に入れます。
+待つ時間が大半で CPU をほとんど使わない test (今は `ci-runner-test.sh`) は、表 (`LANE`) に理由と一緒に入れます。
+並べる数に数えずに、最初から走らせます。ほかの test は、表 (`ORDER`) の長い test を先に起動し、残りを名前の順に
+起動します (#910)。`ORDER` の秒は CI の目安で、古くなっても結果は変わらず、詰め方が悪くなるだけです。
 
 `run-all.rb` は、test に `RUBYOPT` の `--disable-gems` を足して渡します (先に設定された値は前に残す。#910)。
 test は Ruby を何度も起動し、起動ごとの RubyGems の読み込みが CI の時間を延ばしていました。test と、test が起動する
