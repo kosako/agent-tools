@@ -13,11 +13,12 @@ risk:
 # 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 # #869 で、gh の応答を失った投稿を Issue の写しで確かめる処理を追加した。
+# #901 で、投稿失敗後の再照合を時刻一致から本文一致へ変えた。
 # #855 で、run-start 時の担当変更と結果への記録を追加した。
 # #871 で、最新の写しや marker 日時が読めない pull を停止させた。
 review:
   human_review: approved
-  approved_build_id: sha256:00bcbc7cad28eac1ee0a7e3f7336a1e1c34efd1aed09dc553e6cf7cba0a85909
+  approved_build_id: sha256:08a0a8269dc2af0ecc76f950c0edddbf283376489c5769f729228a58ef1b78d8
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-packet.rb
