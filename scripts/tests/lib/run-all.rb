@@ -15,10 +15,14 @@
 #   - test の時間の上限は付けない (job の上限と、手元では personal-safe-run が持つ)。
 #
 # RubyGems の起動を省く (#910): test には RUBYOPT に --disable-gems を足して渡す (先に設定された値は前に残す)。
-# test と、test が起動する product の script は、標準ライブラリだけを使う。Ruby の起動ごとの RubyGems の読み込みが、
-# CI の時間の多くを占めていた。RubyGems が先に読んでいた標準ライブラリ (RbConfig など) は、使う所で明示して読む。
-# gems を読んだまま走る所も残る。workflow のほかの step (canary、build・register・status・doctor)、RUBYOPT を -r の
-# 注入で差し替える test、RUBYOPT を外す test (env -u RUBYOPT、unsetenv_others、plugin の子の env の allowlist) がそう。
+# test は Ruby を何度も起動し、起動ごとの RubyGems の読み込みが CI の時間を延ばしていた。test と、test が起動する
+# product の script は、標準ライブラリだけを使うので省いてよい。RubyGems が先に読んでいた標準ライブラリ (RbConfig など)
+# は、使う所で明示して読む。test が起動する product の script も、RubyGems を読まずに走る (#909 と同じ割り切り)。
+# 配備した script の起動にはこの設定が付かないので、gems を読んで走る。
+# CI の中にも、gems を読んで走る所が残る。この runner が起動する test の外 (workflow のほかの step。psych の床の確かめ、
+# opencode home の canary、check-manifests・check-injection、build・register・status・doctor など) と、test の中で
+# RUBYOPT を --disable-gems の無い値に差し替えるか外す所 (-r の注入、空の RUBYOPT、env -u RUBYOPT、unsetenv_others、
+# plugin の子の env の allowlist など) がそう。
 #
 # exit: 0 全部が通った、1 失敗した test がある (INT と TERM で止められたときも)、2 使い方の誤り・test が無い。
 

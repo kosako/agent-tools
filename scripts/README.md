@@ -19,11 +19,14 @@ test は自分の一時 dir の中だけを書き換えます。repo の作業�
 test と共有です。実時間の上限に厳しく、並べると揺れる test は、`run-all.rb` の表 (`ALONE`) に理由と一緒に入れます。
 
 `run-all.rb` は、test に `RUBYOPT` の `--disable-gems` を足して渡します (先に設定された値は前に残す。#910)。
-test と、test が起動する product の script は、標準ライブラリだけを使います。Ruby の起動ごとの RubyGems の読み込みが、
-CI の時間の多くを占めていたためです。RubyGems が先に読んでいた標準ライブラリ (`RbConfig` など) は、使う所で明示して
-読みます。gems を読んだまま走る所も残ります。workflow のほかの step (opencode home の canary、build・register・
-status・doctor)、`RUBYOPT` を `-r` の注入で差し替える test、`RUBYOPT` を外す test (`env -u RUBYOPT`、
-`unsetenv_others`、plugin の子の env の allowlist) です。
+test は Ruby を何度も起動し、起動ごとの RubyGems の読み込みが CI の時間を延ばしていました。test と、test が起動する
+product の script は、標準ライブラリだけを使うので省けます。RubyGems が先に読んでいた標準ライブラリ (`RbConfig` など)
+は、使う所で明示して読みます。test が起動する product の script も、RubyGems を読まずに走ります (#909 と同じ割り切り)。
+配備した script の起動にはこの設定が付かないので、gems を読んで走ります。
+CI の中にも、gems を読んで走る所が残ります。この runner が起動する test の外 (workflow のほかの step。psych の床の確かめ、
+opencode home の canary、check-manifests・check-injection、build・register・status・doctor など) と、test の中で
+`RUBYOPT` を `--disable-gems` の無い値に差し替えるか外す所 (`-r` の注入、空の `RUBYOPT`、`env -u RUBYOPT`、
+`unsetenv_others`、plugin の子の env の allowlist など) です。
 
 pipeline scripts の `--root` を省略したときの root は、その script が属する repo (`scripts/` の親)
 です。cwd には依存しないので、repo 外の cwd から絶対パスで起動しても同じ repo を対象にします。
