@@ -342,19 +342,58 @@ module SafeRunInjection
   end
 
   # delay-first: 最初の巡回を 1.5 秒遅らせる。signal の handler で sleep が早く戻っても、1.5 秒は巡回に戻らない。
+  # SAFE_RUN_INJECT_HANDLED (file の path) があれば、本体の handler が 2 回走り終えるまでも遅らせる (上限 10 秒)。
   def wait_tick(reader, seconds)
     if MODE == "delay-first" && !@inject_delayed
       @inject_delayed = true
       $stderr.write("inject: delay-first\n")
       until_at = inject_now + 1.5
-      loop do
-        left = until_at - inject_now
-        break if left <= 0
+      if (marker = ENV["SAFE_RUN_INJECT_HANDLED"])
+        inject_hold_for_handlers(marker, until_at)
+      else
+        loop do
+          left = until_at - inject_now
+          break if left <= 0
 
-        sleep left
+          sleep left
+        end
       end
     end
     super
+  end
+
+  # 本体の trap の handler を包み、走り終えた signal の名前を順に @inject_handled に足す (trap の中では足すだけ)。
+  # 本体が trap しなかった signal (起動時に無視されていたもの) は元の扱いに戻す。
+  def inject_wrap_handlers
+    handled = @inject_handled = []
+    SafeRun::TRAPPED_SIGNALS.each do |name|
+      original = Signal.trap(name, "IGNORE")
+      next Signal.trap(name, original) unless original.is_a?(Proc)
+
+      Signal.trap(name) do |signo|
+        original.call(signo)
+        handled << name
+      end
+    end
+  end
+
+  # 最初の巡回の前で、until_at と、handler が 2 回走り終えるのを待つ。最初の handler が走り終えたら marker を作る
+  # (test は marker を見てから 2 つ目の signal を送る)。file と stderr への書き込みは trap の外のここで行う。
+  def inject_hold_for_handlers(marker, until_at)
+    deadline = inject_now + 10
+    marked = false
+    until @inject_handled.size >= 2 && inject_now >= until_at
+      if !marked && !@inject_handled.empty?
+        File.write(marker, "")
+        marked = true
+      end
+      if inject_now > deadline
+        $stderr.write("inject: handlers timeout (#{@inject_handled.join(",")})\n")
+        return
+      end
+      sleep 0.01
+    end
+    $stderr.write("inject: handlers #{@inject_handled.join(",")} before the first patrol (signal=#{@signal})\n")
   end
 
   # watch-raise: 完全に測れた巡回の後の計測で例外を出す。watch-raise-first: 最初の計測で例外を出す (一度も測れない)。
@@ -425,9 +464,11 @@ module SafeRunInjection
   end
 
   # close-signal: self-pipe の close の境界 (最初に閉じた側の直後) で自分に TERM を送り、handler が走るまで待つ。
+  # delay-first と SAFE_RUN_INJECT_HANDLED: 本体の handler を包む (inject_wrap_handlers)。
   def install_traps(writer)
     inject_arm_close(writer) if MODE == "close-signal"
     super
+    inject_wrap_handlers if MODE == "delay-first" && ENV.key?("SAFE_RUN_INJECT_HANDLED")
   end
 
   def watch(leader, options, reader, started)
@@ -765,13 +806,17 @@ expect_exit termint 143
 expect_report termint 'reason="interrupted"' 'signal="TERM"' exit_status=143
 expect_group_gone termint
 # 10d: 同じ巡回の間に TERM と INT が続けて届いても、handler は最初の TERM を上書きしない。注入で最初の巡回を
-# 1.5 秒遅らせ、その間に 2 つを送る (巡回が先に TERM を拾って抜けると上書きを観測できないため)
-run_case twosig 30 --at "$tmp/twosig.ready" TERM --at "$tmp/twosig.ready" INT \
-  -- env RUBYOPT="-r$tmp/inject.rb" SAFE_RUN_INJECT=delay-first "$sr" --max-footprint-mb 100 --max-seconds 20 \
+# 1.5 秒と 2 つの handler が走り終えるまで遅らせる (巡回が先に TERM を拾って抜けると上書きを観測できないため)。
+# INT は TERM の handler が走り終えた印 (twosig.handled) を見てから送る。送る間隔に頼ると、負荷で 2 つが同時に
+# 保留になり、kernel と Ruby は番号の小さい INT の handler を先に走らせる (#910)
+run_case twosig 30 --at "$tmp/twosig.ready" TERM --at "$tmp/twosig.handled" INT \
+  -- env RUBYOPT="-r$tmp/inject.rb" SAFE_RUN_INJECT=delay-first SAFE_RUN_INJECT_HANDLED="$tmp/twosig.handled" \
+  "$sr" --max-footprint-mb 100 --max-seconds 20 \
   --report "$tmp/twosig.json" -- sh "$tmp/fx-sleep.sh" "$tmp/twosig.pgid" "$tmp/twosig.ready" 300
 expect_exit twosig 143
 [ "$done" -eq 2 ] || fail "twosig: both signals should be sent (sent $done)"
 expect_err_has twosig "inject: delay-first"
+expect_err_has twosig "inject: handlers TERM,INT before the first patrol (signal=TERM)"
 expect_report twosig 'reason="interrupted"' 'signal="TERM"' exit_status=143 'elapsed_seconds>1.4'
 expect_group_gone twosig
 
