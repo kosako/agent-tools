@@ -598,10 +598,23 @@ check "usage errors leave no run dir", run_dirs == before
 FileUtils.rm_rf(File.join(REPO, "sub"))
 
 # ---- collect
-# launch してから、done.txt と結果の file を置いて collect する。
+# launch してから、done.txt と結果の file を置いて collect する。本物の launch は [kind, extra] ごとに 1 回だけ走らせ、その
+# run dir を手を付けない雛形として残す (#910。launch の振る舞いは前の節が確かめている)。呼ぶたびに、雛形の中身を RUN_ROOT の
+# 下の新しい dir (mode 700) へ丸ごと写し (json の collect は schema.json も読む)、run_dir と result を写しの側に差し替えて返す。
+# 雛形を作るときに、launch が返す result が run dir の中にあることを確かめる (result を写しの dir で組み直すと、run dir の外を
+# 指す取り違えを collect の DONE で見逃すため)。
+require "tmpdir"
+STARTED_TEMPLATES = {}
 def started(kind: "review", extra: [])
-  o, = run_cli(launch_args(kind: kind, label: "c", extra: extra))
-  one_json(o)
+  tpl = (STARTED_TEMPLATES[[kind, extra]] ||= begin
+    o, = run_cli(launch_args(kind: kind, label: "c", extra: extra))
+    t = one_json(o)
+    check "started (#{kind}): launch reports the result inside its run dir", t && File.dirname(t["result"]) == t["run_dir"]
+    t
+  end)
+  dir = Dir.mktmpdir("copy-", RUN_ROOT)
+  FileUtils.cp_r(File.join(tpl["run_dir"], "."), dir)
+  tpl.merge("run_dir" => dir, "result" => File.join(dir, File.basename(tpl["result"])))
 end
 # pane の生の出力 (制御文字を含む。JSON として読み直さずに保存されることを見る)。
 RAW_PANE = "{\"result\":{\"text\":\"raw\u0001log \xE3\x81\x82\"}}\n"
