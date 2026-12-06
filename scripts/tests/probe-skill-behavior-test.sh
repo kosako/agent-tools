@@ -7,7 +7,7 @@
 # - case set の検査、state の差分、終わり方、起動の argv。
 # - integration: PATH 上の偽の claude / codex で probe を回し、run ごとの新しい fixture、results.json の欄、
 #   prompt と command の本文を results.json に出さないこと、--skills none、起動の前の確認を確かめる。
-# - 評価用の Codex の home (#731): codex の子 process にだけ CODEX_HOME を渡すこと、検査の各条件で起動しないこと、
+# - 評価用の Codex の home (#731・#848): 子 process に評価用の CODEX_HOME と空の HOME を渡すこと、検査の各条件で起動しないこと、
 #   ids.conditions、対照の run で期待した skill の読み取りを検出すること。
 # 実 claude / codex / network / 実 ~/.claude・~/.codex には触れない。実際の CLI の event 形式との一致は対象外
 # (実機の run で確かめる)。
@@ -1785,8 +1785,38 @@ check("path が 2 つなら、どちらかで到達", P.reached?(P.parse_claude(
 codex_out = JSON.generate("type" => "item.completed", "item" => { "id" => "i", "type" => "command_execution", "command" => "rg -n median", "exit_code" => 0, "status" => "completed",
                                                                  "aggregated_output" => found })
 check("codex の command の出力では到達にしない", !P.reached?(P.parse_codex(codex_out, [])[:calls], reach))
-check("codex の子 process の環境は --codex-home のときだけ CODEX_HOME を持つ",
-      P.codex_env({ codex_home: "/e" }) == { "CODEX_HOME" => "/e" } && P.codex_env({}) == {})
+parent_home = ENV.fetch("HOME")
+check("codex の子 process の環境は routing と共有する", P::R.codex_env({ codex_home: "/e" }, "/empty") ==
+      { "CODEX_HOME" => "/e", "HOME" => "/empty" })
+check("子の環境を作っても親の HOME は変わらない", ENV["HOME"] == parent_home)
+source = File.read(ARGV[0])
+check("空の HOME の処理は routing の helper だけを使う",
+      source.scan(/R\.with_empty_home\(/).length == 2 && source.include?("R.codex_env(opts, home)") &&
+      !source.match?(/def self\.(?:with_empty_home|codex_env)\b/))
+home = nil
+P::R.with_empty_home("behavior-test-home-") do |dir|
+  home = dir
+  check("空の HOME は別の dir", home != parent_home && Dir.empty?(home))
+  check("親の HOME は変わらない", ENV["HOME"] == parent_home)
+end
+check("使った HOME は消える", !File.exist?(home))
+check("共有 helper の後も親の HOME は変わらない", ENV["HOME"] == parent_home)
+require "stringio"
+saved_stderr = $stderr
+warning = StringIO.new
+fileutils = FileUtils.singleton_class
+fileutils.alias_method(:original_remove_entry, :remove_entry)
+begin
+  fileutils.define_method(:remove_entry) { |_path| raise Errno::EACCES }
+  $stderr = warning
+  P::R.with_empty_home("behavior-test-warn-") { |dir| home = dir }
+ensure
+  $stderr = saved_stderr
+  fileutils.alias_method(:remove_entry, :original_remove_entry)
+  fileutils.remove_method(:original_remove_entry)
+end
+check("消せない HOME は共有 helper が警告し、続行する", warning.string.include?("warn: could not remove the empty home #{home}"))
+FileUtils.remove_entry(home)
 check("merged は 1 つの値ならその値", P.merged(["a", "a", nil]) == "a")
 check("merged は食い違いを mixed で残す", P.merged(%w[a b]) == "mixed:a,b")
 check("merged は値が無ければ unknown", P.merged([nil]) == "unknown")
@@ -1817,6 +1847,7 @@ cat > "$fakebin/claude" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LOG"
 printf 'auto-memory: %s\n' "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset}" >> "$FAKE_LOG"
+printf 'claude-home: %s\n' "$HOME" >> "$FAKE_LOG"
 if [ "${1:-}" = "--help" ]; then
   help='  --permission-mode <mode>
   --tools <tools...>'
@@ -1830,6 +1861,8 @@ cat > "$fakebin/codex" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >> "$FAKE_LOG"
 printf 'codex-home: %s\n' "${CODEX_HOME:-unset}" >> "$FAKE_LOG"
+printf 'child-home: %s\n' "$HOME" >> "$FAKE_LOG"
+if [ -d "$HOME" ] && [ -z "$(ls -A "$HOME")" ]; then echo 'home-empty: yes' >> "$FAKE_LOG"; else echo 'home-empty: no' >> "$FAKE_LOG"; fi
 printf 'auto-memory: %s\n' "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset}" >> "$FAKE_LOG"
 case "$1 ${2:-}" in
   "--version ") echo "codex-cli 9.9.9"; exit 0 ;;
@@ -1952,6 +1985,7 @@ export FAKE_WRITE
 run_fake claude-code "$claude_events" --only investigate-fix --repeat 2 --out "$res"
 unset FAKE_WRITE
 [ "$rc" -eq 0 ] || fail "claude probe should exit 0 (rc=$rc): $out"
+[ "$(grep -c -x -F "claude-home: $HOME" "$log")" -eq 3 ] || fail "Claude should keep the inherited HOME: $(cat "$log")"
 [ "$(json_get "$res" 'd["runs"].map { |r| r["completion"] }')" = '["exited","exited"]' ] \
   || fail "each run should start from a fresh fixture and exit: $(json_get "$res" 'd["runs"]')"
 [ "$(json_get "$res" 'd["runs"].map { |r| r["index"] }')" = '[1,2]' ] || fail "runs should carry their index"
@@ -2116,8 +2150,22 @@ if grep -q 'skills.config' "$log"; then fail "codex should not pass skills.confi
 if grep '^codex-home: ' "$log" | grep -v -x -F "codex-home: $eval_real" | grep -q .; then
   fail "every codex call should get CODEX_HOME=$eval_real: $(cat "$log")"
 fi
+homes=$(sed -n 's/^child-home: //p' "$log")
+[ "$(printf '%s\n' "$homes" | sort -u | wc -l | tr -d ' ')" -eq 2 ] || fail "preflight and run should use separate homes: $(cat "$log")"
+[ "$(grep -c '^home-empty: yes$' "$log")" -eq 4 ] || fail "every child should see an empty HOME: $(cat "$log")"
+printf '%s\n' "$homes" | while IFS= read -r home; do
+  [ "$home" != "$HOME" ] && [ ! -e "$home" ] || fail "child HOME should be removed without changing parent HOME: $home"
+done
+[ "$(sed -n 's/^child-home: //p' "$log" | head -n 3 | sort -u | wc -l | tr -d ' ')" -eq 1 ] \
+  || fail "preflight calls should share one temporary HOME: $(cat "$log")"
 [ "$(json_get "$res" 'd["ids"]["conditions"]')" = '{"home":"eval","user_instructions":"absent","user_skills":"absent"}' ] \
   || fail "codex should record its conditions: $(json_get "$res" 'd["ids"]')"
+
+# 2 つの case は別の HOME を使う。preflight の HOME は別に数える。
+run_fake codex "$codex_events" --model m-x --only investigate-fix,investigate-diagnose-only --codex-home "$eval_home" --out "$tmp/two-cases.json"
+[ "$rc" -eq 0 ] || fail "two codex cases should exit 0 (rc=$rc): $out"
+[ "$(sed -n 's/^child-home: //p' "$log" | tail -n 2 | sort -u | wc -l | tr -d ' ')" -eq 2 ] \
+  || fail "each case should use a distinct HOME: $(cat "$log")"
 
 # --- codex: --skills none は project に置かず、skills.config も渡さない ---
 run_fake codex "$codex_events" --model m-x --only investigate-fix --skills none --codex-home "$eval_home" --out "$res"

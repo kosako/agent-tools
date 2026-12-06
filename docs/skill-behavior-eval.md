@@ -36,7 +36,9 @@ case と、その判定 (judge) です。
   `$TMPDIR` にも書け、その書き込みは temp project の差分に現れないので、`-c sandbox_workspace_write.exclude_slash_tmp=true` と
   `-c sandbox_workspace_write.exclude_tmpdir_env_var=true` で外し、書けるのを temp project の中だけにします (#733)。この 2 つは
   `ids.tool_surface.sandbox_config` に記録します。起動は評価用の Codex の home (`--codex-home`。下の「評価用の Codex の home」) で行い、
-  子 process (`codex exec` と起動の前の検査) にだけ `CODEX_HOME` を渡します。model は、ふだんの home の `config.toml`
+  子 process (`codex exec` と起動の前の検査) にだけ評価用の `CODEX_HOME` と空の dir の `HOME` を渡します。
+  `HOME` は run ごとに作って後で消し、前の turn のある case では全 turn で同じ dir を使います。起動の前の検査には
+  専用の空の dir を使います。消せないときは警告を出します。model は、ふだんの home の `config.toml`
   の top-level から読みます。
 - skill の無い条件 (#731): 両方の target で、運用 instruction と user の skill の両方が無い条件にします。Claude Code は
   `--setting-sources project` で、user の instruction と user scope の skill を読みません。Codex には global の

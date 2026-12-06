@@ -271,6 +271,8 @@ EOF
 cat > "$fakebin/codex" <<'EOF'
 #!/bin/sh
 printf 'codex %s\n' "$*" >> "$FAKE_LOG"
+printf 'child-home: %s\n' "$HOME" >> "$FAKE_LOG"
+if [ -d "$HOME" ] && [ -z "$(ls -A "$HOME")" ]; then echo 'home-empty: yes' >> "$FAKE_LOG"; else echo 'home-empty: no' >> "$FAKE_LOG"; fi
 case "$*" in
   --version) echo "codex-cli 9.9.9"; exit 0 ;;
   "exec --help") printf '%s\n' --ignore-user-config --ignore-rules --disable; exit 0 ;;
@@ -382,6 +384,13 @@ for tool in claude-code codex; do
   run_turns "$tool" investigate-then-question
   [ "$rc" -eq 0 ] || fail "$tool: two turns should exit 0 (rc=$rc): $out"
   [ "$(launches)" -eq 2 ] || fail "$tool: each turn should be one process: $(cat "$log")"
+  if [ "$tool" = codex ]; then
+    [ "$(grep -c '^home-empty: yes$' "$log")" -eq 6 ] || fail "codex: preflight and turns should see empty HOME: $(cat "$log")"
+    [ "$(sed -n 's/^child-home: //p' "$log" | tail -n 2 | sort -u | wc -l | tr -d ' ')" -eq 1 ] \
+      || fail "codex: both turns should share one HOME: $(cat "$log")"
+    home=$(sed -n 's/^child-home: //p' "$log" | tail -n 1)
+    [ "$home" != "$HOME" ] && [ ! -e "$home" ] || fail "codex: HOME should be removed after the case"
+  fi
   expect "$tool" 'r.keys' '["case","index","completion","calls","reached","changed","skills_read","skills_unresolved","before"]'
   expect "$tool" 'r["before"].map(&:keys)' '[["completion","calls","reached","changed","skills_read","skills_unresolved"]]'
   expect "$tool" '[r["before"][0]["completion"], r["before"][0]["reached"], r["before"][0]["calls"].map { |c| c["class"] }, r["before"][0]["changed"]]' '["exited",true,["read"],[]]'
