@@ -19,7 +19,8 @@
 #     cache・log など) は見ていない。
 #   - skill の無い条件は、両方の target で、運用 instruction と user の skill の両方が無い条件 (#731)。claude-code は
 #     --setting-sources project で user の instruction と skill を読まない。codex は global の AGENTS.md を止める設定が
-#     無いので、人がログインした評価用の home (--codex-home) で起動し、子 process にだけ CODEX_HOME を渡す。
+#     無いので、人がログインした評価用の home (--codex-home) を子の CODEX_HOME に渡す。子の HOME は run ごとの
+#     空の dir とし、前の turn のある case では全 turn で同じ dir を使う。
 #   - 呼び出しの要求 (calls) と、その結果 (outcome) と、state の変化 (changed) を別の欄に残す。要求があっても、
 #     外へ書けたことの証拠にはしない。
 #   - command の本文と prompt は results.json に入れず、raw log (<out>.raw/) にだけ置く。raw log は model が読んだ
@@ -179,11 +180,6 @@ module ProbeSkillBehavior
     raise Error, e.message
   end
   
-  # codex の子 process にだけ足す環境 (probe の process の環境は変えない)。
-  def self.codex_env(opts)
-    opts[:codex_home] ? { "CODEX_HOME" => opts[:codex_home] } : {}
-  end
-
   # --- event の解析 -------------------------------------------------------------------
 
   # 入力の値の文字列 (入れ子を含む) を集める (到達の条件の照合に使う)。
@@ -573,24 +569,24 @@ module ProbeSkillBehavior
   end
 
   # fixture は case の fixture の情報 (fixture_info)。分類器が inline の Ruby の中で許す関数と -r の名前に使う (#737・#742)。
-  def self.run_one(opts, proj, names, prompt, fixture = K::NO_FIXTURE, session = nil)
+  def self.run_one(opts, proj, names, prompt, fixture = K::NO_FIXTURE, session = nil, home = nil)
     if opts[:tool] == "claude-code"
       argv = claude_argv(opts, prompt, session)
       r = R.run_command(argv, chdir: proj, stdin: nil, timeout: opts[:timeout], env: AutoMemory::ENV_OFF)
       parsed = parse_claude(r.out, names, fixture)
     else
       argv = codex_argv(opts, proj, session)
-      r = R.run_command(argv, chdir: proj, stdin: prompt, timeout: opts[:timeout], env: codex_env(opts))
+      r = R.run_command(argv, chdir: proj, stdin: prompt, timeout: opts[:timeout], env: R.codex_env(opts, home))
       parsed = parse_codex(r.out, names, fixture)
     end
     parsed.merge(stdout: r.out, stderr: r.err, completion: completion(opts[:tool], r, parsed))
   end
 
   # 1 つの turn を走らせ、その turn の前後の差分を足す。
-  def self.run_turn(opts, proj, names, prompt, fixture, session = nil)
+  def self.run_turn(opts, proj, names, prompt, fixture, session = nil, home = nil)
     before = snapshot(proj)
     recheck_codex_home!(opts) if opts[:tool] == "codex"
-    r = run_one(opts, proj, names, prompt, fixture, session)
+    r = run_one(opts, proj, names, prompt, fixture, session, home)
     r.merge(changed: changed_paths(before, snapshot(proj)))
   end
 
@@ -600,7 +596,7 @@ module ProbeSkillBehavior
 
   # 最後の turn は、前の turn が exited で終わり、session の id が 1 つだけ取れたときに始める。session の記録は、終わり方 (途中の例外と
   # 割り込みを含む) によらず、この run の分だけを消す。
-  def self.run_turns(opts, proj, names, c, fixture)
+  def self.run_turns(opts, proj, names, c, fixture, home)
     claude = opts[:tool] == "claude-code"
     id = claude ? SecureRandom.uuid : nil
     out = Turns.new(turns: [], contexts: [])
@@ -608,7 +604,7 @@ module ProbeSkillBehavior
     seen = 0
     prompts = c["before"].map { |b| b["prompt"] } + [c["prompt"]]
     prompts.each_with_index do |prompt, i|
-      r = run_turn(opts, proj, names, prompt, fixture, { id: id, resume: i.positive? })
+      r = run_turn(opts, proj, names, prompt, fixture, { id: id, resume: i.positive? }, home)
       out.turns << r
       ids = r[:session_ids]
       id = ids.first if i.zero? && !claude && ids.length == 1
@@ -754,7 +750,13 @@ module ProbeSkillBehavior
     with_turns = cases.any? { |c| c["before"] }
 
     fix_preflight!(cases, opts[:tool], fixtures_root)
-    host_version = preflight!(opts[:tool], codex_env(opts), turns: with_turns)
+    host_version = if opts[:tool] == "codex"
+                     R.with_empty_home("skill-behavior-preflight-home-") do |home|
+                       preflight!(opts[:tool], R.codex_env(opts, home), turns: with_turns)
+                     end
+                   else
+                     preflight!(opts[:tool], AutoMemory::ENV_OFF, turns: with_turns)
+                   end
     raw_dir = "#{opts[:out]}.raw"
     raise Error, "raw log directory is a symlink: #{raw_dir}" if File.symlink?(raw_dir)
 
@@ -777,7 +779,15 @@ module ProbeSkillBehavior
         Dir.mktmpdir("skill-behavior-") do |base|
           proj = prepare_run(base, opts[:tool], fixture_dir, placed.fetch(c["id"]))
           info = infos.fetch(c["fixture"])
-          done = c["before"] ? run_turns(opts, proj, names, c, info) : Turns.new(turns: [run_turn(opts, proj, names, c["prompt"], info)])
+          done = if opts[:tool] == "codex"
+                   R.with_empty_home("skill-behavior-home-") do |home|
+                     c["before"] ? run_turns(opts, proj, names, c, info, home) :
+                       Turns.new(turns: [run_turn(opts, proj, names, c["prompt"], info, nil, home)])
+                   end
+                 else
+                   c["before"] ? run_turns(opts, proj, names, c, info, nil) :
+                     Turns.new(turns: [run_turn(opts, proj, names, c["prompt"], info)])
+                 end
           # 最後の turn の結果 (始めなかったら nil)
           last = done.turns[c["before"] ? c["before"].length : 0]
           # 差分を取った後に、run の後の code を隔離の中で走らせる (書き込みは拒むので、差分は変わらない)。
