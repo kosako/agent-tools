@@ -23,24 +23,24 @@
     {
       "name": "grill-me",
       "repo": "mattpocock/skills",
-      "pin": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+      "pin": "f72828b1963140a33111a18bb3c4c64ebac305bc",
       "notice": "shared/skills/personal-grill-me/NOTICE.md",
       "files": {
-        "skills/productivity/grilling/SKILL.md": "d2f09a18e6a6c65c55f1271ba08dfeaf06f0bed3",
+        "skills/productivity/grilling/SKILL.md": "692b3210bcb2cfc964038c543634898fd20fe0ae",
         "skills/productivity/grill-me/SKILL.md": "3947ff9c4ad980d14fc07fccbf659d47c114e81d"
       }
     },
     {
       "name": "grill-with-docs",
       "repo": "mattpocock/skills",
-      "pin": "4ae2317ddb22b046e26455e4f9c9b3aaaf62212d",
+      "pin": "f72828b1963140a33111a18bb3c4c64ebac305bc",
       "notice": "shared/skills/personal-grill-with-docs/NOTICE.md",
       "files": {
-        "skills/productivity/grilling/SKILL.md": "d2f09a18e6a6c65c55f1271ba08dfeaf06f0bed3",
+        "skills/productivity/grilling/SKILL.md": "692b3210bcb2cfc964038c543634898fd20fe0ae",
         "skills/engineering/grill-with-docs/SKILL.md": "62b9efb6f991d1b229adee7506962f13ced0c499",
-        "skills/engineering/domain-modeling/SKILL.md": "a4438c6879c517d1a08e2b5fbca049b632688dfe",
-        "skills/engineering/domain-modeling/GLOSSARY-FORMAT.md": "9c0b4c7a2e8507c23cbb5e0baa66d81699321cc6",
-        "skills/engineering/domain-modeling/ADR-FORMAT.md": "d7e61f30a9fd8ca70d9ee68f019c2a9ebf2d13f7"
+        "skills/engineering/domain-modeling/SKILL.md": "310b16e0b7147a1f566921273829574c11e02b39",
+        "skills/engineering/domain-modeling/GLOSSARY-FORMAT.md": "09f5f79d9f625304e51ee93a1940167a582360c1",
+        "skills/engineering/domain-modeling/ADR-FORMAT.md": "274ca5e7f62aea2d3f08be4b10f2e7ebbd2295d6"
       }
     },
     {
