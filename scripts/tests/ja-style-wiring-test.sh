@@ -102,7 +102,7 @@ check.call(handoff, step3, "publish の前に通す句",
            "publish の前に、`personal-packet publish --dry-run <issue>` が出す本文を `personal-ja-style-check --stdin` に通します。")
 check.call(handoff, step3, "保存した節を直さない句",
            "保存した節は直しません (手順 1.5 で CLI に渡す前の本文に通してあり、保存した後に直すと直接の編集になるため。#782)。")
-check.call(handoff, "### 1.5. packet を更新する (local、常に)", "CLI に渡す前に通す句",
+check.call(handoff, "### 1.5. packet を更新する (local)", "CLI に渡す前に通す句",
            "本文は、CLI に渡す前に `personal-ja-style-check --stdin` に通し、指摘を直すか、そのままにする理由を持つ (保存した節は後から直さないため。手順 3)。")
 check.call(handoff, step3, "作業ログを通す句",
            "書き込む本文も、記録の前に `personal-ja-style-check --stdin` に通し、指摘を直すか、そのままにする理由を持ちます。")

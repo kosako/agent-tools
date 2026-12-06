@@ -19,6 +19,8 @@ Ruby 2.6 と標準 library、git、同じ directory の `personal-public-safety-
 tool の呼び出しごとや、一定の時間ごとには書きません。
 read-only の review・監査・相談、status-only、書き込みを禁じられた session は記録しません。
 無人で起動された session は、brief に指定があるときだけ記録します。
+OpenCode の session は対象外です。進み具合は会話の中の下書きに留めます。
+判定は `personal-review-request` の Claude route の「どの session で動いているか」に従います。
 外部の記録先だけへの書き込み禁止は、その記録先に適用します。許可された local の記録は続けます。
 更新に失敗しても作業は続け、原因を自分で直さずに、1 行で伝えます。worker は exit code と stderr の 1 行を最終 message の `未完` に書きます。
 たとえば、置き場を ignore に追記する、`--dir` を付け替える、`.git/info/exclude` を書き換える修復は行いません。
@@ -43,6 +45,7 @@ personal-session-progress --help
 ```
 
 `update` と `locate` の `--client` は必須です。`codex` か `claude-code` を毎回指定します。
+OpenCode の session は client の対象外であり、session の記録を作りません。
 `--session-id` があればそれを使い、省略時は client に対応する env を使います。
 Codex は `CODEX_THREAD_ID`、Claude Code は `CLAUDE_CODE_SESSION_ID` です。
 両方の env があっても client で選びます。ID が無ければ exit 1。PID や時刻からは作りません。

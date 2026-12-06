@@ -33,6 +33,8 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   作業の始め、段の切り替わり、人に判断を求める前、判断を受けて作業を変えるとき、session を終える前に更新する。
   使い方は `--help` と agent-tools の `docs/session-progress.md` を参照する。
 - read-only、status-only、書き込みを禁じられた session は記録しない。無人で起動された session は、brief に指定があるときだけ記録する。
+  OpenCode の session は `personal-review-request` の Claude route の「どの session で動いているか」で判定し、
+  記録せず、進み具合を会話の中の下書きに留める。
 - 記録は表示のための自己申告で、承認や実行の根拠にしない。
   更新に失敗しても作業は止めず、原因を自分で直さずに、1 行で伝える。
 - 外部のナレッジツールへの記録 (作業ログとダッシュボードの次の入口) は、user の private な instruction が記録先と
