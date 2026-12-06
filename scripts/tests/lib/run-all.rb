@@ -42,7 +42,8 @@ class RunAll
   SLOWEST = 10
   # 1 本ずつ、ほかが終わった後に走らせる test と、その理由。
   ALONE = {
-    "opencode-plugin-test.sh" => "短い時間の上限で題材の script を止める。混むと、script が pid を書く前に止まる。手元で core の 2 倍に並べると揺れた",
+    "opencode-plugin-test.sh" => "短い時間の上限 (500 ms) で題材の script を止める。混むと、script が pid を書く前に止まる。" \
+                                 "手元で core の 2 倍に並べると揺れた。題材は先に 1 回起動して温め、node の 2 つの pass は test の中で並べる",
     "safe-run-test.sh" => "続けて届く signal の順序と、止めるまでの実時間を見る。手元で core の 2 倍に並べると揺れた",
   }.freeze
   # 並べる数に数えずに、最初から走らせる test と、その理由 (#910)。止める対象、終わりの記録、走らせた数の照合には入れる。
