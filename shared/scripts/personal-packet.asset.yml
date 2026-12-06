@@ -14,9 +14,10 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 # #869 で、gh の応答を失った投稿を Issue の写しで確かめる処理を追加した。
 # #855 で、run-start 時の担当変更と結果への記録を追加した。
+# #871 で、最新の写しや marker 日時が読めない pull を停止させた。
 review:
   human_review: approved
-  approved_build_id: sha256:c58f40d1142d7bd23c7c6b3b556ec3c040418d5c601e3121b176d8869a513442
+  approved_build_id: sha256:00bcbc7cad28eac1ee0a7e3f7336a1e1c34efd1aed09dc553e6cf7cba0a85909
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-packet.rb
