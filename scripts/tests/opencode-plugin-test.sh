@@ -115,19 +115,47 @@ signal_leftovers() {
   done
 }
 
+# leftover_processes の行 ($1) の process が消えるか、猶予の時計 ($cl_timer) が終わるまで、0.05 秒ごとに kill -0
+# で見る (走査より軽く、消えたらすぐ分かる)。node の pass は数えない (KILL してあり、回収するまで zombie で残る)。
+# すべて消えたら 0、猶予が切れたら 1 を返す。
+wait_leftovers() {
+  wl_pids=$(printf '%s\n' "$1" | cut -d ' ' -f 1)
+  while kill -0 "$cl_timer" 2>/dev/null; do
+    wl_alive=
+    for wl_pid in $wl_pids; do
+      case " $default_pid $no_detect_pid " in *" $wl_pid "*) continue ;; esac
+      if kill -0 "$wl_pid" 2>/dev/null; then
+        wl_alive=1
+        break
+      fi
+    done
+    [ -n "$wl_alive" ] || return 0
+    sleep 0.05
+  done
+  return 1
+}
+
 # 中断で抜けるとき (node の 2 つの pass を待ち終える前) だけ、pass と、pass が起動した process (plugin が別の
 # process group で起動した題材の script とその子を含む) を止め、消えるのを待ってから、そこまでの log を出す (どの
 # case で止まったかを残すため)。fail で抜けるときは両方を待ち終えて pid を消してあるので、止めない。
-# 外の runner (run-all と safe-run) は TERM から 2 秒で group に KILL を送るので、1 回の走査を軽くしてある。
-# 1. 後片付けの間に届く signal は無視する (2 回目の INT で後片付けが途中で切れないように)。
+# 外の runner (run-all と safe-run) は TERM から 2 秒で group に KILL を送るので、その前に終える。
+# 1. 後片付けの間に届く signal は無視する (2 回目の INT で後片付けが途中で切れないように)。猶予の時計として
+#    1 秒の sleep を起動する (この sh の子で目印を持たないので、走査には入らない)。
 # 2. pass を STOP する (題材を新しく起動させず、親子のつながりを走査まで保つ)。
-# 3. 走査して見つけた process を止めることを、走査が何も見つけなくなるまで繰り返す (上限つき)。はじめの 2 回は
-#    TERM (実物の hook は TERM で check を止め、自分の一時 dir を消してから終わる)、3 回目からは KILL を送る (1 回は
-#    約 0.25 秒)。pass 自身は、1 回目の走査の結果によらず KILL する (STOP のまま残すと、下の wait が終わらない)。
-# 4. pass を回収し、log を出して、$tmp を消す。
+# 3. 走査して見つけた process を止めることを、走査が何も見つけなくなるまで繰り返す (上限つき)。時計が動いている
+#    間は TERM を送り、送った process が消えるのを待つ (実物の hook は TERM で check を止め、自分の一時 dir を消して
+#    から終わる)。時計が終わっても残る process と、その後に見つけた process には KILL を送る。pass 自身は、1 回目の
+#    走査の結果によらず KILL する (STOP のまま残すと、下の wait が終わらない)。
+#    猶予を時間で決めるのは、走査の速さによらず hook に同じ時間を渡すため。手元の計測では、走査は 1 回約 0.1 秒で、
+#    猶予は最初の TERM から約 0.9 秒になる。hook は TERM から 0.2 秒以内に消えた。猶予が切れた後の KILL、確認の
+#    走査、log と $tmp の削除は約 0.3 秒で、signal から終わるまでは長くて約 1.5 秒になる。後片付けが猶予より長い
+#    hook (TERM を無視する check を safe-run が 2 秒待つときなど) は、外の 2 秒に収めるために KILL する。
+# 4. 時計を止めて回収し、pass を回収し、log を出して、$tmp を消す。
 cleanup() {
   if [ -n "$default_pid$no_detect_pid" ]; then
     trap '' HUP INT TERM
+    sleep 1 &
+    cl_timer=$!
     for cl_pid in $default_pid $no_detect_pid; do kill -STOP "$cl_pid" 2>/dev/null || :; done
     cl_round=0
     while :; do
@@ -141,10 +169,16 @@ cleanup() {
         echo "interrupted; processes of the test are still running: $(printf '%s\n' "$cl_found" | cut -d ' ' -f 1 | tr '\n' ' ')" >&2
         break
       fi
-      if [ "$cl_round" -le 2 ]; then cl_signal=TERM; else cl_signal=KILL; fi
-      signal_leftovers "$cl_signal" "$cl_found"
+      if kill -0 "$cl_timer" 2>/dev/null; then
+        signal_leftovers TERM "$cl_found"
+        if wait_leftovers "$cl_found"; then continue; fi
+      fi
+      signal_leftovers KILL "$cl_found"
       sleep 0.1
     done
+    # 時計は TERM を無視する (上の trap を継ぐ) ので KILL で止める。
+    kill -KILL "$cl_timer" 2>/dev/null || :
+    wait "$cl_timer" 2>/dev/null || :
     for cl_pid in $default_pid $no_detect_pid; do wait "$cl_pid" 2>/dev/null || :; done
     for cl_log in "$tmp/node-default.log" "$tmp/node-no-detect.log"; do
       if [ -f "$cl_log" ]; then
