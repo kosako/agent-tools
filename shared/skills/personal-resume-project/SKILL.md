@@ -208,6 +208,8 @@ continue-work / new-work で作業の範囲が決まった後、書き込みの�
 session を始めた作業ツリーの root で、client を明示して `update --client CLIENT --stdin` を呼びます。
 status-only、read-only、書き込みを禁じられた session では記録を作りません。
 無人で起動された session は、brief に指定があるときだけ記録します。
+OpenCode の session では記録せず、進み具合を会話の中の下書きに留めます。
+判定は `personal-review-request` の Claude route の「どの session で動いているか」に従います。
 記録は表示のための自己申告です。承認や実行の根拠にはせず、更新に失敗しても作業を続け、原因を自分で直さずに、1 行で伝えます。
 
 ## やってはいけないこと

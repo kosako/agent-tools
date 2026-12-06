@@ -48,7 +48,7 @@ terms = lambda do |where, text, words|
 end
 
 handoff = "shared/skills/personal-session-handoff/SKILL.md"
-step = "### 1.5. packet を更新する (local、常に)"
+step = "### 1.5. packet を更新する (local)"
 terms.call("手順 1.5 の直接編集しない文", one.call(handoff, step, :sentences, "直接編集しません"), %w[worker-update #782])
 terms.call("手順 1.5 の digest の順の文", one.call(handoff, step, :sentences, "SHA-256 を先に取り"), %w[その後に 読み直して])
 terms.call("手順 1.5 の PR を出した worker の順の文", one.call(handoff, step, :sentences, "open のうちに"),

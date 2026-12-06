@@ -34,6 +34,9 @@ Codex の sandbox から読める場所に置くため。
 | `## 結果` | worker (実装) / reviewer (verdict) / orchestrator (委譲した worker の起動時の担当変更、停止記録、転記の後の回収・trailer 検査・公開する内容の gate の停止 (#412 / #413)。見出しは `orchestrator/claude`)。packet に書けない worker (委譲した Codex) の分は orchestrator が worker の最終 message から転記する (見出しは `worker/codex`) | `### <日付> <役割/agent>` 見出しで区切って追記 |
 | `## 次の入口` | worker (委譲した worker の分は orchestrator が worker の最終 message から写す。worker が止まって最終 message が無いときは orchestrator が続きの入り方を書く。修正 round (review の指摘、または転記の後に受け入れ条件を満たさないと判断したとき。#412) を始めるときは orchestrator が書く。下記) | 現在地に上書き |
 
+OpenCode の session は表の書き手の対象外です。packet を更新せず、書く内容は会話の中の下書きに留めます。
+session の判定は `personal-review-request` の Claude route の「どの session で動いているか」に従います。
+
 frontmatter の `run` / `tab` (起動の記録) と `last_run` (最後の run dir) を書く・消すのも orchestrator だけ。
 
 worker は `依頼` を書き換えない。受け入れ条件が曖昧なら `結果` に質問を追記して止まり、
