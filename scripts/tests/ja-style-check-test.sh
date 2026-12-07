@@ -209,8 +209,26 @@ check "E13 nested parentheses", nrules.call("（説明（123））。") == ["par
 check "paren-stack has no upper limit on the aside", nrules.call("前（#{'あ' * 100}。#{'い' * 100}）後。") == ["paren-stack"] &&
                                                        nrules.call("前（#{'あ' * 100}）中（#{'い' * 100}）後。") == ["paren-stack"]
 check "nested parentheses right after the opening", nrules.call("前（（補足））後。") == ["paren-stack"] && nrules.call("前((補足))後。") == ["paren-stack"]
+check "a numeric paren is part of the outer aside", nrules.call("（説明（12）その後。終わり）") == ["paren-stack"] &&
+                                                     nrules.call("前（説明説明（12）説明）中（#{p8}）後。") == ["paren-stack"] &&
+                                                     nrules.call("前（説明（12）いう）中（#{p8}）後。") == ["paren-stack"] &&
+                                                     nrules.call("前（説明（12）い）中（#{p8}）後。").empty?
+check "numeric parens alone do not fire", nrules.call("（説明（12））。").empty? && nrules.call("（（12））。").empty? && nrules.call("値（1）と（23）。").empty?
+check "a short aside with a numeric paren stays short", nrules.call("前（説明（1））中（#{p8}）後。").empty?
+check "unclosed nested parentheses fire", nrules.call("（a（12") == ["paren-stack"] && nrules.call("（a（b") == ["paren-stack"]
+check "a stray closing paren is ignored", nrules.call("a）（#{p8}）b）（#{p8}）").include?("paren-stack") && nrules.call("a）b（c）。").empty?
+# 数字の括弧を同じ長さの字に置き換えると、走査の判定は、上限も数字の例外も無い正規表現の判定と同じになる。無作為の行で突き合わせる。
+oracle = /[(（](?=[^()（）]*。)(?>[^()（）]*)[)）]|[(（](?>[^()（）]{8,})[)）][^。]{0,60}?[(（](?>[^()（）]{8,})[)）]|[(（](?>[^()（）]*)[(（]/
+alphabet = %w[（ ） ( ) 。 1 2] + (%w[あ い う] * 6) + [" "]
+rng = Random.new(925)
+mismatch = (1..4000).map { (0...rng.rand(0..90)).map { alphabet[rng.rand(alphabet.size)] }.join }.find do |line|
+  expected = oracle.match?(line.gsub(/[(（]\d{1,2}[)）]/) { |m| "x" * m.size })
+  nrules.call(line).include?("paren-stack") != expected
+end
+check "paren-stack agrees with the reference regex on random lines (#{mismatch.inspect})", mismatch.nil?
 check "paren-stack is one note per line", notes.call("（a。b）（c。d）（e（f））").size == 1
 check "paren-stack reports the line", notes.call("本文。\n補足（a。b）。").first.line == 2
+check "paren-stack snippet is at the first hit", notes.call("（あ。い）" + "う" * 80 + "（え（お））").first.snippet.include?("（あ。い）")
 # verb-repeat は入力全体で数える。
 check "E14 two uses do not fire", nrules.call("値を足す。さらに足す。").empty?
 check "E15 three uses in a short text fire once", nrules.call("値を足す。さらに足す。もう一度足す。") == ["verb-repeat"]

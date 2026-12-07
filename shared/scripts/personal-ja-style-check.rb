@@ -117,16 +117,17 @@ module JaStyleCheck
   SPLIT_COMPOUND = /(?<![そこあど])の(?:前|後)の|(?:範囲|対象|想定)の外(?![国来部側])/
   # 動詞の終わり (る・た・い・く・ず・う。「ない」「ている」を含む) の後の「形にする」「形です」など。
   KATACHI = /[るたいくずう]形(?:に(?:する|した|して|します|しまし|なる|なっ|なり)|です|でした)/
-  # 1 行に当てる。括弧の中に「。」がある / 8 字以上の補足が「。」をはさまず 2 つある (間は 60 字まで) /
-  # 括弧の入れ子 (中が 1〜2 桁の数字だけの括弧は除く)。補足の長さに上限は無い。括弧の中身の字は括弧を含まないので、
-  # 1 つの開き括弧から読むのは次の括弧までで済む。中身は先読みと atomic group で 1 回だけ読み、後戻りで同じ範囲を
-  # 何度も読まない (閉じない括弧の中に「。」が続く行で、時間が字数の 2 乗にならないように)。
-  PAREN_INNER = "[^()（）\\n]"
-  PAREN_STACK = Regexp.new([
-    "[(（](?=#{PAREN_INNER}*。)(?>#{PAREN_INNER}*)[)）]",
-    "[(（](?>#{PAREN_INNER}{8,})[)）][^。\\n]{0,60}?[(（](?>#{PAREN_INNER}{8,})[)）]",
-    "[(（](?>#{PAREN_INNER}*)[(（](?!\\d{1,2}[)）])",
-  ].join("|"))
+  # paren-stack は 1 行の括弧を、開きと閉じの対で読む (半角と全角は区別しない)。次のどれかに当たれば参考を出す。
+  # - 括弧の中に「。」がある。
+  # - 外側の括弧で、中身が PAREN_ASIDE 字以上の補足が 2 つあり、間が PAREN_GAP 字までで「。」を含まない。
+  # - 括弧の中に括弧がある (入れ子)。中が 1〜2 桁の数字だけの括弧 (`（12）`) は入れ子に数えず、外側の中身として読む。
+  # 字数は括弧の内側の字数で、空白と中の括弧を含む。補足の長さに上限は無い。
+  PAREN_ASIDE = 8
+  PAREN_GAP = 60
+  PAREN_OPEN = ["(", "（"].freeze
+  PAREN_CLOSE = [")", "）"].freeze
+  # 開いている括弧の状態: 開きの位置、中身の字数、「。」を含むか、中身が数字だけか (中に括弧があれば字数が 2 を超える)。
+  ParenFrame = Struct.new(:pos, :len, :period, :digits)
   # 自家製の和語と、定着した言い方の例。口・窓・印は、後ろに助詞・読点・句点・閉じ括弧が続くときだけ拾う。
   COINED_NEXT = "(?=[をがはにでの、。)）])"
   COINED = [
@@ -324,10 +325,46 @@ module JaStyleCheck
     end
 
     def paren_rule(text, lineno)
-      m = PAREN_STACK.match(text)
-      return unless m
-      note_at("paren-stack", lineno, text, m,
-              "1 行に括弧の補足を重ねているか、括弧の中に文がある。補足が文になるなら別の文にする")
+      pos = paren_hit(text)
+      return unless pos
+      note("paren-stack", lineno, "1 行に括弧の補足を重ねているか、括弧の中に文がある。補足が文になるなら別の文にする",
+           around(text, pos, 40))
+    end
+
+    # 当たった所 (開き括弧の位置) のうち最初のものを返す。当たらなければ nil。行を 1 回だけ読み、中身を切り出さない。
+    def paren_hit(text)
+      stack = []
+      asides = [] # 外側の括弧で、中身が PAREN_ASIDE 字以上のもの: [開きの位置, 閉じの位置]
+      hits = []
+      text.each_char.with_index do |c, i|
+        if PAREN_OPEN.include?(c)
+          stack << ParenFrame.new(i, 0, false, true)
+        elsif PAREN_CLOSE.include?(c)
+          next if stack.empty? # 対の無い閉じ括弧は読まない
+          frame = stack.pop
+          numeric = frame.digits && frame.len.between?(1, 2)
+          if stack.empty?
+            hits << frame.pos if frame.period
+            asides << [frame.pos, i] if frame.len >= PAREN_ASIDE
+          else
+            hits << frame.pos unless numeric
+            # 中の括弧は、外側の中身の字数に入る。中の括弧の「。」は、中の括弧が入れ子で当たるので外側には写さない。
+            stack.last.len += frame.len + 2
+          end
+        elsif (frame = stack.last)
+          frame.len += 1
+          frame.period = true if c == "。"
+          frame.digits = false unless c.between?("0", "9")
+        end
+      end
+      # 閉じないまま残った括弧のうち、2 つ目から先は入れ子。
+      hits.concat(stack.drop(1).map(&:pos))
+      # 補足の 2 つ目は、すぐ次の長い補足だけを見れば足りる (間の短い方が条件を満たす)。
+      asides.each_cons(2) do |(open, close), (next_open, _)|
+        gap = next_open - close - 1
+        hits << open if gap <= PAREN_GAP && !text[close + 1, gap].include?("。")
+      end
+      hits.min
     end
 
     def title_rule(text, lineno)
