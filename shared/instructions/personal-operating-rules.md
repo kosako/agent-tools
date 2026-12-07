@@ -85,11 +85,11 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
 - bot の PR (今は Dependabot) には AI の trailer が無い。PR と全 commit の author が閉じた表の bot で、commit に GitHub の
   署名があることを GitHub の API で確かめて routing し (判定の正本は `personal-review-routing-preflight`)、reviewer は Claude。
   表に無い bot、fork、印を満たさない commit のある PR は fail-closed (人の review) で、trailer の route へ戻さない (#553)。
-- PR の review のコメントの投稿は standing rule で許可する: 現在のユーザーの review の依頼に伴う、PR の review の
-  依頼・結果・follow-up (指摘への対応) のコメントは、毎回の投稿の明示なしに投稿してよい (`personal-review-request` の
-  write gate の standing rule。#537)。この standing rule は merge / approve / 修正 / commit / push を含まない (個人 project の
-  操作と merge は下の「個人 project の GitHub の操作と merge」)。投稿の前の public-safety の gate (下の「public safety」) は
-  そのまま当てる。
+- PR の review コメントの投稿は、standing rule で許可する。現在のユーザーが review を頼んだときは、その review の
+  依頼・結果・follow-up (指摘への対応) のコメントを、投稿ごとの明示なしに PR へ投稿してよい。`personal-review-request` の
+  write gate が言う standing rule は、これに当たる (#537)。この standing rule は merge / approve / 修正 / commit / push を
+  含まない (個人 project の操作と merge は下の「個人 project の GitHub の操作と merge」)。投稿前の public-safety の gate
+  (下の「public safety」) は、そのまま当てる。
 
 ## 個人 project の GitHub の操作と merge
 
@@ -104,33 +104,35 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   - Issue の起票・コメント・label、自分の Issue の close
   - PR の作成・本文の更新・コメント、CI の再実行
   - feature branch への push。rebase した branch の `--force-with-lease` は、agent が作った PR の branch だけ
-  - merge 済みの自分の branch の削除 (tip が merge した PR の head と一致し、失う commit が無いときだけ)。配備済みの
-    `personal-merged-branch-cleanup` (`<tool home>/agent-tools/scripts/`) で消す。この条件を確かめて比較つきで消すので、
-    `git branch -D` や `git push --delete` を直接使わない (`docs/merged-branch-cleanup.md`。#640)
+  - merge 済みの自分の branch を消す。消してよいのは、tip が merge した PR の head と一致し、失う commit が無いときだけ。
+    配備済みの `personal-merged-branch-cleanup` (`<tool home>/agent-tools/scripts/`) で消す。script がこの条件を照合して
+    比較つきで消すので、`git branch -D` や `git push --delete` を直接使わない (`docs/merged-branch-cleanup.md`。#640)
 - PR の merge は、次をすべて満たすとき agent がしてよい。
   - routing preflight が author を単一の AI か表の bot と判定した (`personal-review-request` の「レビュアーの決定」)。
-  - 別の AI の review の最終の verdict が `APPROVE` で、review の結果に残した対象 (base ref・base OID・head OID) が PR の
+  - 別の AI がした review の最終の verdict が `APPROVE` で、review の結果に残した対象 (base ref・base OID・head OID) が PR の
     今の差分と一致する。一致は、base ref と head が同じで、review の base OID と head の merge-base が、PR の今の base と
-    head の merge-base と同じこと。PR の今の base は base の branch の今の先端で、PR の `base.sha` ではない (古いことがある)。
-    base を付け替えた・親の branch を rebase した・commit を足したときは、review をやり直す (stacked PR では、head が
-    同じでも差分の基点が変わる)。Dependabot の pin の bump は、AI の review の代わりに `personal-dependabot-pin-check` の ok でよい (`personal-review-request` の「bot の PR」)。
-    review の結果の `Independence:` の行が、routing の author への独立した review (`cross-review verified`。pin の検査の結果は
-    `deterministic check`) を示すこと。second opinion や人の review として記録した結果は、この条件の承認に使わない (#668)。
+    head の merge-base と同じこと。PR の今の base とは base branch の今の先端のことで、PR の `base.sha` ではない
+    (古いことがある)。base を付け替えた・親の branch を rebase した・commit を足したときは、review をやり直す (stacked
+    PR では、head が同じでも差分の基点が変わる)。Dependabot の pin の bump は、AI の review の代わりに
+    `personal-dependabot-pin-check` の ok でよい (`personal-review-request` の「bot の PR」)。review 結果の
+    `Independence:` 行が、routing が判定した author から独立した review を示すこと。示す値は `cross-review verified` で、
+    pin の検査の結果では `deterministic check`。second opinion や人の review として記録した結果は、この条件の承認に
+    使わない (#668)。
   - 必要な check (base の `.github/repo-baseline.json` の `required_checks`) が、head ですべて success で、merge state が
     `CLEAN`。必要な check の一覧が無い・空・読めないとき、check の状態を取れないときは、agent は merge しない。
   - squash の本文を `personal-ja-style-check` と public-safety の gate に通した。merge は `--match-head-commit` に full
     SHA を渡して head に固定し、squash で行う。
-- 上の条件 (squash の本文の検査を除く) は、配備済みの `personal-merge-preflight <PR番号> --repo <owner/repo>`
+- 上の条件は、squash の本文の検査を除いて、配備済みの `personal-merge-preflight <PR番号> --repo <owner/repo>`
   (`<tool home>/agent-tools/scripts/`) で確かめ、exit 0 のときだけ merge する (`docs/merge-preflight.md`。#662)。
   `--match-head-commit` には出力の `head:` の OID を渡し、merge の `--repo` には preflight に渡したのと同じ
   `owner/repo` を渡す。exit 1 (条件を満たさない) と exit 2 (判定できない) では merge しない。
   script が無い・動かないときも、手で確かめた結果で代えて merge せず、人に伝える。
-- この節、上の PR の review のコメントの standing rule、各 skill の write gate を変える PR は、人が merge する。許可の
+- この節、上の review コメントの standing rule、各 skill の write gate を変える PR は、人が merge する。許可の
   規則を agent が自分で広げないため。
-- merge の後の配備 (agent-tools の `setup.sh` の dry-run → `--apply` → 再 dry-run → doctor) も agent が行い、結果を報告
-  する。人が merge した PR も、merge を確かめた後は同じ。
+- merge 後の配備 (agent-tools の `setup.sh` の dry-run → `--apply` → 再 dry-run → doctor) も agent が行い、結果を報告
+  する。人が merge した PR も、merge を確認した後は同じ。
 - 人に確認する操作 (今までどおり)。
-  - default branch への直接の push と force push、default branch と他の人の branch の履歴の書き換え
+  - default branch への直接の push と force push、default branch と他人の branch での履歴の書き換え
   - 未 merge の作業を含む branch や、tag・release の削除
   - repo の設定・branch protection・secret・Actions の権限の変更
   - Issue・PR・コメントの削除、他人の Issue / PR の close
