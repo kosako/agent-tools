@@ -506,6 +506,9 @@ result = invoke_check(2, {}, args: ["--accept-warnings", "--accept-warnings"])
 assert(result["reason_code"] == "input", "duplicate accept-warnings rejected")
 result = invoke_check(0, {}, title: "実装する—検査する (#7)")
 assert(result["style_findings"] > 0, "style findings counted without blocking")
+# 文体の検査の参考 (note) は findings に入らないので、style_findings に数えない (#925)。
+result = invoke_check(0, {}, title: "写しを作る (#7)")
+assert(result["style_findings"] == 0, "style notes are not counted as findings")
 
 # Each public material is checked, even when the cumulative diff is empty.
 branch

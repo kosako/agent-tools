@@ -5,7 +5,8 @@
 # 投稿はしない。何も書かず、network に触れない。
 #
 # かける検査は、この script と同じ directory の次の 3 つ。それぞれの規則と出力は変えない。
-# - personal-ja-style-check --stdin                     文体。指摘だけで、止めない検査
+# - personal-ja-style-check --stdin [--title-line]      文体。指摘だけで、止めない検査。--title-line は題名を渡したときだけ付ける。
+#   参考 (note) の行は表示するだけで、件数にも exit 3 にも数えない (#925)
 # - personal-work-marker-check --kind <kind> --stdin    目印の形。--marker-kind を渡したときだけ
 # - personal-public-safety-gate --stdin                 公開の前の gate
 # 3 つは、途中で止めずにすべてかける (1 つが止まっても、残りの結果を 1 回で読めるように)。
@@ -69,7 +70,7 @@ module PostCheck
     raise UsageError, "題名と本文を合わせて #{MAX_INPUT_BYTES} byte を超える" if combined.bytesize > MAX_INPUT_BYTES
 
     dir = File.dirname(File.realpath(__FILE__))
-    style = check_style(dir, combined)
+    style = check_style(dir, combined, titled: !title.nil?)
     marker = check_marker(dir, opts[:marker_kind], opts[:marker_kind] == "pr" ? combined : body)
     gate = check_gate(dir, combined)
 
@@ -197,9 +198,11 @@ module PostCheck
     status.nil? ? "stop (signal)" : "stop (exit #{status})"
   end
 
-  # 文体: 指摘だけの検査。exit 0 で、件数の行を決まった形 (count_line) で読めたときだけ使える。
-  def check_style(dir, input)
-    out, err, status = capture(dir, STYLE_NAME, ["--stdin"], input)
+  # 文体: 指摘だけの検査。exit 0 で、件数の行を決まった形 (count_line) で読めたときだけ使える。題名を渡されたときは、
+  # 1 行目を題名として見る (--title-line)。参考 (note) の行は表示するだけで、件数の行には入らない (#925)。
+  def check_style(dir, input, titled:)
+    args = titled ? ["--stdin", "--title-line"] : ["--stdin"]
+    out, err, status = capture(dir, STYLE_NAME, args, input)
     return unavailable if out.nil?
 
     count = count_line(out, STYLE_COUNT)
