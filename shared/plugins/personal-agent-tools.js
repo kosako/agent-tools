@@ -54,7 +54,8 @@ const DEFAULT_TIMEOUT_MS = Object.freeze({ safeGh: 10000, fastEditCheck: 30000, 
 // 終えられるように、safe-run の後始末の最悪 (約 8 秒) より長くする (#467)。options.termGraceMs はこれより
 // 短くする方向だけ受け付ける (既定との min)。
 const TERM_GRACE_MS = 10000
-// 猶予の間に group が空になったかを確かめる間隔 (ms)。
+// 猶予の間に group が空になったかを確かめる間隔 (ms)。猶予の待ちは、script (leader) の exit の event でも 1 回
+// 起きて確かめる (#922)。
 const GROUP_POLL_MS = 100
 // KILL の後に group が空になるのを確かめる長さ (ms)。KILL された member は親 (孤児なら launchd / init) に
 // 回収されるまで group に残る (2026-10-10 の macOS の実測で 20 ms 以内)。過ぎても members が残れば、停止を
@@ -205,13 +206,29 @@ function signalGroup(pgid, signal) {
 // GROUP_POLL_MS ごとに signal 0 で確かめ、ms 以内に group が空になれば true (signal 0 の EPERM は members が
 // 居る扱い)。時間は単調時計 (performance.now) で計る。Date.now だと system の時計の補正で猶予が縮み
 // (後始末中の子を KILL してしまう)、逆向きの補正では延びる。
-async function waitForEmptyGroup(pgid, ms) {
+// leaderExit (leader の exit の event で解決する promise) を渡すと、その解決でも今の待ちを起こして確かめる
+// (#922)。TERM で終わる script の group は、終わった直後に空と分かり、GROUP_POLL_MS の格子を待たない。exit の
+// event は 1 回なので、exit で起きるのも 1 回だけで、その後は GROUP_POLL_MS ごとに戻る。exit が済んでいれば
+// 最初の待ちがすぐ起きる。起きた回の timer は消す (node の event loop を引き止めない)。
+async function waitForEmptyGroup(pgid, ms, leaderExit) {
   const deadline = performance.now() + ms
-  while (performance.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, GROUP_POLL_MS))
-    if (signalGroup(pgid, 0) === "empty") return true
+  // 今の待ちを起こす関数。待ちを抜けた後に exit が来ても何もしない。
+  let wake = null
+  if (leaderExit !== undefined) leaderExit.then(() => wake?.())
+  try {
+    while (performance.now() < deadline) {
+      let timer
+      await new Promise((resolve) => {
+        wake = resolve
+        timer = setTimeout(resolve, GROUP_POLL_MS)
+      })
+      clearTimeout(timer)
+      if (signalGroup(pgid, 0) === "empty") return true
+    }
+    return false
+  } finally {
+    wake = null
   }
-  return false
 }
 
 // timeout の後始末: group に TERM を送り、graceMs まで group が空になるのを待ち、members が残っていれば KILL を
@@ -220,7 +237,9 @@ async function waitForEmptyGroup(pgid, ms) {
 // process が回収するので、pgid は members が居る間だけ有効。KILL は members が居ると確かめた直後に送る (その
 // 間に group が空になり、番号が別の group に再利用される窓は残る)。group が空と確かめられたら null、確かめ
 // られなければ理由 (送れなかった signal と、KILL の後も members が残ったこと) を返す。
-async function stopGroup(pgid, graceMs) {
+// leader の exit の event で待ちを起こすのは猶予の待ちだけ (TERM で終わる script を待たせないため。#922)。KILL の
+// 後の確認は、今までどおり GROUP_POLL_MS ごとに確かめる。
+async function stopGroup(pgid, graceMs, leaderExit) {
   const denied = []
   const send = (signal) => {
     const result = signalGroup(pgid, signal)
@@ -228,7 +247,7 @@ async function stopGroup(pgid, graceMs) {
     return result
   }
   if (send("SIGTERM") === "empty") return null
-  if (await waitForEmptyGroup(pgid, graceMs)) return null
+  if (await waitForEmptyGroup(pgid, graceMs, leaderExit)) return null
   if (send("SIGKILL") === "empty") return null
   if (await waitForEmptyGroup(pgid, KILL_CONFIRM_MS)) return null
   return [...denied, "members remained after SIGKILL"].join(", ")
@@ -247,6 +266,10 @@ function spawnScript(script, payload, { cwd, timeoutMs, graceMs, env }) {
       stdio: "pipe",
       detached: true,
     })
+    // leader の exit の event (後始末の猶予の待ちを起こす。#922)。起動の直後に作るので、timeout の前に leader が
+    // 終わっていても (group の子が stdio を持ち続けて close が来ない形)、後始末の最初の待ちがすぐ起きる。once なので
+    // exit の後に listener は残らない。
+    const leaderExit = new Promise((resolveExit) => child.once("exit", () => resolveExit()))
     let stdout = ""
     let stderr = ""
     let settled = false
@@ -263,7 +286,7 @@ function spawnScript(script, payload, { cwd, timeoutMs, graceMs, env }) {
       // 停止を確認できないときだけ、固定の文と理由を足す (通常の timeout の warn は変えない)。
       const reason = `timed out after ${timeoutMs} ms`
       const unconfirmed = (detail) => `${reason}; its process group may not have stopped (${detail})`
-      stopGroup(child.pid, graceMs).then(
+      stopGroup(child.pid, graceMs, leaderExit).then(
         (detail) => reject(new ScriptFailure(script, detail === null ? reason : unconfirmed(detail))),
         (error) => reject(new ScriptFailure(script, unconfirmed(error.message))),
       )

@@ -10,6 +10,7 @@
 // tmp に向ける。実物の tool home は読まない。
 import { spawnSync } from "node:child_process"
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { createRequire, syncBuiltinESMExports } from "node:module"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
 
@@ -49,6 +50,8 @@ const GRACE_EDGE_MS = 1000
 const GRACE_EDGE_OBSERVE_MS = 300
 // P11 で Date.now を進める量 (system の時計の補正の再現)。猶予 (SHORT_GRACE_MS) よりずっと大きい。
 const CLOCK_JUMP_MS = 60000
+// 猶予の間に group が空かを確かめる間隔 (plugin の GROUP_POLL_MS)。P14 から後で、確認の回数の上限に使う。
+const GROUP_POLL_MS = 100
 // hook が返った後、node の process が終わるまでの許容 (timer が残れば猶予の残りぶん待つ)。
 const EXIT_LAG_MS = 1000
 const ORIGINAL_OUTPUT = "original tool output\nline 2"
@@ -118,6 +121,13 @@ const homes = {
   // 残る (親が TERM で終わると、group に member が居ても close が先に来る形)。
   termClean: makeHome("term-clean", termScript("sleep 15 &"), 0o755),
   termIgnorer: makeHome("term-ignorer", termScript("( trap '' TERM; exec sleep 15 ) </dev/null >/dev/null 2>&1 &"), 0o755),
+  // 後始末の猶予の待ちを leader の exit の event でも起こす (#922) の題材。どれも leader の pid を cwd の leaders.pids
+  // に足す。leaderOnly は group に leader だけが居て、TERM で終わる (exit の時点で group は空)。leaderIgnorer は group
+  // に leader だけが居て、TERM を無視する (猶予の後の KILL で終わる)。leaderGone は leader がすぐに自分で終わり、
+  // stdio を持ったままの子 (TERM で終わる) が残る (close が来ずに timeout になり、後始末の前に exit が済んでいる形)。
+  leaderOnly: makeHome("leader-only", `#!/bin/sh\ncase "$1" in warmup) exit 0 ;; esac\necho $$ >> leaders.pids\nexec sleep 15\n`, 0o755),
+  leaderIgnorer: makeHome("leader-ignorer", `#!/bin/sh\ncase "$1" in warmup) exit 0 ;; esac\necho $$ >> leaders.pids\ntrap '' TERM\nexec sleep 15\n`, 0o755),
+  leaderGone: makeHome("leader-gone", `#!/bin/sh\ncase "$1" in warmup) exit 0 ;; esac\necho $$ >> leaders.pids\nsleep 15 &\necho $! >> children.pids\n`, 0o755),
   // 起動と payload / env / cwd を $HOME の下に記録する (出力なしの exit 0)。env.log には、許可外の
   // sentinel と AGENT_TOOLS_CHECKS_CONFIG が子 process から見えるかを script ごとに書く。
   // changed-scope-qa は実行中の idle を skip することを確かめるため少し寝る。
@@ -139,11 +149,12 @@ mkdirSync(homes.missing, { recursive: true })
 
 // 新しく書いた script の初回の実行は遅いことがある (2026-10-10 の macOS の実測で 90〜720 ms。2 回目からは数 ms)。
 // timeout の case は 500 ms (SHORT_TIMEOUT_MS) で script を止めるので、初回の遅さが重なると、slow は child.pid を
-// 書く前に (P5・E6・Q4)、termClean と termIgnorer は trap を置く前に (P7 から後) 止まる。途中で止められた初回の
-// 実行は温まらない (同じ case の 2 回目の実行も遅いまま) ので、home を作った直後に 1 回ずつ最後まで実行しておく。
-// exit1 と garbage も温める。初回が遅いと、fail-open の case が題材の終わり方を通らずに timeout で通ってしまうため。
-// slow・termClean・termIgnorer は引数 warmup で何も書かずに 0 で終わる。exit1 (1) と garbage (0) は本文のとおりに
-// 終わり、どちらも file を書かない。slow・exit1・garbage は、plugin が起動する 3 本だけを温める。
+// 書く前に (P5・E6・Q4)、termClean と termIgnorer は trap を置く前に (P7 から後)、leader の 3 つ (#922) は pid を
+// 書く前に (P14 から後) 止まる。途中で止められた初回の実行は温まらない (同じ case の 2 回目の実行も遅いまま) ので、
+// home を作った直後に 1 回ずつ最後まで実行しておく。exit1 と garbage も温める。初回が遅いと、fail-open の case が
+// 題材の終わり方を通らずに timeout で通ってしまうため。slow・termClean・termIgnorer と leader の 3 つは引数 warmup で
+// 何も書かずに 0 で終わる。exit1 (1) と garbage (0) は本文のとおりに終わり、どちらも file を書かない。slow・exit1・
+// garbage は、plugin が起動する 3 本だけを温める。
 const PLUGIN_SCRIPTS = [SAFE_GH, FAST_EDIT, QA]
 const WARM_UPS = [
   [homes.slow, PLUGIN_SCRIPTS, 0],
@@ -151,6 +162,9 @@ const WARM_UPS = [
   [homes.garbage, PLUGIN_SCRIPTS, 0],
   [homes.termClean, Object.keys(SCRIPT_SOURCES), 0],
   [homes.termIgnorer, Object.keys(SCRIPT_SOURCES), 0],
+  [homes.leaderOnly, Object.keys(SCRIPT_SOURCES), 0],
+  [homes.leaderIgnorer, Object.keys(SCRIPT_SOURCES), 0],
+  [homes.leaderGone, Object.keys(SCRIPT_SOURCES), 0],
 ]
 for (const [home, names, status] of WARM_UPS) {
   for (const name of names) {
@@ -856,6 +870,284 @@ console.log(JSON.stringify({ elapsed: resolvedAt - started, resolvedAt, warns, o
   console.log("ok P13 an unexpected kill failure is reported as an unconfirmed stop")
 }
 
+// --- P14-P19: 猶予の待ちを leader の exit の event でも起こす (#922) -------------------------------------------------
+// 時間の長さではなく、event の順序で確かめる (負荷で timer が遅れても結果は変わらない)。plugin が起動した leader の
+// ChildProcess を捕まえて exit の event を記録し、group 宛ての signal と signal 0 の確認を順に記録する。exit の event
+// と、SIGTERM / SIGKILL の送信からは、setImmediate で「その周回の終わり」の印を置く。exit の event は event loop の
+// poll の段で起き、setImmediate は同じ周回の check の段で走る。その間に timer は走らないので、exit の event から
+// その周回の終わりまでの確認は、exit の event から (microtask で) 起きたものに限られる。SIGTERM は timeout の timer
+// から送られるので、SIGTERM からその周回の終わりまでの確認も、次の timer を待たずに起きたものに限られる。
+// spawn は node:child_process の spawn を包み、syncBuiltinESMExports で plugin の import に反映する。
+const childProcessModule = createRequire(import.meta.url)("node:child_process")
+
+function nextTurn() {
+  return new Promise((resolve) => setImmediate(resolve))
+}
+
+// event loop を引き止めている timer の数。
+function activeTimeouts() {
+  return process.getActiveResourcesInfo().filter((name) => name === "Timeout").length
+}
+
+// body({events, children, exitListenersAtSpawn}) の間だけ、plugin の spawn と group 宛て (pid が負) の process.kill を
+// 記録する。events は起きた順の配列で、{kind: "exit"} / {kind: "exit-turn", timeouts} / {kind: "signal", signal} /
+// {kind: "signal-turn", signal} / {kind: "probe", result} / {kind: "resolved"} (runWatched が足す)。result は signal 0
+// の結果 ("sent" か error の code)、timeouts はその周回の終わりの activeTimeouts()。exitListenersAtSpawn は、spawn が
+// 返した時点 (plugin と test が listener を付ける前) の child ごとの exit の listener の数。test の exit の listener は
+// plugin のものより先に付き、once なので exit の後には残らない。
+async function watchStop(body) {
+  const events = []
+  const children = []
+  const exitListenersAtSpawn = []
+  const realSpawn = childProcessModule.spawn
+  const realKill = process.kill
+  childProcessModule.spawn = function (...args) {
+    const child = realSpawn.apply(this, args)
+    children.push(child)
+    exitListenersAtSpawn.push(child.listenerCount("exit"))
+    child.once("exit", () => {
+      events.push({ kind: "exit" })
+      setImmediate(() => events.push({ kind: "exit-turn", timeouts: activeTimeouts() }))
+    })
+    return child
+  }
+  syncBuiltinESMExports()
+  process.kill = (pid, signal) => {
+    if (pid >= 0) return realKill.call(process, pid, signal)
+    if (signal !== 0) {
+      events.push({ kind: "signal", signal })
+      setImmediate(() => events.push({ kind: "signal-turn", signal }))
+      return realKill.call(process, pid, signal)
+    }
+    try {
+      const sent = realKill.call(process, pid, signal)
+      events.push({ kind: "probe", result: "sent" })
+      return sent
+    } catch (error) {
+      events.push({ kind: "probe", result: error.code })
+      throw error
+    }
+  }
+  try {
+    return await body({ events, children, exitListenersAtSpawn })
+  } finally {
+    process.kill = realKill
+    childProcessModule.spawn = realSpawn
+    syncBuiltinESMExports()
+  }
+}
+
+// hook を呼び、resolve した時点を events に足す。その周回の終わりの印が載るまで待ってから返る。
+async function runWatched(trace, hooks, home, output, deadlineMs, label) {
+  await runAfter(hooks, home, bashInput("gh issue view 1"), output, deadlineMs, label)
+  trace.events.push({ kind: "resolved" })
+  await nextTurn()
+}
+
+// 失敗の文に載せる events の短い形。続けて同じものは「×回数」にまとめる (確認が回り続ける退行でも文が膨らまない)。
+function describeEvents(events) {
+  const words = events.map((event) => {
+    if (event.kind === "probe") return `probe:${event.result}`
+    if (event.kind === "signal" || event.kind === "signal-turn") return `${event.kind}:${event.signal}`
+    if (event.kind === "exit-turn") return `exit-turn:${event.timeouts}`
+    return event.kind
+  })
+  const runs = []
+  for (const word of words) {
+    const last = runs[runs.length - 1]
+    if (last && last.word === word) last.count += 1
+    else runs.push({ word, count: 1 })
+  }
+  return runs.map(({ word, count }) => (count === 1 ? word : `${word}×${count}`)).join(" ")
+}
+
+function findEvent(events, predicate, from = 0) {
+  const index = events.slice(from).findIndex(predicate)
+  return index === -1 ? -1 : from + index
+}
+
+function probesIn(events, from, to) {
+  return events.slice(from + 1, to).filter((event) => event.kind === "probe")
+}
+
+// 猶予 graceMs の間の確認の回数の上限。GROUP_POLL_MS ごとの確認に、exit で起きる 1 回を足し、timer が早めに起きうる
+// 分の余裕として 2 倍にする。負荷で timer が遅れると回数は減るだけなので、上限は負荷で破れない。
+function probeLimit(graceMs) {
+  return 2 * (Math.ceil(graceMs / GROUP_POLL_MS) + 1)
+}
+
+const isSignal = (signal) => (event) => event.kind === "signal" && event.signal === signal
+const isKind = (kind) => (event) => event.kind === kind
+
+// P14 (R01・R05): TERM で leader が終わり group が空になったら、leader の exit の event で確かめて、timer を待たずに
+// resolve する。起きた回の timer は消す (hook が resolve した周回の終わりに、plugin の timer が残らない)。
+{
+  const client = makeClient("ok")
+  const hooks = await makeHooks(client, { timeoutMs: { safeGh: SHORT_TIMEOUT_MS }, termGraceMs: LONG_GRACE_MS })
+  const output = toolOutput()
+  const baseline = activeTimeouts()
+  const { events } = await watchStop(async (trace) => {
+    await runWatched(trace, hooks, homes.leaderOnly, output, SHORT_TIMEOUT_MS + LONG_GRACE_MS + DEADLINE_MARGIN_MS, "P14")
+    return trace
+  })
+  const { leaders, alive } = await settleGroup()
+  const term = findEvent(events, isSignal("SIGTERM"))
+  const exit = findEvent(events, isKind("exit"))
+  const exitTurn = findEvent(events, isKind("exit-turn"))
+  const resolved = findEvent(events, isKind("resolved"))
+  const trace = describeEvents(events)
+  assert(leaders === 1 && term !== -1 && exit > term, `P14: the leader must start once and end on SIGTERM (fixture assumption), got ${leaders} / ${trace}`)
+  const woken = probesIn(events, exit, exitTurn)
+  assert(woken.length === 1 && woken[0].result === "ESRCH", `P14: the leader's exit must wake one check that finds the group empty, before any timer, got ${trace}`)
+  assert(resolved > exit && resolved < exitTurn, `P14: the hook must resolve right after the leader's exit, before any timer, got ${trace}`)
+  assert(findEvent(events, isKind("signal"), term + 1) === -1, `P14: no signal may follow SIGTERM, got ${trace}`)
+  assert(events[exitTurn].timeouts <= baseline, `P14: no timer may be left when the hook resolves, got ${events[exitTurn].timeouts} active (${baseline} before the hook)`)
+  assert(alive.length === 0, `P14: nothing must be left, but ${alive.join(", ")} survived`)
+  assert(output.output === ORIGINAL_OUTPUT, "P14: output must be unchanged")
+  assertTimeoutWarn(client, SAFE_GH, SHORT_TIMEOUT_MS, "the tool result was left unchanged", "P14")
+  console.log("ok P14 the leader's exit ends the wait without the poll interval")
+}
+
+// P15 (R02): leader は TERM で終わるが、TERM を無視する子が group に残る (P8 と同じ題材)。exit で 1 回だけ確かめ、
+// その後は GROUP_POLL_MS ごとの確認に戻り (確認が回り続けない)、猶予が切れたら KILL を送る。
+{
+  const client = makeClient("ok")
+  const hooks = await makeHooks(client, { timeoutMs: { safeGh: SHORT_TIMEOUT_MS }, termGraceMs: SHORT_GRACE_MS })
+  const output = toolOutput()
+  const { events } = await watchStop(async (trace) => {
+    await runWatched(trace, hooks, homes.termIgnorer, output, SHORT_TIMEOUT_MS + SHORT_GRACE_MS + DEADLINE_MARGIN_MS, "P15")
+    return trace
+  })
+  const { terms, children, alive } = await settleGroup()
+  const term = findEvent(events, isSignal("SIGTERM"))
+  const kill = findEvent(events, isSignal("SIGKILL"))
+  const exit = findEvent(events, isKind("exit"))
+  const exitTurn = findEvent(events, isKind("exit-turn"))
+  const resolved = findEvent(events, isKind("resolved"))
+  const trace = describeEvents(events)
+  assert(terms === 1 && children === 1 && term !== -1 && exit > term && kill > exit, `P15: the leader must end on SIGTERM and leave its child to SIGKILL (fixture assumption), got ${terms} / ${children} / ${trace}`)
+  const woken = probesIn(events, exit, exitTurn)
+  assert(woken.length === 1 && woken[0].result !== "ESRCH", `P15: the leader's exit must wake exactly one check, which sees the child, got ${trace}`)
+  assert(resolved > kill, `P15: the hook must not resolve before SIGKILL while the child remains, got ${trace}`)
+  const graceProbes = probesIn(events, term, kill).length
+  assert(graceProbes <= probeLimit(SHORT_GRACE_MS), `P15: after the exit, the grace must go back to checks every ${GROUP_POLL_MS} ms, got ${graceProbes} checks in ${SHORT_GRACE_MS} ms`)
+  assert(alive.length === 0, `P15: SIGKILL after the grace must remove the child, but ${alive.join(", ")} survived`)
+  assert(output.output === ORIGINAL_OUTPUT, "P15: output must be unchanged")
+  assertTimeoutWarn(client, SAFE_GH, SHORT_TIMEOUT_MS, "the tool result was left unchanged", "P15")
+  console.log("ok P15 after the leader's exit, a remaining child is checked every poll interval and killed after the grace")
+}
+
+// P16 (R02): exit で起きた後も GROUP_POLL_MS ごとに確かめ続け、残った子が猶予の途中で居なくなれば、KILL を送らずに
+// resolve する。子は、exit で起きた確認を見届けてから test が消す (猶予は LONG_GRACE_MS で、時間の余裕は大きい)。
+{
+  const client = makeClient("ok")
+  const hooks = await makeHooks(client, { timeoutMs: { safeGh: SHORT_TIMEOUT_MS }, termGraceMs: LONG_GRACE_MS })
+  const output = toolOutput()
+  let removed = []
+  const { events } = await watchStop(async (trace) => {
+    const pending = runWatched(trace, hooks, homes.termIgnorer, output, SHORT_TIMEOUT_MS + LONG_GRACE_MS + DEADLINE_MARGIN_MS, "P16")
+    const sawExit = await waitFor(() => trace.events.some(isKind("exit-turn")), SHORT_TIMEOUT_MS + DEADLINE_MARGIN_MS)
+    if (sawExit) {
+      removed = readLines(CHILD_PIDS).map(Number).filter(isAlive)
+      for (const pid of removed) process.kill(pid, "SIGKILL")
+    }
+    await pending
+    return trace
+  })
+  const { terms, alive } = await settleGroup()
+  const exit = findEvent(events, isKind("exit"))
+  const exitTurn = findEvent(events, isKind("exit-turn"))
+  const resolved = findEvent(events, isKind("resolved"))
+  const trace = describeEvents(events)
+  assert(terms === 1 && removed.length === 1 && exit !== -1, `P16: the leader must end on SIGTERM and leave one child (fixture assumption), got ${terms} / ${removed.length} / ${trace}`)
+  const woken = probesIn(events, exit, exitTurn)
+  assert(woken.length === 1 && woken[0].result !== "ESRCH" && resolved > exitTurn, `P16: the check woken by the exit must see the child (fixture assumption), got ${trace}`)
+  assert(findEvent(events, isSignal("SIGKILL")) === -1, `P16: once the child is gone, the poll after the exit must end the wait without SIGKILL, got ${trace}`)
+  const last = probesIn(events, exitTurn, resolved)
+  assert(last.length >= 1 && last[last.length - 1].result === "ESRCH", `P16: the hook must resolve on a check that finds the group empty, got ${trace}`)
+  assert(alive.length === 0, `P16: nothing must be left, but ${alive.join(", ")} survived`)
+  assertTimeoutWarn(client, SAFE_GH, SHORT_TIMEOUT_MS, "the tool result was left unchanged", "P16")
+  console.log("ok P16 after the leader's exit, the poll still ends the wait when the group empties")
+}
+
+// P17 (R04): leader が後始末の前に終わっている (stdio を持ったままの子が残り、close が来ずに timeout になる)。exit の
+// event は済んでいるので、TERM の後の最初の待ちはすぐ起きて確かめる (次の timer を待たない)。子は TERM で終わるので、
+// KILL は送らずに resolve する。
+{
+  const client = makeClient("ok")
+  const hooks = await makeHooks(client, { timeoutMs: { safeGh: SHORT_TIMEOUT_MS }, termGraceMs: LONG_GRACE_MS })
+  const output = toolOutput()
+  const { events } = await watchStop(async (trace) => {
+    await runWatched(trace, hooks, homes.leaderGone, output, SHORT_TIMEOUT_MS + LONG_GRACE_MS + DEADLINE_MARGIN_MS, "P17")
+    return trace
+  })
+  const { children, alive } = await settleGroup()
+  const exit = findEvent(events, isKind("exit"))
+  const term = findEvent(events, isSignal("SIGTERM"))
+  const termTurn = findEvent(events, (event) => event.kind === "signal-turn" && event.signal === "SIGTERM")
+  const trace = describeEvents(events)
+  assert(children === 1 && exit !== -1 && term > exit, `P17: the leader must exit before the timeout, leaving one child (fixture assumption), got ${children} / ${trace}`)
+  assert(probesIn(events, term, termTurn).length === 1, `P17: with the leader already gone, the first wait after SIGTERM must wake at once, before any timer, got ${trace}`)
+  assert(findEvent(events, isSignal("SIGKILL")) === -1, `P17: a child that SIGTERM ends must not be killed, got ${trace}`)
+  assert(alive.length === 0, `P17: nothing must be left, but ${alive.join(", ")} survived`)
+  assert(output.output === ORIGINAL_OUTPUT, "P17: output must be unchanged")
+  assertTimeoutWarn(client, SAFE_GH, SHORT_TIMEOUT_MS, "the tool result was left unchanged", "P17")
+  console.log("ok P17 a leader that already exited wakes the first wait at once")
+}
+
+// P18 (R03・R07): leader だけが group に居て TERM を無視する。猶予の間は GROUP_POLL_MS ごとに確かめ、猶予が切れたら
+// KILL を送る。KILL の後の確認は exit の event を使わず、GROUP_POLL_MS ごとの確認で空と分かってから resolve する。
+{
+  const client = makeClient("ok")
+  const hooks = await makeHooks(client, { timeoutMs: { safeGh: SHORT_TIMEOUT_MS }, termGraceMs: SHORT_GRACE_MS })
+  const output = toolOutput()
+  const started = performance.now()
+  const { events } = await watchStop(async (trace) => {
+    await runWatched(trace, hooks, homes.leaderIgnorer, output, SHORT_TIMEOUT_MS + SHORT_GRACE_MS + DEADLINE_MARGIN_MS, "P18")
+    return trace
+  })
+  const elapsed = performance.now() - started
+  const { leaders, alive } = await settleGroup()
+  const term = findEvent(events, isSignal("SIGTERM"))
+  const kill = findEvent(events, isSignal("SIGKILL"))
+  const exit = findEvent(events, isKind("exit"))
+  const exitTurn = findEvent(events, isKind("exit-turn"))
+  const resolved = findEvent(events, isKind("resolved"))
+  const trace = describeEvents(events)
+  assert(leaders === 1 && term !== -1 && kill > term && exit > kill, `P18: the leader must outlive SIGTERM and end on SIGKILL (fixture assumption), got ${leaders} / ${trace}`)
+  const graceProbes = probesIn(events, term, kill)
+  assert(graceProbes.length >= 1 && graceProbes.length <= probeLimit(SHORT_GRACE_MS), `P18: the grace must be checked every ${GROUP_POLL_MS} ms, got ${graceProbes.length} checks in ${SHORT_GRACE_MS} ms`)
+  assert(elapsed >= SHORT_TIMEOUT_MS + SHORT_GRACE_MS - 50, `P18: SIGKILL must wait for the grace (${Math.round(elapsed)} ms)`)
+  assert(probesIn(events, exit, exitTurn).length === 0 && resolved > exitTurn, `P18: the check after SIGKILL must not wake on the leader's exit, got ${trace}`)
+  const confirm = probesIn(events, exitTurn, resolved)
+  assert(confirm.length >= 1 && confirm[confirm.length - 1].result === "ESRCH", `P18: the hook must resolve on a poll that finds the group empty, got ${trace}`)
+  assert(alive.length === 0, `P18: nothing must be left, but ${alive.join(", ")} survived`)
+  assert(output.output === ORIGINAL_OUTPUT, "P18: output must be unchanged")
+  assertTimeoutWarn(client, SAFE_GH, SHORT_TIMEOUT_MS, "the tool result was left unchanged", "P18")
+  console.log("ok P18 a leader that ignores SIGTERM is polled, killed after the grace, and confirmed by the poll")
+}
+
+// P19 (R08): timeout にならない普段の実行では、exit の event の promise を作るだけで、signal を送らず、warn も出力も
+// 変わらない。exit の後に plugin の exit の listener は残らない (spawn が返した時点の数に戻る。test の listener も once
+// で外れる)。
+{
+  const client = makeClient("ok")
+  const hooks = await makeHooks(client, { timeoutMs: { safeGh: REAL_TIMEOUT_MS } })
+  const output = toolOutput()
+  const { events, children, exitListenersAtSpawn } = await watchStop(async (trace) => {
+    await runWatched(trace, hooks, homes.recorder, output, REAL_TIMEOUT_MS, "P19")
+    return trace
+  })
+  const trace = describeEvents(events)
+  assert(children.length === 1 && findEvent(events, isKind("exit")) !== -1, `P19: the script must start once and exit (fixture assumption), got ${children.length} / ${trace}`)
+  const left = children[0].listenerCount("exit")
+  assert(left === exitListenersAtSpawn[0], `P19: no exit listener of the plugin may be left after the script exits, got ${left} (${exitListenersAtSpawn[0]} when spawn returned)`)
+  assert(findEvent(events, (event) => event.kind === "signal" || event.kind === "probe") === -1, `P19: a run without a timeout must not signal the group, got ${trace}`)
+  assert(output.output === ORIGINAL_OUTPUT, "P19: output must be unchanged")
+  assert(client.calls.length === 0, `P19: no warn expected, got ${client.calls.length}`)
+  console.log("ok P19 a run without a timeout leaves no exit listener")
+}
+
 // === 品質ループ: fast-edit-check (tool.execute.after) ==========================================
 
 // E1: edit (絶対 path / 相対 path) と write。check が失敗したら末尾に要約が足され、成功なら無変更。
@@ -943,6 +1235,9 @@ console.log(JSON.stringify({ elapsed: resolvedAt - started, resolvedAt, warns, o
 // E4: 総予算を超えたら残りの file は check しない。予算の内に resolve する。予算は、最初の file で
 // ruby (hook と、hook が check を起動する personal-safe-run。#467) と slow check が起動して記録を書き終える余裕を
 // 持たせ、slow check の 5 秒より短くする。
+// 経過時間は単調時計 (performance.now) で測る (#922)。壁の時計で測ると、system の時計の補正が経過時間に入る。測り方が
+// 壁の時計に戻ったら落ちるように、測り始めた後から測り終えるまで Date.now を CLOCK_JUMP_MS 進めておく (plugin は
+// Date.now を使わない。E5b・E5c)。
 {
   const budgetMs = 3000
   const client = makeClient("ok")
@@ -950,11 +1245,18 @@ console.log(JSON.stringify({ elapsed: resolvedAt - started, resolvedAt, warns, o
   process.env.AGENT_TOOLS_CHECKS_CONFIG = configs.slow
   const files = ["a.rb", "b.rb", "c.rb"].map((name) => ({ filePath: join(editRepo, name), type: "update" }))
   const output = toolOutput({ files })
-  const started = Date.now()
-  await runAfter(hooks, homes.real, patchInput(), output, budgetMs + DEADLINE_MARGIN_MS, "E4 budget")
-  const elapsed = Date.now() - started
+  const realDateNow = Date.now
+  const started = performance.now()
+  Date.now = () => realDateNow() + CLOCK_JUMP_MS
+  let elapsed
+  try {
+    await runAfter(hooks, homes.real, patchInput(), output, budgetMs + DEADLINE_MARGIN_MS, "E4 budget")
+    elapsed = performance.now() - started
+  } finally {
+    Date.now = realDateNow
+  }
   process.env.AGENT_TOOLS_CHECKS_CONFIG = configs.fake
-  assert(elapsed < budgetMs + 500, `E4: the hook must resolve within the total budget (${elapsed} ms)`)
+  assert(elapsed < budgetMs + 500, `E4: the hook must resolve within the total budget (${Math.round(elapsed)} ms)`)
   const ran = readLines(slowCheckLog)
   assert(JSON.stringify(ran) === JSON.stringify([join(editRepo, "a.rb")]), `E4: only the first file may be checked within the budget, got ${JSON.stringify(ran)}`)
   assert(output.output === ORIGINAL_OUTPUT, "E4: output must be unchanged")

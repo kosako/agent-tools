@@ -359,10 +359,12 @@ M13 / M14 / M17 (OpenCode 1.18.30)。
     timeout の warn は script ごとに 1 回だけなので、2 回目以降の中断は log に出ない。fast-edit-check で
     1 回の after の残りの時間を超える check は、編集のたびに止められ、その file は検査されない。
   - timeout の止め方 (#467): script の process group に TERM を送り、group が空になるまで最大 10 秒待って
-    (100 ms ごとに確かめる)、members が残っていれば KILL を送り、空になるのを最大 1 秒確かめる。script が
-    TERM で終わっても、TERM を無視する子が stdio を閉じて残りうるので、終わりは script の終了ではなく group
-    が空かどうかで決める。10 秒は、hook script の子 (#467 で hook が check の起動に使う safe-run) が check を
-    止めて回収し終えられるように、safe-run の後始末の最悪 (約 8 秒) より長くした値。猶予と確認の時間は単調
+    (100 ms ごとと、script が終わった直後に確かめる。#922)、members が残っていれば KILL を送り、空になるのを最大
+    1 秒確かめる (100 ms ごと)。script が TERM で終わっても、TERM を無視する子が stdio を閉じて残りうるので、
+    終わりは script の終了ではなく group が空かどうかで決める。script が終わった直後の確認は、TERM で終わる
+    script の後始末を 100 ms の格子に乗せないためで、空でなければ 100 ms ごとの確認に戻る。10 秒は、hook
+    script の子 (#467 で hook が check の起動に使う safe-run) が check を止めて回収し終えられるように、
+    safe-run の後始末の最悪 (約 8 秒) より長くした値。猶予と確認の時間は単調
     時計 (`performance.now`) で計る (system の時計の補正で猶予が縮んで後始末中の子を KILL したり、延びたり
     しない)。
     - timeout のときだけ、呼び出しは後始末が済むまで (最大で猶予の 10 秒 + 確認の 1 秒ぶん) 遅れて返る
