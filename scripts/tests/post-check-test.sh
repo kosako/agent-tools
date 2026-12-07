@@ -89,6 +89,25 @@ check "--style-reviewed turns the findings into ok", s == 0 && e.empty? && o.inc
 s, o, = post(BODY + ["--style-reviewed"])
 check "--style-reviewed without findings is ok", s == 0 && last_line(o) == "post-check: ok"
 
+# ---- 参考 (note) は表示するだけで、件数と exit 3 に数えない (#925)。本物の文体の検査で見る。
+NOTE = "写しを使う。\n"
+s, o, e, = post(BODY, body: NOTE)
+check "notes alone are ok", s == 0 && e.empty? && o.include?("style: 0 finding(s)\n") && last_line(o) == "post-check: ok"
+check "the note is shown indented", o.include?("  -:1: [coined-term] (参考) ") && o.include?("  ja-style-check: 1 note(s) (参考。")
+check "the finding count line stays last in the style block", o.include?("  ja-style-check: 1 note(s) (参考。finding の件数に数えない)\n  ja-style-check: 0 finding(s) in 1 input(s)\nmarker: skipped\n")
+s, o, = post(BODY, body: STYLE + NOTE)
+check "a finding with a note still exits 3 with the finding count only", s == 3 && o.include?("style: 1 finding(s)\n") && last_line(o).start_with?("post-check: style-findings (1 件。")
+s, o, = post(BODY + ["--style-reviewed"], body: STYLE + NOTE)
+check "--style-reviewed with a finding and a note is ok", s == 0 && last_line(o) == "post-check: ok"
+# 題名を渡したときだけ、1 行目を題名として見る (--title-line)。
+LONG_TITLE = "あ" * 30 + "、" + "い" * 30
+s, o, = post(BODY + ["--title", LONG_TITLE])
+check "a long title gets a long-title note and stays ok", s == 0 && o.include?("  -:1: [long-title] (参考) ") && o.include?("style: 0 finding(s)\n")
+s, o, = post(BODY, body: LONG_TITLE + "\n\n確認しました。\n")
+check "the first body line is not a title without --title", s == 0 && !o.include?("[long-title]")
+s, o, = post(BODY + ["--title", "短い題名"])
+check "a short title gets no long-title note", s == 0 && !o.include?("[long-title]")
+
 # ---- 止める (exit 1)。文体の指摘の exit 3 や --style-reviewed は、止める理由を上書きしない。
 [
   ["a gate warning alone", 676, WARNING, "gate-warning", "gate: warning"],
@@ -229,7 +248,12 @@ body = "BODY_ONLY 本文\n"
   active.each do |name|
     marker = name == TOOLS[1]
     check "#{label}: stdin of #{name}", File.binread(File.join(dir, name + ".input")) == (marker && kind != "pr" ? body : combined).b
-    check "#{label}: argv of #{name}", File.binread(File.join(dir, name + ".args")) == (marker ? ["--kind", kind, "--stdin"] : ["--stdin"]).join("\n").b
+    # 文体の検査だけ、題名があるときに --title-line を付ける (#925)。
+    expected = if marker then ["--kind", kind, "--stdin"]
+               elsif name == TOOLS[0] && title then ["--stdin", "--title-line"]
+               else ["--stdin"]
+               end
+    check "#{label}: argv of #{name}", File.binread(File.join(dir, name + ".args")) == expected.join("\n").b
   end
   check "#{label}: the output adds neither the title nor the body", !o.include?("TITLE") && !o.include?("BODY_ONLY")
 end

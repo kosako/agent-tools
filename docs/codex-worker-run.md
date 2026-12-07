@@ -610,7 +610,7 @@ personal-codex-worker-run check --repo <main worktree の root> --issue <N> --ti
 `head_oid` は main に取り込んだ branch の tip です。以後の検査もこの OID に固定します。
 `base_oid` は fetch 済みの `origin/main` と head の merge-base です。
 `commits` はその範囲の commit 数で、0件は成功しません。
-`style_findings` は題名と本文の文体の指摘数です。指摘だけでは止めません。
+`style_findings` は題名と本文の文体の指摘数です。指摘だけでは止めません。文体の検査の参考 (note) は数えません (#925)。
 `marker` は個人 project の目印が通れば `ok`、対象外または判定不能なら `skipped` です。
 `--accept-warnings` を付け、gate の警告を受け入れて成功した場合は `"accepted_warnings":true` も返します。
 警告が無い場合は、この項目を返しません。

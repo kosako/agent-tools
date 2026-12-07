@@ -18,13 +18,15 @@ usage: personal-post-check --body-file <file> [--title <題名>] [--marker-kind 
 
 | 順 | 検査 | 起動の形 | 渡す入力 |
 | --- | --- | --- | --- |
-| 1 | 文体 ([ja-style-check](ja-style-check.md)) | `personal-ja-style-check --stdin` | 題名があれば「題名、空行、本文」。無ければ本文 |
+| 1 | 文体 ([ja-style-check](ja-style-check.md)) | `personal-ja-style-check --stdin`。題名があれば `--title-line` も付ける | 題名があれば「題名、空行、本文」。無ければ本文 |
 | 2 | 目印 ([work-markers](work-markers.md)) | `personal-work-marker-check --kind <kind> --stdin` | `pr` は「題名、空行、本文」。`review-result` と `escape-issue` は本文だけ |
 | 3 | gate ([publication-safety](publication-safety.md)) | `personal-public-safety-gate --stdin` | 文体と同じ |
 
 - 3 つは、途中で止めずにすべてかけます。1 つが止まっても、残りの結果を 1 回で読めます。
 - 目印の検査は `--marker-kind` を渡したときだけかけます。目印は個人 project だけに当てる決まりなので、渡すかどうかは
   呼び出し側が決めます ([work-markers](work-markers.md) の「対象」)。
+- 文体の検査の `--title-line` は、1 行目を題名として見る option です (#925)。題名を渡さないときは付けず、本文の 1 行目を
+  題名として扱いません。
 - 検査は argv で起動し、shell を通しません。symlink から起動しても、検査は実体の隣から探します。
 
 ## 引数
@@ -61,6 +63,8 @@ post-check: style-findings (1 件。読んで直すか、--style-reviewed を付
 - `unavailable` は、検査の file が無い・起動できないとき、文体の検査が exit 0 で終わらないとき、件数の行を読めないときです。
   件数の行は、検査の stdout の最後の行で、同じ形の行がほかに無いときだけ読みます (途中の行や重複した行から件数を拾いません)。
   目印の検査の件数の行も同じ読み方で、形が外れたら見出しは `stop (exit <N>)` になります (止める判定は exit で決まり、変わりません)。
+- 文体の検査の参考 (note) の行 (`[<規則>] (参考) …`) と参考の件数の行も、字下げして表示します。参考は `style:` の件数にも、
+  exit 3 にも数えません (#925)。件数の行は参考の件数の行の後、文体の検査の最後の行に来ます。
 - gate の行は、stderr、stdout の順に出します。3 つの検査が出す行のほかに、題名や本文を出力に足しません。
 - exit 0・1・3 のとき、stderr には何も出しません (検査の stderr も stdout の中に並べます)。
 

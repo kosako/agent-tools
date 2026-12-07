@@ -3,24 +3,33 @@
 #
 # personal-ja-style-check: AI が書いた日本語の文章に残りやすい型を見つけて指摘する (#556)。
 #
-# 見る型は、agent-tools の文章 (session の返答・Issue / PR の本文とコメント・commit message・作業ログ) を
-# 測って user が「直したい」と選んだ 4 つ:
+# 見る型は 2 種類ある。finding は件数に数え、personal-post-check はこの件数で exit 3 を決める。
+# 参考 (note) は表示するだけで、件数にも exit 3 にも数えない (#925)。
+#
+# finding は、agent-tools の文章 (session の返答・Issue / PR の本文とコメント・commit message・作業ログ) を
+# 測って user が「直したい」と選んだ 4 つ (#556):
 # - em-dash: ダッシュ (—・―・–・─) を文の区切りに使う。
 # - bold-label: 太字の見出しに中身を続ける箇条書き (`- **見出し**: 中身`) と、行頭の `**見出し**:`。
 # - long-run / long-sentence: 長い文が切れ目なく続く、1 文が長すぎる。
 # - negation-run / idiom: 文末の打ち消しが続く、「〜側に倒す」「黙って無視」のような慣用の言い回し。
 #
-# 指摘を出すだけで、文章を直さず、何も書かない。gate ではない: 走り終えれば指摘の有無にかかわらず exit 0 で、
-# 止めるかは読んだ人 (agent) が決める。公開の前の検査 (public-safety の gate) とは別の口で、並べて使う。
+# 参考は、#925 で測った癖: 同じ動詞の繰り返し、「確かめ」の名詞化、3 つ以上つながる「の」、複合語を「の」で
+# 割る書き方、何にでも使う「形」、1 行に重ねた括弧、自家製の和語、「在る」「居る」の漢字、長い題名。
 #
-# 使い方: personal-ja-style-check [--json] (--stdin | <file>...)
+# 指摘を出すだけで、文章を直さず、何も書かない。gate ではない。走り終えれば指摘の有無にかかわらず exit 0 で、
+# 止めるかは読んだ人 (agent) が決める。公開前の検査 (public-safety の gate) とは別の検査で、並べて使う。
+#
+# 使い方: personal-ja-style-check [--json] [--title-line] (--stdin | <file>...)
 # - --stdin: 標準入力の text を 1 つの入力として見る。file と一緒には使えない。
 # - <file>: UTF-8 の text file (1 MiB まで)。複数可。
-# - --json: 入力ごとの findings と stats を JSON で stdout に出す。
-# 既定の出力は `<入力>:<行>: [<規則>] <説明> | <抜き出し>` を 1 指摘 1 行で stdout に出し、最後に件数の行を出す。
+# - --json: 入力ごとの findings・notes・stats を JSON で stdout に出す。
+# - --title-line: 入力ごとに 1 行目を題名として見る (long-title)。
+# 既定の出力は `<入力>:<行>: [<規則>] <説明> | <抜き出し>` を 1 指摘 1 行で stdout に出す。参考の行は
+# `[<規則>] (参考) <説明>` の形で、同じ入力の finding の後に出す。参考が 1 件以上あれば参考の件数の行を出し、
+# 最後の行には finding の件数の行を出す。
 #
 # 読み方 (Markdown を前提にする): fenced code block の中は見ない。inline code・<code>・URL は 1 文字の
-# 置き字 (〓) に置き換えてから見る (中の記号や長さで判定しないため)。これらと HTML のコメント・link は左から順に
+# 記号 (〓) に置き換えてから見る (中の記号や長さで判定しないため)。これらと HTML のコメント・link は左から順に
 # 先に始まったものを 1 つの区間として読む。見出し・表・区切り線の行は文として数えない (ダッシュだけ見る)。
 # 箇条書きの印・引用の印・太字の印・link の書き方は文の長さに含めない。文は「。！？!?」か行末で切る。空行・
 # 見出し・表・区切り線・code block で段落が切れ、「続く」の判定はそこで途切れる。
@@ -34,7 +43,7 @@ Encoding.default_external = Encoding::UTF_8 unless Encoding.default_external == 
 require "json"
 
 module JaStyleCheck
-  VERSION = "1"
+  VERSION = "2"
   MAX_INPUT_BYTES = 1024 * 1024
 
   # 閾値 (文字数は空白を除く)。corpus で測って決めた値 (docs/ja-style-check.md)。
@@ -84,6 +93,51 @@ module JaStyleCheck
     [/前提が崩れ/, "「前提が崩れる」"],
   ].freeze
 
+  # ---- 参考の規則 (#925)。件数と personal-post-check の exit 3 には数えない。
+  # 同じ動詞が VERB_REPEAT_MIN 回以上、かつ 1,000 字あたり VERB_REPEAT_PER_1000 回以上なら verb-repeat。
+  VERB_REPEAT_MIN = 3
+  VERB_REPEAT_PER_1000 = 2
+  VERB_REPEAT_LINES = 5 # 説明に書く行の数
+  # 動詞と、数える形。複合語 (補足・除外・割り当て など) は直前の字で除く。
+  VERBS = [
+    ["確かめる", /確かめ/],
+    ["足す", /(?<![補不満充])足[しすさせそ]/],
+    ["外す", /(?<![除以案意号郊疎])外[しすさそ]/],
+    ["当てる", /(?<!割|割り)当て[まてたるず]/],
+    ["そろえる", /(?:揃|そろ)[えうわ]/],
+  ].freeze
+  VERB_NOUN = /確かめ(?:直し)?(?=[のをがはもで」）):：]|ごと)/
+  # 語を「の」で 3 回以上つなぐ。語は、ひらがな・句読点・括弧・コロンを含まない 1〜40 字で、後ろに助詞でない
+  # ひらがなを 3 字まで許す。語の前は文の始まりか、語に含まれない字。
+  NO_CHAIN_STOP = '\p{Hiragana}、。\n()（）「」『』:：,，;；!?！？\[\]|'
+  NO_CHAIN_WORD = "[^#{NO_CHAIN_STOP}]{1,40}"
+  NO_CHAIN_SUFFIX = "[ぁ-ゖ&&[^のをがはにでとへもやかよねな]]{0,3}"
+  NO_CHAIN = /(?<![^#{NO_CHAIN_STOP}])(?:#{NO_CHAIN_WORD}#{NO_CHAIN_SUFFIX}の){3,}#{NO_CHAIN_WORD}/
+  # 「X の前の」「X の後の」(その・この・あの・どの の後は除く) と「範囲の外」など (外国・外来・外部・外側 は除く)。
+  SPLIT_COMPOUND = /(?<![そこあど])の(?:前|後)の|(?:範囲|対象|想定)の外(?![国来部側])/
+  # 動詞の終わり (る・た・い・く・ず・う。「ない」「ている」を含む) の後の「形にする」「形です」など。
+  KATACHI = /[るたいくずう]形(?:に(?:する|した|して|します|しまし|なる|なっ|なり)|です|でした)/
+  # 1 行に当てる。括弧の中に「。」がある / 8 字以上の補足が「。」をはさまず 2 つある (間は 60 字まで) /
+  # 括弧の入れ子 (中が 1〜2 桁の数字だけの括弧は除く)。
+  PAREN_STACK = Regexp.new([
+    "[(（][^()（）\\n]{0,80}。[^()（）\\n]{0,80}[)）]",
+    "[(（][^()（）\\n]{8,80}[)）][^。\\n]{0,60}?[(（][^()（）\\n]{8,80}[)）]",
+    "[(（][^()（）\\n]{1,80}[(（](?!\\d{1,2}[)）])",
+  ].join("|"))
+  # 自家製の和語と、定着した言い方の例。口・窓・印は、後ろに助詞・読点・句点・閉じ括弧が続くときだけ拾う。
+  COINED_NEXT = "(?=[をがはにでの、。)）])"
+  COINED = [
+    [/(?<!書き|引き|[書引転])写し#{COINED_NEXT}/, "写し", "コピー"],
+    [/(?<=の)口#{COINED_NEXT}/, "口", "入口、窓口"],
+    [/(?<=の)窓#{COINED_NEXT}/, "窓", "期間、ウィンドウ"],
+    [/(?<=[のな])印#{COINED_NEXT}/, "印", "フラグ、目印"],
+    [/裏で/, "裏で", "バックグラウンドで"],
+    [/(?<![真虚])偽の/, "偽の", "テスト用の、ダミーの"],
+    [/在否/, "在否", "有無"],
+  ].freeze
+  ARU_IRU = /(?<![存現所実不健滞散駐])在(?:る|り|れ|っ)(?!方)|(?<![芝住鳥])居(?:る|ない|た|れ|て|ず)/
+  LONG_TITLE = 50 # --title-line の 1 行目が、空白を除いてこの長さ以上で読点を含むと long-title
+
   class InputError < StandardError; end
 
   Finding = Struct.new(:rule, :line, :severity, :message, :snippet) do
@@ -94,18 +148,22 @@ module JaStyleCheck
 
   Sentence = Struct.new(:line, :text, :length, :negation, :paragraph)
 
-  # 1 つの入力の text を読み、findings と stats を持つ。
+  # 1 つの入力の text を読み、findings・notes (参考)・stats を持つ。
   class Document
-    attr_reader :findings, :stats
+    attr_reader :findings, :notes, :stats
 
-    def initialize(text, scrubbed: false)
+    def initialize(text, scrubbed: false, title_line: false)
       @findings = []
+      @notes = []
       @sentences = []
       @masked_spans = 0
       @lines = 0
+      @title_line = title_line
       scan(text)
       sentence_rules
+      note_rules
       @findings.sort_by! { |f| [f.line, f.rule] }
+      @notes.sort_by! { |f| [f.line, f.rule] }
       @stats = build_stats(scrubbed)
     end
 
@@ -150,7 +208,12 @@ module JaStyleCheck
           next
         end
         bold_label_rule(masked, lineno)
-        split_sentences(prose(masked), lineno, paragraph)
+        text = prose(masked)
+        # 括弧の中の「。」で文が切れるので、括弧の規則は文に切る前の行に当てる。
+        paren_rule(text, lineno)
+        # 題名は 1 行目だけを見る。1 行目が空行・見出し・表・区切り線・code block なら、ここまで来ない。
+        title_rule(text, lineno) if @title_line && lineno == 1
+        split_sentences(text, lineno, paragraph)
       end
     end
 
@@ -246,6 +309,84 @@ module JaStyleCheck
       end
     end
 
+    # ---- 参考の規則 (#925)。文と行の規則は、同じ単位に何回当たっても 1 件で、抜き出しは最初に当たった所から取る。
+
+    def note(rule, line, message, snippet)
+      @notes << Finding.new(rule, line, "note", message, snippet)
+    end
+
+    # 当たった所の前後を抜き出す。
+    def note_at(rule, line, text, match, message)
+      note(rule, line, message, around(text, match.begin(0), 40))
+    end
+
+    def paren_rule(text, lineno)
+      m = PAREN_STACK.match(text)
+      return unless m
+      note_at("paren-stack", lineno, text, m,
+              "1 行に括弧の補足を重ねているか、括弧の中に文がある。補足が文になるなら別の文にする")
+    end
+
+    def title_rule(text, lineno)
+      body = text.gsub(SPACES, "")
+      return unless body.size >= LONG_TITLE && body.include?("、")
+      note("long-title", lineno, "題名が #{body.size} 字で読点を含む。1 つの句か短い文にする", excerpt(text.strip, 40))
+    end
+
+    def note_rules
+      verb_repeat_rule
+      @sentences.each do |s|
+        if (m = VERB_NOUN.match(s.text))
+          note_at("verb-noun", s.line, s.text, m, "「確かめ」を名詞にしている。何を調べて何が分かったかを書く")
+        end
+        if (m = NO_CHAIN.match(s.text))
+          note("no-chain", s.line, "語を「の」で 3 回以上つないでいる。複合語にするか、文を組み替える", excerpt(m[0], 40))
+        end
+        if (m = SPLIT_COMPOUND.match(s.text))
+          note_at("split-compound", s.line, s.text, m,
+                  "複合語を「の」で割っている。「merge の前の」でなく「merge 前の」のように書く")
+        end
+        if (m = KATACHI.match(s.text))
+          note_at("katachi", s.line, s.text, m, "「形」を何にでも使っている。何をどうしたかを直接書く")
+        end
+        coined_rule(s)
+        if (m = ARU_IRU.match(s.text))
+          note_at("aru-iru", s.line, s.text, m, "補助的な「ある」「いる」を漢字で書いている。ひらがなで書く")
+        end
+      end
+    end
+
+    # 文の中で最初に当たった語を報告する。
+    def coined_rule(sentence)
+      # filter_map は Ruby 2.7 から。この machine の Ruby 2.6 でも動くように map と compact で書く。
+      hit = COINED.map do |(pattern, word, usual)|
+        m = pattern.match(sentence.text)
+        m && [m, word, usual]
+      end.compact.min_by { |(m, _, _)| m.begin(0) }
+      return unless hit
+      m, word, usual = hit
+      note_at("coined-term", sentence.line, sentence.text, m,
+              "自家製の和語「#{word}」。定着した言い方 (#{usual}) で書けるか見る")
+    end
+
+    # 動詞ごとに、入力全体の回数と字数で見る。字数は stats の chars と同じ (文として数えた部分の、空白を除く字数)。
+    def verb_repeat_rule
+      chars = @sentences.sum(&:length)
+      return if chars.zero?
+      VERBS.each do |(verb, pattern)|
+        hits = @sentences.map { |s| [s, s.text.scan(pattern).size] }.reject { |(_, n)| n.zero? }
+        count = hits.sum { |(_, n)| n }
+        next unless count >= VERB_REPEAT_MIN && count * 1000 >= VERB_REPEAT_PER_1000 * chars
+        lines = hits.map { |(s, _)| s.line }.uniq.first(VERB_REPEAT_LINES)
+        rate = format("%.1f", count * 1000.0 / chars)
+        first = hits.first[0]
+        note("verb-repeat", first.line,
+             "「#{verb}」が #{count} 回出る。1,000 字あたり #{rate} 回で、行は #{lines.join(', ')}。" \
+             "何をしたかが伝わる語を選ぶ",
+             excerpt(first.text, 40))
+      end
+    end
+
     # 条件を満たす要素が隣り合う最大の並びを返す。
     def runs(items)
       result = []
@@ -292,17 +433,20 @@ module JaStyleCheck
     end
   end
 
-  USAGE = "usage: personal-ja-style-check [--json] (--stdin | <file>...)"
+  USAGE = "usage: personal-ja-style-check [--json] [--title-line] (--stdin | <file>...)"
 
   def self.run(argv)
     json = false
     use_stdin = false
+    title_line = false
     files = []
     argv.each do |arg|
       if arg == "--json"
         json = true
       elsif arg == "--stdin"
         use_stdin = true
+      elsif arg == "--title-line"
+        title_line = true
       elsif arg.b.start_with?("-")
         # option の判定は byte で見る (壊れた UTF-8 の引数に正規表現を当てると ArgumentError になる)。
         $stderr.puts USAGE
@@ -318,7 +462,7 @@ module JaStyleCheck
     end
 
     inputs = use_stdin ? [["-", read_stdin]] : files.map { |f| [display_name(f), read_file(f)] }
-    results = inputs.map { |(name, (text, scrubbed))| [name, Document.new(text, scrubbed: scrubbed)] }
+    results = inputs.map { |(name, (text, scrubbed))| [name, Document.new(text, scrubbed: scrubbed, title_line: title_line)] }
     json ? print_json(results) : print_text(results)
     0
   rescue InputError => e
@@ -354,14 +498,21 @@ module JaStyleCheck
     decode(File.read(path, mode: "rb"))
   end
 
+  # 最後の行は finding の件数の行にする。personal-post-check は、この行だけから件数を読む。
   def self.print_text(results)
     total = 0
+    notes = 0
     results.each do |(name, doc)|
       doc.findings.each do |f|
         total += 1
         $stdout.puts "#{name}:#{f.line}: [#{f.rule}] #{f.message} | #{f.snippet}"
       end
+      doc.notes.each do |f|
+        notes += 1
+        $stdout.puts "#{name}:#{f.line}: [#{f.rule}] (参考) #{f.message} | #{f.snippet}"
+      end
     end
+    $stdout.puts "ja-style-check: #{notes} note(s) (参考。finding の件数に数えない)" if notes.positive?
     $stdout.puts "ja-style-check: #{total} finding(s) in #{results.size} input(s)"
   end
 
@@ -370,7 +521,7 @@ module JaStyleCheck
       "tool" => "personal-ja-style-check",
       "version" => VERSION,
       "inputs" => results.map do |(name, doc)|
-        { "name" => name, "stats" => doc.stats, "findings" => doc.findings.map(&:to_h) }
+        { "name" => name, "stats" => doc.stats, "findings" => doc.findings.map(&:to_h), "notes" => doc.notes.map(&:to_h) }
       end,
     }
     $stdout.puts JSON.generate(payload)

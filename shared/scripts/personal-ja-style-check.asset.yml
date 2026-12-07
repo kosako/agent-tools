@@ -14,19 +14,23 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:37590ca280d8af0f5f189dfb196b77340a167b5e1459d3a52ee642e10c2a9661
+  approved_build_id: sha256:4a1ef909400555b10434de96bc3d429ff7137f800127833ce85622718444235d
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-ja-style-check.rb
   format: text
 summary: >-
-  AI が書いた日本語の文章に残りやすい型を見つけて指摘する (#556)。見るのは、agent-tools の実際の文章を測って
-  user が「直したい」と選んだ 4 つ: em-dash (ダッシュを文の区切りに使う)、bold-label (太字の見出しに中身を
-  続ける箇条書きと行頭の `**見出し**:`)、long-run / long-sentence (空白を除いて 60 字以上の文が同じ段落で 3 つ
-  続く / 1 文が 120 字以上)、negation-run / idiom (文末の打ち消しが同じ段落で 3 文続く / 「〜側に倒す」
-  「黙って無視する」のような慣用)。指摘を出すだけで、文章を直さず、何も書かず、network にも触れない。gate では
-  なく、走り終えれば指摘の有無にかかわらず exit 0 (止めるかは読んだ agent か人が決める。公開の前の
-  public-safety の gate とは別の口)。入力は --stdin か UTF-8 の file (1 MiB まで、複数可)、--json で入力ごとの
-  findings と stats を出す。Markdown を前提に、fenced code block の中は見ず、inline code・<code>・URL は 1 文字の
-  置き字にしてから見る。見出しと表の行は文として数えない。exit 2 = usage・入力を読めない (file が無い、通常の
-  file でない、1 MiB を超える)・想定外の例外 (docs/ja-style-check.md)。
+  AI が書いた日本語の文章に残りやすい型を見つけて指摘する (#556・#925)。指摘は 2 種類で、finding は件数に数え、
+  personal-post-check はこの件数で exit 3 を決める。参考 (note) は表示するだけで、件数にも exit 3 にも数えない。
+  finding は、agent-tools の実際の文章を測って user が「直したい」と選んだ 4 つ: em-dash (ダッシュを文の区切りに使う)、
+  bold-label (太字の見出しに中身を続ける箇条書きと行頭の `**見出し**:`)、long-run / long-sentence (空白を除いて
+  60 字以上の文が同じ段落で 3 つ続く / 1 文が 120 字以上)、negation-run / idiom (文末の打ち消しが同じ段落で 3 文続く /
+  「〜側に倒す」「黙って無視する」のような慣用)。参考は #925 で測った癖: 同じ動詞の繰り返し (verb-repeat)、「確かめ」の
+  名詞化、3 つ以上つながる「の」、複合語を「の」で割る書き方、何にでも使う「形」、1 行に重ねた括弧、自家製の和語、
+  「在る」「居る」の漢字、--title-line を付けたときの長い題名。指摘を出すだけで、文章を直さず、何も書かず、network にも
+  触れない。gate ではなく、走り終えれば指摘の有無にかかわらず exit 0 (止めるかは読んだ agent か人が決める。公開前の
+  public-safety の gate とは別の検査)。入力は --stdin か UTF-8 の file (1 MiB まで、複数可)。text の出力は 1 指摘 1 行で、
+  最後の行は finding の件数の行。--json で入力ごとの findings・notes・stats を出す (version 2)。Markdown を前提に、
+  fenced code block の中は見ず、inline code・<code>・URL は 1 文字の記号にしてから見る。見出しと表の行は文として
+  数えない。exit 2 = usage・入力を読めない (file が無い、通常の file でない、1 MiB を超える)・想定外の例外
+  (docs/ja-style-check.md)。

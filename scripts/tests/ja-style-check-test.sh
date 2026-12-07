@@ -182,6 +182,81 @@ check "stats masked_spans", doc.call("`a` と <code>b</code> と http://x.exampl
 check "stats long_sentences and negation_endings", doc.call(long + "できない。").stats.values_at("long_sentences", "negation_endings") == [1, 1]
 check "stats lines", doc.call("a\nb\n").stats["lines"] == 3
 
+# --- 参考の規則 (#925)。findings とは別の notes に入り、件数に数えない。行の ID は #925 の期待値の表。
+notes = ->(text, title_line: false) { JaStyleCheck::Document.new(text, title_line: title_line).notes }
+nrules = ->(text, title_line: false) { notes.call(text, title_line: title_line).map(&:rule) }
+check "E01 plain text has no notes", nrules.call("問題ない文。").empty? && nrules.call("").empty?
+check "E02 a note does not become a finding", nrules.call("写しを使う。") == ["coined-term"] && rules.call("写しを使う。").empty?
+check "E02 note severity", notes.call("写しを使う。").first.severity == "note"
+check "E03 idiom stays an info finding", findings.call("安全側に倒す。").map { |f| [f.rule, f.severity] } == [["idiom", "info"]] && nrules.call("安全側に倒す。").empty?
+check "E04 findings are unchanged by notes", rules.call("写しを使う — 続き。") == ["em-dash"] && nrules.call("写しを使う — 続き。") == ["coined-term"]
+check "notes do not change stats", doc.call("写しを使う。").stats == doc.call("複製を使う。").stats
+check "E06 fenced code has no notes", nrules.call("```\n写しを使う。足す。足す。足す。（a。b）\n```\n").empty?
+check "E07 headings and tables have no notes", nrules.call("## 写しを使う（a。b）\n| 写しを使う（a。b） |\n").empty?
+check "E08 quoted text gets notes", nrules.call("> 写しを使う。") == ["coined-term"]
+check "E09 inline code and URL have no notes", nrules.call("`写しを使う（a。b）` と http://x.example/写しを 。").empty?
+check "E10 link text gets notes, destination and comment do not", nrules.call("[写しを見る](x.md)。") == ["coined-term"] &&
+                                                                  nrules.call("[見る](写しを.md) <!-- 写しを（a。b） --> 本文。").empty?
+# paren-stack は行に当てる。
+p8 = "あいうえおかきく"
+check "E11 a sentence inside parentheses", nrules.call("補足（ここで終わる。続く）本文。") == ["paren-stack"] && nrules.call("補足 (ここで終わる。続く) 本文。") == ["paren-stack"]
+check "E12 two asides of 8 chars", nrules.call("前（#{p8}）中（#{p8}）後。") == ["paren-stack"]
+check "E12 asides of 7 chars do not fire", nrules.call("前（#{p8[0, 7]}）中（#{p8[0, 7]}）後。").empty?
+check "E12 asides 60 chars apart fire, 61 do not", nrules.call("前（#{p8}）#{'中' * 60}（#{p8}）後。") == ["paren-stack"] &&
+                                                     nrules.call("前（#{p8}）#{'中' * 61}（#{p8}）後。").empty?
+check "E12 asides split by a period do not fire", nrules.call("前（#{p8}）。後（#{p8}）。").empty?
+check "E13 nested parentheses", nrules.call("（説明（123））。") == ["paren-stack"] && nrules.call("（説明（12））。").empty?
+check "paren-stack is one note per line", notes.call("（a。b）（c。d）（e（f））").size == 1
+check "paren-stack reports the line", notes.call("本文。\n補足（a。b）。").first.line == 2
+# verb-repeat は入力全体で数える。
+check "E14 two uses do not fire", nrules.call("値を足す。さらに足す。").empty?
+check "E15 three uses in a short text fire once", nrules.call("値を足す。さらに足す。もう一度足す。") == ["verb-repeat"]
+check "E15 message names the verb and the count", notes.call("値を足す。さらに足す。もう一度足す。").first.message.include?("「足す」が 3 回")
+v3 = "足す。足す。足す。"
+check "E16 rate boundary: 2 per 1,000 chars fires", doc.call(v3 + "あ" * 1490 + "。").stats["chars"] == 1500 && nrules.call(v3 + "あ" * 1490 + "。") == ["verb-repeat"]
+check "E16 rate boundary: just below does not fire", doc.call(v3 + "あ" * 1491 + "。").stats["chars"] == 1501 && nrules.call(v3 + "あ" * 1491 + "。").empty?
+check "E16 rate is shown with one decimal", notes.call(v3 + "あ" * 1490 + "。").first.message.include?("1,000 字あたり 2.0 回")
+check "E17 three uses on one line give one note on that line", notes.call("本文。\n足す足す足す。").map { |n| [n.rule, n.line] } == [["verb-repeat", 2]] &&
+                                                                 notes.call("本文。\n足す足す足す。").first.message.include?("行は 2。")
+check "lines are listed once and up to 5", notes.call((1..7).map { "足す。" }.join("\n")).first.message.include?("行は 1, 2, 3, 4, 5。") &&
+                                           notes.call("足す。足す。\n足す。").first.message.include?("行は 1, 2。")
+check "E18 headings are not counted", nrules.call("## 足す足す足す\n").empty?
+check "each verb is counted", %w[確かめた。確かめて。確かめる。 外した。外す。外さない。 当てる。当てた。当てて。 そろえる。揃えた。そろわない。].all? { |t| nrules.call(t) == ["verb-repeat"] }
+check "one note per verb", nrules.call("足す。足す。足す。外す。外す。外す。") == %w[verb-repeat verb-repeat]
+# 除く複合語は、それぞれ 3 回ずつ置く (1 回ずつだと、除外を外しても閾値に届かない)。
+check "compounds are not counted", %w[補足 不足 満足 充足].all? { |w| nrules.call("#{w}する。#{w}した。#{w}して。").empty? } &&
+                                   nrules.call("除外する。意外な。除外した。除外して。").empty? &&
+                                   %w[割り当て 割当て].all? { |w| nrules.call("#{w}る。#{w}た。#{w}て。").empty? }
+# 文に当てる規則。
+check "E19 確かめ as a noun", nrules.call("確かめ直しを記録。") == ["verb-noun"] && nrules.call("確かめの結果。") == ["verb-noun"] && nrules.call("確かめます。").empty?
+check "E20 three の in a chain", nrules.call("仕様の変更の理由の説明。") == ["no-chain"] && nrules.call("仕様の変更の理由。").empty?
+check "no-chain with ascii words", nrules.call("main の squash の commit の上。") == ["no-chain"]
+check "no-chain does not cross a sentence", nrules.call("仕様の変更。理由の説明の文。").empty?
+check "no-chain snippet is the phrase", notes.call("これは仕様の変更の理由の説明です。").first.snippet == "仕様の変更の理由の説明"
+check "E21 split compounds", nrules.call("merge の前の検査。") == ["split-compound"] && nrules.call("対象の外。") == ["split-compound"] && nrules.call("PR の後の作業。") == ["split-compound"]
+check "E22 exclusions of split-compound", nrules.call("その前の検査。").empty? && nrules.call("対象の外国。").empty? && nrules.call("範囲の外側。").empty? && nrules.call("この後の作業。").empty?
+check "E23 katachi", nrules.call("実行する形にした。") == ["katachi"] && nrules.call("止まらない形です。") == ["katachi"] && nrules.call("受ける形。").empty? && nrules.call("同じ形の行。").empty?
+check "E24 coined-term boundaries", notes.call("写しを使う。書き写しを使う。引き写しを使う。転写しを使う。真偽の値。虚偽の値。").map(&:rule) == ["coined-term"]
+check "coined terms", %w[検査の口を使う。 時間の窓に入る。 完了の印を付ける。 裏で動かす。 偽の値を渡す。 在否を見る。].all? { |t| nrules.call(t) == ["coined-term"] }
+check "coined-term needs a particle after 口 窓 印", nrules.call("連絡の窓口を見る。").empty? && nrules.call("全体の印象が良い。").empty?
+check "coined-term message names the word", notes.call("写しを使う。").first.message.include?("「写し」") && notes.call("写しを使う。").first.message.include?("コピー")
+check "coined-term reports the first word in the sentence", notes.call("裏で写しを作る。").first.message.include?("「裏で」")
+check "E25 aru-iru", nrules.call("在る。居ない。在り方。存在する。芝居。") == %w[aru-iru aru-iru]
+check "same rule in one sentence is one note", notes.call("写しと写しを使う。").size == 1 && notes.call("仕様の変更の理由の説明と表の列の幅の値。").size == 1
+check "sentence notes report the line", notes.call("本文。\n\n写しを使う。").first.line == 3
+check "notes are sorted by line", nrules.call("写しを使う。\n仕様の変更の理由の説明。") == %w[coined-term no-chain] &&
+                                  notes.call("写しを使う。\n足す。足す。足す。").map { |n| [n.line, n.rule] } == [[1, "coined-term"], [2, "verb-repeat"]]
+# long-title は --title-line のときだけ、1 行目に当てる。
+t50 = "あ" * 30 + "、" + "い" * 19
+check "E26 a 50-char title with a comma", nrules.call(t50, title_line: true) == ["long-title"] && notes.call(t50, title_line: true).first.message.include?("50 字")
+check "E26 a 49-char title does not fire", nrules.call(t50[0, 49], title_line: true).empty?
+check "E26 a title without a comma does not fire", nrules.call("あ" * 50, title_line: true).empty?
+check "E26 spaces are not counted", nrules.call(t50[0, 49] + " " * 5, title_line: true).empty?
+check "without --title-line there is no long-title", nrules.call(t50).empty?
+check "E27 only the first line is the title", nrules.call("短い題名\n\n" + t50, title_line: true).empty?
+check "E27 a blank first line is not lifted", nrules.call("\n" + t50, title_line: true).empty?
+check "E27 heading, table and fence first lines are not titles", ["# " + t50, "| " + t50 + " |", "```\n" + t50 + "\n```"].all? { |t| nrules.call(t, title_line: true).empty? }
+
 # --- CLI
 cli = ->(args, stdin = "", env = {}) { Open3.capture3(env, "ruby", src, *args, stdin_data: stdin) }
 
@@ -203,6 +278,41 @@ check "json finding values", fs.map { |f| f.values_at("rule", "line", "severity"
 check "json finding message", fs[1]["message"].include?("太字の見出し")
 check "json is one line", o.lines.size == 1
 check "json keeps non-ascii", o.include?("ダッシュ")
+check "json version is 2", JaStyleCheck::VERSION == "2"
+
+# 参考の行と件数の行 (#925)。最後の行は finding の件数の行のまま。
+o, e, s = cli.call(["--stdin"], "写しを使う — 続き。\n")
+check "E04 text puts findings first, then notes, then the note count, then the finding count",
+      s.exitstatus == 0 && o.lines.size == 4 && o.lines[0].start_with?("-:1: [em-dash] ") &&
+      o.lines[1].start_with?("-:1: [coined-term] (参考) ") && o.lines[1].include?(" | ") &&
+      o.lines[2] == "ja-style-check: 1 note(s) (参考。finding の件数に数えない)\n" &&
+      o.lines[3] == "ja-style-check: 1 finding(s) in 1 input(s)\n"
+o, = cli.call(["--stdin"], "写しを使う。\n")
+check "notes alone keep 0 findings on the last line", o.lines.last == "ja-style-check: 0 finding(s) in 1 input(s)\n" && o.lines.size == 3
+j = JSON.parse(cli.call(["--json", "--stdin"], "問題ない文。")[0])
+check "json notes is always present", j["inputs"][0]["notes"] == []
+j = JSON.parse(cli.call(["--json", "--stdin"], "写しを使う。")[0])
+ns = j["inputs"][0]["notes"]
+check "E30 json notes only", j["version"] == "2" && j["inputs"][0]["findings"] == [] && ns.size == 1 &&
+                            ns[0].keys.sort == %w[line message rule severity snippet] && ns[0].values_at("rule", "line", "severity") == ["coined-term", 1, "note"]
+fn = File.join(tmp, "note.md")
+File.write(fn, "写しを使う。\n足す。足す。\n")
+ff = File.join(tmp, "find.md")
+File.write(ff, "a — b。\n足す。\n")
+o, = cli.call([fn, ff])
+check "E05 counts per input and in total", o.lines.last == "ja-style-check: 1 finding(s) in 2 input(s)\n" &&
+                                           o.lines[-2] == "ja-style-check: 1 note(s) (参考。finding の件数に数えない)\n" &&
+                                           o.lines.first.start_with?("#{fn}:1: [coined-term] (参考) ") && !o.include?("[verb-repeat]")
+t50 = "あ" * 30 + "、" + "い" * 19
+o, e, s = cli.call(["--title-line", "--stdin"], t50 + "\n\n本文。\n")
+check "cli --title-line", s.exitstatus == 0 && o.lines.first.start_with?("-:1: [long-title] (参考) ")
+check "cli without --title-line", !cli.call(["--stdin"], t50 + "\n\n本文。\n")[0].include?("[long-title]")
+ft = File.join(tmp, "title.md")
+File.write(ft, t50 + "\n")
+o, = cli.call(["--title-line", ft, fn])
+check "cli --title-line looks at the first line of each input", o.include?("#{ft}:1: [long-title]") && !o.include?("#{fn}:1: [long-title]")
+check "cli --title-line with --json", JSON.parse(cli.call(["--json", "--title-line", ft])[0])["inputs"][0]["notes"].map { |n| n["rule"] } == ["long-title"]
+check "usage names --title-line", cli.call([])[1].include?("[--title-line]")
 
 f1 = File.join(tmp, "a.md")
 File.write(f1, "a — b。\n")
