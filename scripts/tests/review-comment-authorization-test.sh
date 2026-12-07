@@ -94,13 +94,15 @@ rules = "shared/instructions/personal-operating-rules.md"
 review_rules = "## AI エージェント間のコードレビュー (相互レビュー)"
 # standing rule の許可範囲と、含まないもの・gate は、1 つの項目の続きの文。
 check.call(rules, review_rules, "standing rule の許可範囲", :bullets,
-           "PR の review のコメントの投稿は standing rule で許可する: 現在のユーザーの review の依頼に伴う、PR の review の依頼・結果・follow-up (指摘への対応) のコメントは、毎回の投稿の明示なしに投稿してよい (`personal-review-request` の write gate の standing rule。#537)。",
-           ["この standing rule は merge / approve / 修正 / commit / push を含まない (個人 project の操作と merge は下の「個人 project の GitHub の操作と merge」)。",
-            "投稿の前の public-safety の gate (下の「public safety」) はそのまま当てる。"])
+           "現在のユーザーが review を頼んだときは、その review の依頼・結果・follow-up (指摘への対応) のコメントを、投稿ごとの明示なしに PR へ投稿してよい。",
+           ["PR の review コメントの投稿は、standing rule で許可する。",
+            "`personal-review-request` の write gate が言う standing rule は、これに当たる (#537)。",
+            "この standing rule は merge / approve / 修正 / commit / push を含まない (個人 project の操作と merge は下の「個人 project の GitHub の操作と merge」)。",
+            "投稿前の public-safety の gate (下の「public safety」) は、そのまま当てる。"])
 autonomy = "## 個人 project の GitHub の操作と merge"
 check.call(rules, autonomy, "対象を判定できないときの扱い", :bullets, "判定できないとき、organization や他人の repo では、今までどおり確認する。")
 check.call(rules, autonomy, "許可の規則を変える PR", :bullets,
-           "この節、上の PR の review のコメントの standing rule、各 skill の write gate を変える PR は、人が merge する。")
+           "この節、上の review コメントの standing rule、各 skill の write gate を変える PR は、人が merge する。")
 check.call(rules, autonomy, "merge の根拠", :bullets, "merge の可否は、この節の条件だけで決める。")
 # 差分の基点が変わったときの文は、一致の定義の文を受ける。
 check.call(rules, autonomy, "base の付け替えの後の review", :bullets,
