@@ -1,7 +1,7 @@
 #!/bin/sh
 # 日本語の文章の検査 (personal-ja-style-check) の組み込み (#556 の 2 番目の PR) が文書に残っていることを検査する。
 # 文言の検知で、振る舞いの保証ではない (期待挙動は各 skill の evals.json の case。model eval は自動で走らない)。
-# - 運用 instruction に「## 日本語の文章」の節があり、4 つの型を避ける原則と、投稿・記録の前に
+# - 運用 instruction に「## 日本語の文章」の節があり、4 つの型を避ける原則、語と言い回しの原則 (#925。句の組が同じ項目にある) と、投稿・記録の前に
 #   `personal-ja-style-check --stdin` に通して指摘を直すか理由を持つこと、gate ではないことが句としてある。
 # - personal-review-request の手順 2 に、personal-post-check でまとめてかける句 (文体の検査がその中でかかること)、
 #   指摘だけで投稿を止めない句と command の行 (同じ sh の block で body を定める)、手順 4 に reviewer の指摘を転記した部分は書き換えない句、手順 5 に
@@ -62,13 +62,42 @@ rules = "shared/instructions/personal-operating-rules.md"
 ja = "## 日本語の文章"
 check.call(rules, ja, "ダッシュの原則", "文の区切りにダッシュ (`—` `―` `–`) を使わず、読点・句点・括弧で区切る。")
 check.call(rules, ja, "太字の見出しの原則", "太字の見出しに中身を続ける箇条書き (`- **見出し**: 中身`) にせず、地の文で書くか見出しを外す。")
-check.call(rules, ja, "長い文の原則", "長い文を連ねない (1 文は 60 字を目安にし、120 字を超えたら 2 つに分ける)。")
 check.call(rules, ja, "打ち消しの原則", "文末の打ち消しを 3 文続けない。")
 check.call(rules, ja, "慣用の原則", "「〜側に倒す」「黙って〜する」「前提が崩れる」の慣用は平易に言う。")
 check.call(rules, ja, "通す宣言",
            "投稿・記録の前に、本文を配備済みの `personal-ja-style-check --stdin` (`<tool home>/agent-tools/scripts/`) に通し、指摘を直すか、そのままにする理由を持つ。")
 check.call(rules, ja, "gate ではない宣言",
-           "指摘だけで gate ではなく (指摘があっても exit 0)、公開の前の public-safety の gate (下の「public safety」) とは別の口。")
+           "この検査は指摘があっても exit 0 で終わり、gate ではない。公開前の public-safety の gate (下の「public safety」) とは別の検査として並べて使う。")
+
+# 長さの原則と、語と言い回しの原則 (#925)。節の中の項目 (`-` の 1 項目) のうち、最初の句を含むものがちょうど 1 つあり、
+# 残りの句がすべて同じ項目にある (別の項目や節の外に移ると、原則の組が崩れるため)。
+same_item = lambda do |rel, heading, label, key, rest|
+  body = section.call(read.call(rel), heading)
+  if body.nil?
+    errors << "#{rel} に「#{heading}」の節が無い"
+    next
+  end
+  hits = MarkdownUnits.containing(MarkdownUnits.bullets(body), key)
+  if hits.size != 1
+    errors << "#{rel} の「#{heading}」で#{label}の句 (#{key.inspect}) を含む項目が #{hits.size} 個 (1 個のはず)"
+    next
+  end
+  missing = MarkdownUnits.missing(hits.first, rest)
+  errors << "#{rel} の「#{heading}」の#{label}の項目に #{missing.map(&:inspect).join("、")} が無い" unless missing.empty?
+end
+same_item.call(rules, ja, "長い文の原則", "120 字を超える文は 2 つに分ける。",
+               ["理由と結論は 1 文でつないでよく、短い文を並べて実況のように書かない。"])
+same_item.call(rules, ja, "定着した語の原則", "定着したカタカナ語と漢語は、そのまま使う",
+               ["和語に言い換えて用語を作らない", "迷ったら、その分野の人がそう書くかで決める。",
+                "同じ repo で繰り返し使われていることは、定着した用語の根拠にならない"])
+same_item.call(rules, ja, "動詞と予告の原則", "1 つの動詞を何にでも使わず",
+               ["何をしたかが伝わる語を選ぶ。", "決まった語への一括の置き換えも、別の口癖を作るのでしない。",
+                "中身の無い予告は書かず、何を調べて何を決めるかを書く。", "言い換えず、分かったことを書く。"])
+same_item.call(rules, ja, "「の」と括弧の原則", "名詞を 3 つ以上「の」でつながない。",
+               ["複合語を「の」で割らない", "1 文に括弧の補足を重ねず、補足が文になるなら別の文にする。"])
+same_item.call(rules, ja, "返答の形の原則", "書式の決まっていない会話の返答は、地の文で書く。",
+               ["skill が書式を決めているときは、それに従う。", "見出しと太字だけの行は session 終了時のまとめなどに限り",
+                "表は 3 つ以上を並べて比べるときに使う。", "返答と作業ログでは user を「人」と呼ばない"])
 
 request = "shared/skills/personal-review-request/SKILL.md"
 step2 = "### 2. 依頼コメントを準備・投稿 (投稿は write-authorized のみ)"
