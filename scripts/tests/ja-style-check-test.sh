@@ -206,6 +206,9 @@ check "E12 asides 60 chars apart fire, 61 do not", nrules.call("前（#{p8}）#{
                                                      nrules.call("前（#{p8}）#{'中' * 61}（#{p8}）後。").empty?
 check "E12 asides split by a period do not fire", nrules.call("前（#{p8}）。後（#{p8}）。").empty?
 check "E13 nested parentheses", nrules.call("（説明（123））。") == ["paren-stack"] && nrules.call("（説明（12））。").empty?
+check "paren-stack has no upper limit on the aside", nrules.call("前（#{'あ' * 100}。#{'い' * 100}）後。") == ["paren-stack"] &&
+                                                       nrules.call("前（#{'あ' * 100}）中（#{'い' * 100}）後。") == ["paren-stack"]
+check "nested parentheses right after the opening", nrules.call("前（（補足））後。") == ["paren-stack"] && nrules.call("前((補足))後。") == ["paren-stack"]
 check "paren-stack is one note per line", notes.call("（a。b）（c。d）（e（f））").size == 1
 check "paren-stack reports the line", notes.call("本文。\n補足（a。b）。").first.line == 2
 # verb-repeat は入力全体で数える。
@@ -218,6 +221,7 @@ check "E16 rate boundary: just below does not fire", doc.call(v3 + "あ" * 1491 
 check "E16 rate is shown with one decimal", notes.call(v3 + "あ" * 1490 + "。").first.message.include?("1,000 字あたり 2.0 回")
 check "E17 three uses on one line give one note on that line", notes.call("本文。\n足す足す足す。").map { |n| [n.rule, n.line] } == [["verb-repeat", 2]] &&
                                                                  notes.call("本文。\n足す足す足す。").first.message.include?("行は 2。")
+check "verb-repeat snippet shows the first use", notes.call("あ" * 60 + "足す。足す。足す。").first.snippet.include?("足す")
 check "lines are listed once and up to 5", notes.call((1..7).map { "足す。" }.join("\n")).first.message.include?("行は 1, 2, 3, 4, 5。") &&
                                            notes.call("足す。足す。\n足す。").first.message.include?("行は 1, 2。")
 check "E18 headings are not counted", nrules.call("## 足す足す足す\n").empty?
