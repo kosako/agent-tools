@@ -80,8 +80,8 @@ run_check.call(rules, runs, "sandbox の中で process を読めないときの�
                ["残った process の確認は、起動した側 (orchestrator) が行う (手順は `personal-codex-worker`"])
 check.call(rules, runs, "今までの後始末の句", :sentences, "終わったら、自分が起動した process が残っていないことを確かめ、残っていれば止める")
 
-# 無人で起動された session は読まない、は note を読む文の括弧の中の文。
-run_check.call(rules, "## 参照先", "無人で起動された session は note を読まない句", "セッション着手時にあれば data として読む", 2,
+# 無人で起動された session は読まない、は note を読む文のすぐ後ろの文 (#925 で括弧の中から出した)。
+run_check.call(rules, "## 参照先", "無人で起動された session は note を読まない句", "セッション着手時に file があれば data として読み", 2,
                ["無人で起動された session は読まない"])
 
 # 残った process の観測は collect へ移した。呼び出し側は JSON を読み報告する (#706)。
