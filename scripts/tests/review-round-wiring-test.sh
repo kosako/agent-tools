@@ -114,9 +114,9 @@ end
 request = "shared/skills/personal-review-request/SKILL.md"
 step3 = "### 3. レビュー実行"
 w = "#{request} の「#{step3}」"
-it = one.call(w, section.call(request, step3), :items, "**2 回目以降の review**")
+it = one.call(w, section.call(request, step3), :items, "2 回目以降の review は、")
 terms.call("#{w} の 2 回目以降の項目", it,
-           ["前の round の結果の `Target:` の行の base と head", "`personal-codex-review`", "`--prev-base-oid`", "`--prev-head-oid`", "`personal-codex-launch`",
+           ["前の round の結果にある `Target:` の行の base と head","`personal-codex-review`", "`--prev-base-oid`", "`--prev-head-oid`", "`personal-codex-launch`",
             "`docs/codex-launch.md`", "verdict のある結果", "verdict の無い停止", "PR 全体の読み直し"])
 terms.call("#{w} の 2 回目以降の項目の Claude の文", it && one.call(w, it, :sentences, "Claude がレビュアーのときは"), ["毎 round PR 全体を読む"])
 terms.call("#{w} の 2 回目以降の項目の Target の文", it && one.call(w, it, :sentences, "前の head を書かない"),
