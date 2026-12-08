@@ -1,4 +1,4 @@
-# personal-codex-worker — 返却形式 (RESULT-FORMAT)
+# personal-codex-worker: 返却形式 (RESULT-FORMAT)
 
 `SKILL.md` §8 の契約を満たす雛形です。契約の正本は `SKILL.md`、雛形の正本はこの file。
 
