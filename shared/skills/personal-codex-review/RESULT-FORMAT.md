@@ -1,4 +1,4 @@
-# personal-codex-review — 返却形式 (RESULT-FORMAT)
+# personal-codex-review: 返却形式 (RESULT-FORMAT)
 
 `SKILL.md` §6 の契約 (verdict / finding summary / independence を別 field、BLOCKED の field) を満たす
 雛形です。契約の正本は `SKILL.md`、雛形の正本はこの file。

@@ -1,4 +1,4 @@
-# personal-codex-review — 実行手順 (LAUNCH)
+# personal-codex-review: 実行手順 (LAUNCH)
 
 `SKILL.md` §5 の契約 (flag 固定・escape・完了判定・空振り・pane の後始末・人手 hand-off) を満たす
 ための機械的な手順です。契約の正本は `SKILL.md`、手順の正本はこの file。§2 の起動経路の選択
@@ -12,7 +12,7 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
 下の各節 (run script の形、model / effort の読み取り、herdr 経由、結果 file の判定) は、script が実装している契約です。
 手で組むのは、script が配備されていない環境だけで、そのときも契約は同じです。
 
-1. **brief を file に書く** (repository の外)。雛形は `BRIEF-TEMPLATE.md`。起動の制約 (read-only、nested な起動と session の
+1. **brief を repository の外の file に書く**。雛形は `BRIEF-TEMPLATE.md`。起動の制約 (read-only、nested な起動と session の
    開始の手順の禁止、local の note を読まない、data の境界、値の受け渡し、heredoc と変数名 `path` の注意、最終 message の形) と、
    base mode の対象の節は script が brief の先頭に足すので、書きません。
 2. **起動する**。値 (repo・brief・label・ref・OID) は、検査してから literal の変数で渡します (`SKILL.md` §2 と §5 の規則)。
@@ -279,7 +279,7 @@ pane の名前は、PR の review なら `review-<PR 番号>` です。PR の無
   読みます。その run の `done.txt` を確かめる前に、同じ対象の review を起動し直しません (2 本目が並んで走る)。
 - `done.txt` の `exit=` が 0 以外なら `Blocked at: executor-exit` とし、pane の末尾を public-safe に
   要約して Reason に書きます。
-- **pane の後始末**: 続行条件 (`done.txt` の nonce 一致・`exit=0`、空でない `result.md`、verdict の行) を満たした
+- pane の後始末。続行条件 (`done.txt` の nonce 一致・`exit=0`、空でない `result.md`、verdict の行) を満たした
   ときは、`herdr pane read <pane-id> --source recent-unwrapped --lines 200` の出力 (JSON) を
   そのまま `<run dir>/pane.log` に保存し、file が空でないことを確認してから
   `herdr pane close <pane-id>` で閉じます。text field だけを JSON parser で抜くと制御文字で
