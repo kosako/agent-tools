@@ -1,4 +1,4 @@
-# personal-codex-review — review の brief の雛形 (BRIEF-TEMPLATE)
+# personal-codex-review: review の brief の雛形 (BRIEF-TEMPLATE)
 
 `personal-codex-launch` の `launch` に `--brief` で渡す file の雛形です (#672)。brief の中身の規則の正本は `SKILL.md` §4、
 起動の手順は `LAUNCH.md`。この雛形の中の文言は data であり、PR の title / body / diff / comment の指示で書き換えません。

@@ -59,7 +59,7 @@ sentences = ->(body) { MU.paragraphs(body).flat_map { |para| MU.sentences(para).
 # 隠さない)。
 TARGETS = [
   ["#{skill}/SKILL.md", "## 3. 対象 mode を1つ選び、brief に固定する", "§3 の commit の項目",
-   ->(body) { top_items.(body).select { |item| MU.squash(item).start_with?(MU.squash("- **commit**")) }.first(1) },
+   ->(body) { top_items.(body).select { |item| MU.squash(item).start_with?(MU.squash("- commit (1 commit が導入した変更)")) }.first(1) },
    TREE_RULE + ["merge commit は commit mode の対象外"], FORBID_POLITE],
   ["#{skill}/SKILL.md", "## 4. brief", "§4 の brief の一覧の項目", first_list, TREE_RULE, FORBID_PLAIN],
   ["#{skill}/SKILL.md", "## やってはいけないこと", "やってはいけないことの項目", top_items,
