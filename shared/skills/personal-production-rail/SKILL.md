@@ -19,9 +19,9 @@ production レールで、コードを書く/設計する/レビューすると�
 
 コードを書く/直す/設計する/レビューする作業は、**既定でこの skill の対象**(production 品質)。明示がなくても production として扱います。
 
-- **既定 = on**: コードに関わる作業は基本これ。
-- **例外 = off**: vibe coding / prototype / spike / 使い捨て実験を**明示**したときだけ。推測で off に倒さない(「軽そう / 一時的そう」では off にしない)。off のときは索引もポリシー本文も読みません。
-- **proportional effort**: 品質の "バー" は production で固定(正当性・最小差分・契約維持・アンチパターン回避)。ただし**手順の重さは変更規模に比例**させる —— 1 行修正に重いセレモニーを課さず、preflight / self-check も規模相応に軽くする。**バーは下げない、手順だけ軽くする**。
+- 既定は on で、コードに関わる作業は基本これに当たる。
+- 例外として off にするのは、vibe coding / prototype / spike / 使い捨て実験を**明示**したときだけ。推測では off にせず、「軽そう / 一時的そう」でも off にしない。off のときは索引もポリシー本文も読みません。
+- proportional effort の考え方で、品質の "バー" は production で固定する (正当性・最小差分・契約維持・アンチパターン回避)。ただし**手順の重さは変更規模に比例**させる。1 行修正に重いセレモニーを課さず、preflight / self-check も規模相応に軽くする。**バーは下げない、手順だけ軽くする**。
 
 ## 手順
 
@@ -40,10 +40,10 @@ production レールで、コードを書く/設計する/レビューすると�
 
 選んだ基準文書(`references/`)を、作業に応じた lens で使う:
 
-- **書く側(generation lens)**:
-  - **実装前 preflight**: そのポリシーの原則(要求一致・実在性確認・最小差分・契約維持 等)を、これから書くコードに対して先に確認する。
-  - **実装後 self-check**: 書いたコードを観点に照らして自己点検する(過剰実装・見かけ上の修正・到達不能コード・スコープ逸脱 等)。
-- **弾く側(review lens)**:
+- 書く側 (generation lens) では、次の 2 つを行う。
+  - 実装前の preflight で、そのポリシーの原則(要求一致・実在性確認・最小差分・契約維持 等)を、これから書くコードに対して先に確認する。
+  - 実装後の self-check で、書いたコードを観点に照らして自己点検する(過剰実装・見かけ上の修正・到達不能コード・スコープ逸脱 等)。
+- 弾く側 (review lens) では、次のように使う。
   - 検出観点を 🔴 must / 🟡 should / ⚪ nit の severity に変換して指摘する(severity の既定は索引参照)。
   - `review` policy を使うときは `references/review-output-contract.md` も参照し、finding severity と
     REJECT / Warning / APPROVE の process verdict を別 field で返す。どちらも PR 全体の merge
@@ -54,7 +54,7 @@ production レールで、コードを書く/設計する/レビューすると�
 
 preflight / self-check / review で何を確認し、どの観点でどう判断したかを簡潔に残す。ポリシーに沿って **直した/直さなかった理由**を明示する(「テストやドキュメントで言い訳して直さない」=ポリシー違反)。
 
-**この skill の完了と停止**: この報告 (review なら finding と process verdict) を残した時点で完了。
+この skill は、この報告 (review なら finding と process verdict) を残した時点で完了する。
 作業そのものの完了判定 (実装が終わったか、PR が merge できるか) は caller の task / workflow が
 決め、lens を当てた結果で caller の scope を広げたり、caller の作業を止めたりしない。lens が
 🔴 must を出したときも、直すかどうかは caller の authorization に従う (この skill は指摘まで)。
@@ -76,9 +76,9 @@ preflight / self-check / review で何を確認し、どの観点でどう判断
 
 ## 例
 
-**ユーザー**:「この API クライアント、本番品質で実装して」
+ユーザー:「この API クライアント、本番品質で実装して」
 
-**良い応答(この skill 適用後)**:
+この skill を当てた良い応答:
 
 > production レールとして進めます。索引(policy-index)を見て、generation 向けの `ai-antipattern` と `coding` を load します(新規の実装なので `existing-system-respect` は優先度低)。
 > - 実装前 preflight: 要求一致(何を解くか)/ 実在性(その API・フィールドは実在するか)/ 最小差分 / 契約維持 を確認。
