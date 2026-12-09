@@ -62,7 +62,7 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
   - 下の「既存の監査結果から始める」とは組み合わせない (監査を広げるためのモードなので、監査から始める)。
   - 始める前に、対象の tool、週の window (reset の時刻)、止める線、対象の tool の予約を外すこと、起票の上限と指定元を
     会話で示し、確認を待たずに始める (発動の一言が明示の許可。示すのは、後で記録と照らすため)。
-- **既存の監査結果から始める**: 会話の中の personal-repo-audit の報告や、Codex の監査の `result.json` が
+- 既存の監査結果から始めるときは、会話の中の personal-repo-audit の報告や、Codex の監査の `result.json` が
   あれば、監査をやり直さない。使えるのは、この Claude Code の session でした監査と、手順 3 の起動の境界で起こした
   Codex の監査の結果だけ。Codex や OpenCode の session でした監査の報告 (人が貼ったものを含む) は、その境界の
   外で作られたので使わず、監査からやり直す (repo-audit はその session では、この結果から続けられない旨を案内する。#425)。手順 0 (前提) と 0b (repo の設定) と 1 (役割。監査をした側を監査役とみなし、検証役はその反対) と
@@ -73,13 +73,13 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
   commit が分かっていて今の `HEAD` と違う、または分からないのに監査のあとで default branch が進んでいる
   とき、または 未 commit の変更を含めて読んだ結果 (repo-audit の報告の「未 commit の変更」が「なし」でない) の
 ときは、結果が対象の commit と合わないので使わず、監査からやり直すかを確認する。
-- **中断した run を再開する**: local の state に `done` でない単位が残っていれば、手順 0 と 0b と 2 をやり直し
+- 中断した run を再開するときは、local の state に `done` でない単位が残っていれば、手順 0 と 0b と 2 をやり直し
   (repo の設定と残量は読み直す)、役割は state の記録のまま (人の明示があればそれに従う) にして、単位ごとの `status` から
   続ける。`pending` は手順 3 (監査)、`audited` は手順 4 (反証)、`refuted` は手順 5 (triage) から。`done` は
   飛ばす。**state の `target_commit` が今の `HEAD` と違えば、保存した監査と反証の結果は使わない** (その間に
   直った問題を起票しないため)。`done` でない単位は新しい run として監査からやり直し、古い run は state に
   残す (起票済みの Issue は手順 6 の重複の照合で拾われる)。
-  - **Codex の run を先に回収する (#421)**: どちらの場合も、Codex を起動し直す前に、次の段で Codex を起動する単位の
+  - Codex の run は先に回収する (#421)。どちらの場合も、Codex を起動し直す前に、次の段で Codex を起動する単位の
     run の記録を見る: `pending` の単位は監査の `units/<n>/codex-run`、`audited` の単位は反証の run の `refute-run`
     (`RECORD.md`)。`refuted` と `done` の単位は、回収済みなので見ない (状態を戻さない)。`ci` と `upstream` の単位は
     監査で Codex を起動しないので記録が無く、`pending` なら手順 3 のとおり script をかけ直す。
@@ -145,19 +145,19 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
 (`<tool home>/agent-tools/scripts/`。説明は agent-tools の `docs/repo-baseline.md`) で baseline と比べます (#539)。
 監査の前提ではないので、結果に関わらず次の手順へ進みます。
 
-- **かける run**: issues と report のモードの run で 1 回 (fix の入口 (a) を含む。起票済みの所見から始める入口 (b)
+- かける run は、issues と report のモードの run で 1 回 (fix の入口 (a) を含む。起票済みの所見から始める入口 (b)
   ではかけない)。中断した run の再開と、既存の監査結果から始める run でもかけ直す (設定は commit と関係なく変わる
   ので、前の結果は使わない)。
-- **読むだけ**: 引数は `--check` だけにする (`--repo` も `--all` も付けず、今の directory の repo だけを確かめる。
+- 読むだけにとどめ、引数は `--check` だけにする (`--repo` も `--all` も付けず、今の directory の repo だけを確かめる。
   sweep の責務はその repo の中に留める)。`--apply` は sweep の中ではかけない。
 - 結果は exit で分ける。0 = ずれ無し (fork・archive 済み・admin 権限が無いなどの「対象外」を含む)、1 = ずれ有り、
   それ以外 (2、未配備で起動できない) = 確かめられない。exit 2 の理由は、repo を確かめる途中の失敗 (gh の失敗・
   想定外の応答) なら stdout の「確かめられない」の行に、run 全体の失敗 (usage・設定 file の不正・今の repo を
   解決できない、など) なら stderr に出るので、両方から読む。
-- **書く先**: 報告 (手順 9。手順 2 で run を始めないときは、止まる報告に添える) と local の state (`state.json` の
+- 書く先は、報告 (手順 9。手順 2 で run を始めないときは、止まる報告に添える) と local の state (`state.json` の
   `settings`。[RECORD.md](RECORD.md)) だけ。追跡 Issue の
   本文、run のコメント、所見の Issue には書かず、起票もしない (守りの抜けている箇所を public にしないため)。
-- **直すとき**: 報告にずれの項目と直し方 (`--apply` で直る項目、repo ごとの PR で足す `.github/dependabot.yml`、
+- 直すときは、報告にずれの項目と直し方 (`--apply` で直る項目、repo ごとの PR で足す `.github/dependabot.yml`、
   画面で変える項目) を書く。`--apply` は人が承認したときだけ、sweep の run とは別にかける。
 
 ### 1. 役割を決める (監査役と検証役)
@@ -210,7 +210,7 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
 AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/upstream-pins.json`) を 1 つ足します (#623)。fix の
 入口 (b) の run は監査をしないので、どちらも足しません。単位ごとに次を行います。
 
-- **`ci` の単位**: 配備済みの `personal-ci-check` (`<tool home>/agent-tools/scripts/`。規則と出力の正本は agent-tools
+- `ci` の単位では、配備済みの `personal-ci-check` (`<tool home>/agent-tools/scripts/`。規則と出力の正本は agent-tools
   の `docs/ci-check.md`) を、`--since` と `--until` で run の記録の窓を付け、`--window-out` に
   `units/<n>/ci-window-<k>.json` (k はかける前にその dir に在る `ci-window-*.json` の数 + 1。script は在る file に書かない
   ので、再開でかけ直すときも新しい番号にする) を渡して今の repo にかける。script は HEAD の commit を決まった規則で読み、
@@ -236,7 +236,7 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
   - exit と stderr、窓 (使った結果の since と until、block の basis と unseen_from、かけた回数) と、使った結果の
     `events` (確かめられないとき、上の所見なしの `done` のときは null) は state の単位に残す (`RECORD.md`)。
     窓の時刻 (`ci.json`) を進めるかは手順 8 で決める。
-- **`upstream` の単位**: 配備済みの `personal-upstream-pin-check` (`<tool home>/agent-tools/scripts/`。規則と出力の
+- `upstream` の単位では、配備済みの `personal-upstream-pin-check` (`<tool home>/agent-tools/scripts/`。規則と出力の
   正本は agent-tools の `docs/upstream-pin-check.md`) を今の repo にかける。script は HEAD の commit の一覧を読み、参照元
   ごとに GitHub の API (GET だけ) で default branch の先頭の tree の blob の hash を比べる。参照元の本文は読まない。AI は
   使わないので監査役によらず同じ手順で、Codex の session では `pending` のまま残し、Claude Code の session の再開で
@@ -352,7 +352,7 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
 
 ### 8. 記録する
 
-- **追跡 Issue** (issues モード): 本文の表 (観点ごとの試行日、反証まで完了した日、対象の commit、見た範囲と
+- 追跡 Issue (issues モード) では、本文の表 (観点ごとの試行日、反証まで完了した日、対象の commit、見た範囲と
   除外した範囲、監査役) を更新し、run の要約をコメントで足す。残量の数字と repo の設定の確認の結果は書かない。
 - local の state には、run の進み具合、終わった単位、起票した Issue の番号、消費の実績 (前後の残量)、repo の設定の
   確認の結果 (手順 0b) を残す。単位ごとに保存してあるので、中断しても続きから再開できる。
@@ -362,7 +362,7 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
   ([RECORD.md](RECORD.md))。
 - fix モードでは、repo 単位の `fixes.json` に所見ごとの段階・branch・OID・PR・review の round を残し、追跡 Issue の
   run のコメントに修正 PR と直さなかった所見を足す ([FIX.md](FIX.md) / [RECORD.md](RECORD.md))。
-- **CI の窓** (repo 単位の `ci.json`。[RECORD.md](RECORD.md)): 起票まで進む run (issues モード。fix の入口 (a) を含む) で、
+- CI の窓 (repo 単位の `ci.json`。[RECORD.md](RECORD.md)) は、起票まで進む run (issues モード。fix の入口 (a) を含む) で、
   `ci` の単位が `done`、state の `ci_check` の `events` が `checked` (使った結果の `--window-out` の file で、その
   `since` と `until` が `ci_check` の窓と同じ) で、`ci` の単位の所見に起票の上限 (手順 7) で起票しなかったものと、
   反証で uncertain になったものが無いときだけ、`checked_until` をその `until` に進める。それ以外 (report モード、

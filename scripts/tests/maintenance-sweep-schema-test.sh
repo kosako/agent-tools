@@ -30,7 +30,8 @@ expected_verdicts = %w[confirmed refuted uncertain]
 unless verdict.dig("verdict", "enum") == expected_verdicts
   errors << "verdict の enum #{verdict.dig("verdict", "enum").inspect} が #{expected_verdicts.inspect} でない"
 end
-missing = expected_verdicts.reject { |v| refute.include?("**#{v}**") }
+# 判定ごとに、「- <判定> は、」で始まる定義の項目がある。
+missing = expected_verdicts.reject { |v| refute.lines.any? { |l| l.start_with?("- #{v} は、") } }
 errors << "REFUTE.md の判定の規則に #{missing.inspect} の定義が無い" unless missing.empty?
 
 # 単位をまたぐと所見の ID (報告の中だけの通し番号) が重なるので、反証に渡す前に単位の番号を付けて

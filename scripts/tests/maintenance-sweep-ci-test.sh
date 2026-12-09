@@ -82,7 +82,7 @@ def starting(list, start)
 end
 
 def find(list, label)
-  starting(list, "- **#{label}**")
+  starting(list, "- #{label}")
 end
 
 errors = []

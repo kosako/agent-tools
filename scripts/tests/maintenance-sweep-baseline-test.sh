@@ -41,9 +41,9 @@ def items(body)
   MU.items(body).map { |item| MU.bullets(item).first }
 end
 
-# 「- **<label>**」で始まる項目 (空白を除いて比べる)。
+# 「- <label>」で始まる項目 (空白を除いて比べる)。
 def find(list, label)
-  list.find { |b| MU.squash(b).start_with?(MU.squash("- **#{label}**")) }
+  list.find { |b| MU.squash(b).start_with?(MU.squash("- #{label}")) }
 end
 
 errors = []
