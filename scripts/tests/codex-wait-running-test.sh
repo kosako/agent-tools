@@ -122,10 +122,11 @@ check.call(launch, done_h, "起動し直さない規則", :bullets,
 sweep = "shared/skills/personal-maintenance-sweep"
 resume = "## 発火とモード"
 ss = "#{sweep}/SKILL.md"
-# 回収済みの状態を戻さない文は、回収の対象の文を受ける。
+# 回収済みの状態を戻さない文は、回収の対象の文を受ける。見出しの文から 3 文を見て、見出しと回収の対象の文と状態を
+# 戻さない文が、同じ項目でこの順に続くことを確かめる。
 run_check.call(ss, resume, "再開の回収の対象と、回収済みの状態を戻さない規則",
-               "どちらの場合も、Codex を起動し直す前に、次の段で Codex を起動する単位の run の記録を見る: `pending` の単位は監査の `units/<n>/codex-run`、`audited` の単位は反証の run の `refute-run` (`RECORD.md`)。", 2,
-               ["`refuted` と `done` の単位は、回収済みなので見ない (状態を戻さない)。"])
+               "Codex の run は先に回収する (#421)。", 3,
+               ["Codex の run は先に回収する (#421)。どちらの場合も、Codex を起動し直す前に、次の段で Codex を起動する単位の run の記録を見る: `pending` の単位は監査の `units/<n>/codex-run`、`audited` の単位は反証の run の `refute-run` (`RECORD.md`)。`refuted` と `done` の単位は、回収済みなので見ない (状態を戻さない)。"])
 check.call(ss, resume, "done.txt が無いときの扱い", :bullets,
            "記録した run dir に、その run の nonce (run script の先頭に埋めた値) の `done.txt` が無ければ、Codex がまだ動いている (止まったとは限らない) として、`target_commit` に関わらず起動し直さず、run dir を添えて人に返す (`CODEX-LAUNCH.md` の「完了の判定」の実行中。止めるかは人が決める)。")
 check.call(ss, resume, "target_commit が違うときの扱い", :bullets,

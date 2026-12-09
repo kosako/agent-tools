@@ -81,8 +81,17 @@ def starting(list, start)
   list.find { |b| MU.squash(b).start_with?(MU.squash(start)) }
 end
 
+# 見出しの語で始まる項目の書き出し。見出しの語に続く助詞と読点まで比べ、同じ語で始まる別の項目に当たらないようにする
+# (#925 で太字の見出しを文にした。前は太字の閉じで見出しの終わりを見ていた)。
+LEADS = {
+  "`ci` の単位" => "`ci` の単位では、",
+  "CI の窓" => "CI の窓 (repo 単位の `ci.json`。[RECORD.md](RECORD.md)) は、",
+  "中断した run を再開する" => "中断した run を再開するときは、",
+  "既存の監査結果から始める" => "既存の監査結果から始めるときは、",
+}.freeze
+
 def find(list, label)
-  starting(list, "- #{label}")
+  starting(list, "- #{LEADS.fetch(label)}")
 end
 
 errors = []
