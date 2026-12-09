@@ -31,23 +31,23 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
 
 ## 発火とモード
 
-- **発火は明示されたときだけ**: skill の名指し、監査と起票 (書き込み) の両方の依頼、sweep の所見の修正の依頼
+- 発火は明示されたときだけ。対象は、skill の名指し、監査と起票 (書き込み) の両方の依頼、sweep の所見の修正の依頼
   (fix モード)、残量の消化の依頼。
   「監査して」だけの依頼は personal-repo-audit の report で、この skill は起動しない。scheduler は持たない。
-- **モード**:
-  - **issues** (既定): 起票まで進む。
-  - **report**: 「Issue にはしないで」と言われたとき。反証と重複の照合までして会話で報告し、GitHub に
+- モード:
+  - issues (既定) は、起票まで進む。
+  - report は、「Issue にはしないで」と言われたときのモード。反証と重複の照合までして会話で報告し、GitHub に
     書かない (local の記録は残す)。
-  - **fix** (v2): 「監査して、docs のずれは直して PR まで」「sweep の Issue #N を直して」「sweep が起票した
-    論点なしの所見を直して」のように、sweep の所見の修正が明示されたとき。issues モードの手順のあと (入口 (a))、
+  - fix (v2) は、「監査して、docs のずれは直して PR まで」「sweep の Issue #N を直して」「sweep が起票した
+    論点なしの所見を直して」のように、sweep の所見の修正が明示されたときのモード。issues モードの手順のあと (入口 (a))、
     または起票済みの所見から (入口 (b)、監査はしない)、「論点なし」の印が付いた docs-drift のうち `docs/` と root
     の Markdown の説明文だけを、run dir の下の linked worktree で直して PR にし、cross-review まで進める (sweep は
     merge しない。merge は sweep の外で、運用 instruction の「個人 project の GitHub の操作と merge」に従う)。手順の正本は
     [FIX.md](FIX.md)。code・設定・宣言、skill や instruction の本文は v2.1 以降。単なる
     「直して」(単一 bug は personal-investigate、typo は skill なし) では起動しない。Codex の session では fix を
     しない (Claude Code で起動し直すよう案内する)。
-- **使い切り (#411)**: 発火の依頼に、「使い切り」か「limit まで」と、対象の tool (`claude-code` / `codex`) の両方が
-  添えられたときだけ、予算の方式を使い切りに切り替える (例:「personal-maintenance-sweep、claude-code の週の枠を
+- 使い切り (#411) のモードは、発火の依頼に、「使い切り」か「limit まで」と、対象の tool (`claude-code` / `codex`) の両方が
+  添えられたときだけ使い、予算の方式を使い切りに切り替える (例:「personal-maintenance-sweep、claude-code の週の枠を
   使い切りで」)。対象の tool の予約を外し、止める線まで wave 単位で監査を広げる。式と規則の正本は
   [BUDGET.md](BUDGET.md) の「使い切りのモード」。
   - 切り替えないもの: 一言の無い発動 (「週の残りの枠で repo のメンテを回して」を含む)、否定 (「使い切りのモードは
@@ -100,7 +100,7 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
       状態で見る。state の `exhaust.batches` で `status` が `collected` でない batch は、すべての起動 (`j`) の記録を上の
       規則で見る (`RECORD.md`)。wave の単位を `refuted` に進めるのは、その wave の batch のすべての起動を回収した後
       (起動が 1 つ回収できただけでは進めない)。
-  - **使い切りの run** (state に `exhaust` がある): 上に加えて次のとおり。
+  - 使い切りの run (state に `exhaust` がある) では、上に加えて次のとおりにする。
     - 段 (`exhaust.phase`) が `auditing` で、週の window が同じ (読み直した対象の tool の週の reset の時刻が、state の
       `exhaust.weekly_resets_at` と同じ) なら、state の対象の tool・止める線・起票の上限と、起票の累計を保って続ける。
       `target_commit` が違うときの新しい run も、同じ設定を引き継ぎ、台帳を今の `HEAD` で作り直す。
@@ -114,7 +114,7 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
 
 ### 0. 前提を確かめる
 
-- **session の種類**: model の自認ではなく env の目印で決める (規則は personal-review-request の Claude route の
+- session の種類は、model の自認ではなく env の目印で決める (規則は personal-review-request の Claude route の
   「どの session で動いているか」と同じ。目印は非空なら立っている。OpenCode の目印を先に見る)。OpenCode の session
   (`OPENCODE` か `AGENT_TOOLS_OPENCODE` が非空)、または種類を判定できない session (Claude と Codex の目印が両方
   立つ、どれも立たない) では、監査も反証も起票も fix もせず、Claude Code の session で起動し直すよう案内して
@@ -123,20 +123,20 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
   は手順 1 の「Codex の session で起動したとき」に従う。
 - 対象の repo が git 管理で、GitHub の remote があり、`gh auth status` が通る。issues モードで GitHub に
   届かなければ、report モードに切り替えるかを確認する。
-- **env の `GH_REPO` が空** (`[ -z "${GH_REPO-}" ]`)。`GH_REPO` があると、gh は Issue・PR・label の操作 (`gh issue` /
+- env の `GH_REPO` が空 (`[ -z "${GH_REPO-}" ]`)。`GH_REPO` があると、gh は Issue・PR・label の操作 (`gh issue` /
   `gh pr` / `gh label`、`gh api` の `{owner}/{repo}`) をその repo に向けるのに、owner / repo の確認 (`gh repo view`) は
   current の directory の repo を返す (gh 2.102.0 で実測)。監査した repo と別の repo に書かないよう、空でなければ開始せず、`GH_REPO` を外して
   起動し直すよう伝える。
-- **対象は default branch の commit そのもの**: 作業ツリーが default branch (main など) を checkout していて、
+- 対象は default branch の commit そのもの。作業ツリーが default branch (main など) を checkout していて、
   未 commit の変更 (staged / unstaged / untracked) が無い (`git status --porcelain=v1 --untracked-files=all`
   が空) ことを確かめる。満たさなければ開始せず、切り替えるか clean にしてよいかを確認する (自分では
   stash も checkout もしない)。こうすると監査の対象が commit で一意に決まり、run の再開で対象の
   commit を照合すれば足りる。役割の数え方も `HEAD` からの first-parent で数える。対象の commit (`HEAD`
   の OID) を記録する。
 - 追跡 Issue と local の state を探す ([RECORD.md](RECORD.md))。
-  - **初めての repo** (追跡 Issue が無い): issues モードなら、作る label と追跡 Issue の題名を示して確認を
+  - 初めての repo (追跡 Issue が無い) では、issues モードなら、作る label と追跡 Issue の題名を示して確認を
     取ってから作る。断られたら report モードで続ける。
-  - **中断した run がある**: その続きから再開するかを確認する。
+  - 中断した run があれば、その続きから再開するかを確認する。
 - 依頼の範囲 (sub-tree、観点、所見の上限など) を読む。
 
 ### 0b. repo の設定を確かめる (baseline)
@@ -150,7 +150,7 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
   ので、前の結果は使わない)。
 - **読むだけ**: 引数は `--check` だけにする (`--repo` も `--all` も付けず、今の directory の repo だけを確かめる。
   sweep の責務はその repo の中に留める)。`--apply` は sweep の中ではかけない。
-- **exit で分ける**: 0 = ずれ無し (fork・archive 済み・admin 権限が無いなどの「対象外」を含む)、1 = ずれ有り、
+- 結果は exit で分ける。0 = ずれ無し (fork・archive 済み・admin 権限が無いなどの「対象外」を含む)、1 = ずれ有り、
   それ以外 (2、未配備で起動できない) = 確かめられない。exit 2 の理由は、repo を確かめる途中の失敗 (gh の失敗・
   想定外の応答) なら stdout の「確かめられない」の行に、run 全体の失敗 (usage・設定 file の不正・今の repo を
   解決できない、など) なら stderr に出るので、両方から読む。
@@ -165,18 +165,18 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
 監査役 = 前回の監査以降に main に入った変更の、多数派でない側の AI。検証役 = もう一方。書いた側が
 自分の書いた code を監査する偏りを減らすためです。
 
-- **数え方**: 前回の監査の対象の commit (追跡 Issue に記録) から `HEAD` までの、main の first-parent の
+- 前回の監査の対象の commit (追跡 Issue に記録) から `HEAD` までの、main の first-parent の
   commit を `Co-Authored-By:` の trailer で数える。数える command と分類は [RECORD.md](RECORD.md)。
   前回の記録が無ければ直近 90 日。
-- **決め方** (上から順に当てる):
+- 決め方 (上から順に当てる):
   1. 人が監査役を明示したら、それに従う。
   2. Claude 側と Codex 側の数が違えば、少ない側が監査役。
   3. 同数、または AI の trailer が 1 つも無ければ、前回の監査役と交代する。前回の記録も無ければ
      Codex が監査役 (実装の既定が Claude なので、Claude の書いた code が多い前提)。
-- **使い切りの run**: 対象の tool を監査役にする (決め方の 1 の、人の明示と同じ扱い)。検証役はもう一方。Codex の
+- 使い切りの run では、対象の tool を監査役にする (決め方の 1 の、人の明示と同じ扱い)。検証役はもう一方。Codex の
   session で使い切りを頼まれたら、監査役によらず、Claude Code の session で起動し直すよう案内して止まる (wave ごとに
   Claude の session が照合と反証の batch を挟むため)。
-- **Codex の session で起動したとき** (手順 0 の判定): この session 自身では監査も反証もしない (connector と MCP を外した
+- Codex の session で起動したとき (手順 0 の判定) は、この session 自身では監査も反証もしない (connector と MCP を外した
   起動の境界が、起動済みの session には効かないため)。Codex から Claude は起動できない。
   - 監査役が Claude になったら、Claude Code の session で起動し直すよう案内して止まる。
   - 監査役が Codex なら、personal-repo-audit の `CODEX-LAUNCH.md` の起動経路があるかだけをここで確かめる
@@ -184,7 +184,7 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
     session で起動し直すよう案内して止まる。経路があれば手順 2 (規模) を通し、手順 3 で別の Codex を監査役
     として起こして結果を local の state に保存したあと、反証から先は Claude Code の session で途中から
     始めるよう案内して止まる (検証役の Claude を起動できないため)。
-- **検証役が使えない** (枠が枯れている、起動の経路が無い): 反証の無い所見は起票しない。監査だけして
+- 検証役が使えない (枠が枯れている、起動の経路が無い) ときは、反証の無い所見は起票しない。監査だけして
   report モードで報告するか、使えるようになってから途中から始めるかを確認する。
 - 残量は、監査役と検証役の組が最後まで完了できるかの判定 (手順 2) にだけ使い、役割の選択には使わない。
 
@@ -199,7 +199,7 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
   最小のプリセット) → 使える量 (週の残り − 床 − reset までの日数 × 1 日分の通常使用量) が監査役と検証役の
   両方に収まる、いちばん大きいプリセットを選ぶ。
 - 選んだ規模と理由を local の state に残す。残量の数字は local にだけ書き、public な場所に書かない。
-- **使い切りの run**: プリセットと上の判定の代わりに、[BUDGET.md](BUDGET.md) の「使い切りのモード」の判定の順番と
+- 使い切りの run では、プリセットと上の判定の代わりに、[BUDGET.md](BUDGET.md) の「使い切りのモード」の判定の順番と
   wave の単位の数で決める。台帳 (観点 × 領域の組と、割り当ての順番) もここで決めて state に残す。
 
 ### 3. 監査する (単位ごと)
@@ -249,9 +249,9 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
   - exit 2 で stdout が空 (run 全体の失敗)、stdout が上の形でない、または script が無いとき: 所見なしで `done` にし、
     報告に「参照元を確かめられない」と理由 (stderr) を書く。sweep は止めない。
   - exit と stderr は state の単位の `upstream_check` に残す (`RECORD.md`)。
-- **監査役が Claude**: personal-repo-audit の手順で監査し (観点の fan-out は repo-audit のとおり)、結果を
+- 監査役が Claude なら、personal-repo-audit の手順で監査し (観点の fan-out は repo-audit のとおり)、結果を
   repo-audit の `findings.schema.json` の形の JSON にして run dir に保存する。
-- **監査役が Codex**: personal-repo-audit の `CODEX-LAUNCH.md` の起動で Codex に監査させる。effort は
+- 監査役が Codex なら、personal-repo-audit の `CODEX-LAUNCH.md` の起動で Codex に監査させる。effort は
   プリセットの値を渡す (使い切りの run は [BUDGET.md](BUDGET.md) の「使い切りのモード」の値)。model は [BUDGET.md](BUDGET.md) の `personal-codex-model-selection` の出力を渡す (採用は
   exit 0 のときだけで、それ以外は開始しない。空なら model を渡さない)。起動の前に、run dir の path を
   `units/<n>/codex-run` に書く (再開で回収するため。`RECORD.md`。#421)。起動と回収を配備済みの
@@ -261,7 +261,7 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
 - 単位が終わるたびに local の state を保存し、残量を読み直す (`ci` と `upstream` の単位は AI の枠を使わないので
   読み直さない)。
   停止の条件 ([BUDGET.md](BUDGET.md)) に当たったら、残りの単位は state に残して次の run に回す。
-- **使い切りの run**: 単位は台帳の組で、wave ごとにまとめて起動する (順番と単位の数は [BUDGET.md](BUDGET.md))。
+- 使い切りの run では、単位は台帳の組で、wave ごとにまとめて起動する (順番と単位の数は [BUDGET.md](BUDGET.md))。
   `ci` と `upstream` の単位は今どおり run の先頭に足し、wave に数えない (`ci` の単位の所見は wave 1 の反証の batch に
   入れ、`upstream` の所見は今どおり反証にかけない)。単位の番号は wave をまたいで通しにする
   (反証の ID の `U<n>` をそのまま使う)。wave の途中では止めず、上の単位ごとの読み直しの代わりに、wave の終わりに
@@ -274,7 +274,7 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
 - 所見を否定するには根拠を必須にする。否定して落とした所見は、理由と根拠つきですべて残す (報告と
   local の記録)。
 - 判定は confirmed (問題と確かめた) / refuted (根拠つきで否定) / uncertain (確かめきれない) の 3 つ。
-- **使い切りの run**: 反証は wave ごとに 1 つの batch でかける ([REFUTE.md](REFUTE.md) の「使い切りの run の
+- 使い切りの run では、反証は wave ごとに 1 つの batch でかける ([REFUTE.md](REFUTE.md) の「使い切りの run の
   batch」)。wave の所見を、それより前の所見 (前の wave と、同じ wave のほかの単位) と照合し、同じ問題 (同じ原因で、
   同じ直し方になる) をまとめてから、新しく残った所見だけを batch にする。読み比べ方は手順 6 と同じ (fingerprint の
   一致と、同じ path を含む fingerprint)。low を含む全件にかける。batch は次の wave の監査と並べて走らせてよい。
@@ -282,13 +282,13 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
 
 ### 5. triage する
 
-- **起票の条件** (すべて満たすもの): 反証で confirmed、具体的な影響がある、対応できる。uncertain は
+- 起票するのは、反証で confirmed、具体的な影響がある、対応できる、のすべてを満たす所見。uncertain は
   起票せず、報告に残す。
-- **個別の Issue にしないもの**: 種別が proposal の所見と、比較から出た所見は、追跡 Issue のコメントに
+- 種別が proposal の所見と、比較から出た所見は、個別の Issue にせず、追跡 Issue のコメントに
   まとめる。
-- **security の所見**: 攻撃の手順が分かるものは public にしない (Issue にも追跡 Issue にも書かない)。
+- security の所見のうち、攻撃の手順が分かるものは public にしない (Issue にも追跡 Issue にも書かない)。
   local の記録と会話で報告し、扱いは人が決める。
-- **「論点なし」の印**: 反証と triage の後に付ける。根拠が確定している、既存の契約を変えない、局所的に
+- 「論点なし」の印は、反証と triage の後に付ける。根拠が確定している、既存の契約を変えない、局所的に
   検証できる、のすべてを満たすもの。v2 の修正のモードがこの印を使う。
 
 ### 6. 重複を照合する
@@ -323,7 +323,7 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
 - 本文の形は [RECORD.md](RECORD.md)。投稿の前に `personal-ja-style-check` (指摘だけ。直すか理由を持つ) と public-safety の
   gate に通し、gate を通らなければ投稿しない。
 - label を付ける。「論点なし」の印が付いた所見には、本文に no-contention の marker を書く ([RECORD.md](RECORD.md))。
-- **使い切りの run**: 起票は終わりの処理で、すべての batch を回収してから行う。上限は一言の指定、無ければ `issue_cap`
+- 使い切りの run では、起票は終わりの処理で、すべての batch を回収してから行う。上限は一言の指定、無ければ `issue_cap`
   ([BUDGET.md](BUDGET.md) の「使い切りのモード」)。起票の条件を満たす候補の全体を、深刻度 (high、medium、low)、
   確度 (確証、有力、未確証)、単位の番号の順に並べて、上から選ぶ (早い wave の所見で上限が埋まり、後の wave の high が
   漏れないように)。手順 4 でまとめた所見は 1 件の Issue にし、まとめた所見の場所と fingerprint をすべて書く
@@ -354,13 +354,13 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
 
 - **追跡 Issue** (issues モード): 本文の表 (観点ごとの試行日、反証まで完了した日、対象の commit、見た範囲と
   除外した範囲、監査役) を更新し、run の要約をコメントで足す。残量の数字と repo の設定の確認の結果は書かない。
-- **local の state**: run の進み具合、終わった単位、起票した Issue の番号、消費の実績 (前後の残量)、repo の設定の
-  確認の結果 (手順 0b)。単位ごとに保存してあるので、中断しても続きから再開できる。
-- **使い切りの run**: 追跡 Issue の run のコメントに、使い切りであることと対象の tool、wave の数、止めた理由 (止める
+- local の state には、run の進み具合、終わった単位、起票した Issue の番号、消費の実績 (前後の残量)、repo の設定の
+  確認の結果 (手順 0b) を残す。単位ごとに保存してあるので、中断しても続きから再開できる。
+- 使い切りの run では、追跡 Issue の run のコメントに、使い切りであることと対象の tool、wave の数、止めた理由 (止める
   線・5h・検証役・台帳が尽きた・週の window) を書き、残した組は数と観点ごとの内訳で書く (組を並べない)。止める線と
   残量の数字は書かない。local の state には、台帳・wave・batch・まとめた所見・役の印つきの消費を残す
   ([RECORD.md](RECORD.md))。
-- **fix モード**: repo 単位の `fixes.json` に所見ごとの段階・branch・OID・PR・review の round を残し、追跡 Issue の
+- fix モードでは、repo 単位の `fixes.json` に所見ごとの段階・branch・OID・PR・review の round を残し、追跡 Issue の
   run のコメントに修正 PR と直さなかった所見を足す ([FIX.md](FIX.md) / [RECORD.md](RECORD.md))。
 - **CI の窓** (repo 単位の `ci.json`。[RECORD.md](RECORD.md)): 起票まで進む run (issues モード。fix の入口 (a) を含む) で、
   `ci` の単位が `done`、state の `ci_check` の `events` が `checked` (使った結果の `--window-out` の file で、その
@@ -452,9 +452,9 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
 
 ## 例
 
-**ユーザー**: 「週の残りの枠で、この repo のメンテを回して Issue にして」
+ユーザー: 「週の残りの枠で、この repo のメンテを回して Issue にして」
 
-**良い進め方 (この skill 適用後)**:
+良い進め方 (この skill 適用後):
 
 > issues モードで 1 run 回します。前回の監査以降の変更は Claude 側が多いので、監査役は Codex、検証役は
 > Claude です。残量から medium のプリセット (4 観点 × repo 全体) が収まるので、それで進めます。

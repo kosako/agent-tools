@@ -1,4 +1,4 @@
-# personal-maintenance-sweep — 修正のモード (FIX)
+# personal-maintenance-sweep: 修正のモード (FIX)
 
 `SKILL.md` の fix モード (v2) の手順です。手順の正本はこの file、モードの位置づけと発火は `SKILL.md`、予算の
 式と値は `BUDGET.md`、記録の形と command は `RECORD.md`。v2 で直すのは **「論点なし」の印が付いた docs-drift の
@@ -29,15 +29,15 @@ fix モードは明示されたときだけです (「監査して、docs のず
 「sweep が起票した論点なしの所見を直して」)。単なる「直して」(単一 bug は `personal-investigate`、typo は skill
 なし) では起動しません。入口は 2 つあります。
 
-- **(a) run の中で続ける**: issues モードの手順を終えたあと、この run で起票した所見のうち条件を満たすものを
+- (a) run の中で続けるときは、issues モードの手順を終えたあと、この run で起票した所見のうち条件を満たすものを
   直します。
-- **(b) 起票済みの所見から始める**: 監査をせず、label の付いた open の所見 Issue から候補を集めて直します。
+- (b) 起票済みの所見から始めるときは、監査をせず、label の付いた open の所見 Issue から候補を集めて直します。
   手順 0 (前提) と手順 2 (予算。fix の分だけ。監査役の選定とプリセットは通さない) を済ませてから始めます。
 
 ### 前提 (どちらの入口でも)
 
 - 作業ツリーが default branch を checkout していて clean (`SKILL.md` 手順 0)。
-- **local の `HEAD` が remote の default branch と一致する** (`git fetch` のあと `git rev-parse origin/<default>` と
+- local の `HEAD` が remote の default branch と一致する (`git fetch` のあと `git rev-parse origin/<default>` と
   `HEAD` を比べる)。未 push の commit や分岐があれば fix を始めません (無関係な変更や別 author の commit を PR に
   含めないため)。この OID を `base` として固定します。
 - 同じ repo の fix は同時に 1 つです。別の session や machine との並行は、下の「着手前の照合」(既存の branch /
@@ -50,7 +50,7 @@ fix モードは明示されたときだけです (「監査して、docs のず
 - 反証で confirmed、triage で **「論点なし」の印** (根拠が確定している / 既存の契約を変えない / 局所的に検証
   できる) が付いている。印の記録は所見 Issue の本文の marker `<!-- maintenance-sweep:no-contention -->`
   (v2 から起票時に書く。`RECORD.md`)。
-- **marker は候補の抽出の印であって、今の適格性の証明ではありません。** 着手の直前に、`base` の tree で次を
+- marker は候補の抽出の印であって、今の適格性の証明ではありません。着手の直前に、`base` の tree で次を
   確かめ直します: 問題がまだ在る (所見の「場所」と「主張」を実物で読む)、照合する正本が変わっていない
   (所見の「根拠」の実態の側)、変更が説明文の実態追従だけで済む。確かめられない、または関連する箇所が変わって
   いれば、その所見は直さず、再反証 (Claude が根拠つきで判定し直す。repo 全体の監査は要らない) に回すか、
@@ -170,7 +170,7 @@ worktree であること・`HEAD` が `base` で detached であること・clea
   無いこと。変えた file ごとに、その file (または file の directory) を scope にして worktree を cwd に走らせ、
   同じ scope で base の worktree (`$basedir`) でも走らせる。出力を行番号を除いた「file: 参照」の組で比べ、branch に
   だけある組が無いこと。候補検出なので、変えた参照の意味と anchor は別に読んで確かめます。
-- **公開する内容の gate**: 累積差分そのもの (`git diff "$base" "$branch"`)、`base` 以降の各 commit の差分
+- 公開する内容の gate では、累積差分そのもの (`git diff "$base" "$branch"`)、`base` 以降の各 commit の差分
   (`git log -p`。途中の commit で足して後の commit で消した内容も、その commit ごと push で公開されるため。#413)、
   `base` 以降の全 commit の message
   (`git log --format=%B "$base".."$branch"`。push で一緒に公開されるが、累積差分には入らない)、branch 名 (push で
@@ -296,9 +296,9 @@ personal-maintenance-sweep の run `<run id>` の fix (観点: <観点> / 種別
 
 ## 記録
 
-- **`fixes.json`** (repo 単位。`RECORD.md`): Issue ごとに `status` (`planned` → `editing` → `committed` →
+- `fixes.json` (repo 単位。`RECORD.md`) には、Issue ごとに `status` (`planned` → `editing` → `committed` →
   `pushed` → `pr_created` → `reviewing` → `review_complete`、または `blocked`)、branch、base、head、PR 番号、
-  修正の仕様、review の round、停止の理由。外部に書く操作 (push、PR、コメント) の前に段階を、後に結果を保存
+  修正の仕様、review の round、停止の理由を残します。外部に書く操作 (push、PR、コメント) の前に段階を、後に結果を保存
   します。merge は sweep の外で行うので、次の run が PR の状態を読んで `merged` を補います。
 - run の `state.json` には fix の記録を持ちません (記録は `fixes.json` だけに置く)。この run で扱った Issue は
   `fixes.json` の `run_id` が同じ記録です。`fix_cap` の累計は `RECORD.md` の「`fixes.json` の中身」の規則で数えます。
