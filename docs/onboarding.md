@@ -192,8 +192,8 @@ register / connect / sync / status / doctor / setup の pipeline の 10 script �
 self-test が対応して CI で回る (加えて配布 script asset の純ロジック test)。gate 一本化で
 安全判定が pipeline 全体で一貫した状態。
 
-`shared/` には実 asset が 49 個 (source kind は skill 13 / workflow 1 / instruction 1 / script 33 / plugin 1) 入っている
-(2026-12-01、[Assets.load_all](../scripts/lib/assets.rb) による manifest 集計)。
+`shared/` には実 asset が 50 個 (source kind は skill 13 / workflow 1 / instruction 1 / script 34 / plugin 1) 入っている
+(2026-12-10、[Assets.load_all](../scripts/lib/assets.rb) による manifest 集計)。
 directory 形式 skill・複数 target・script kind (safe-gh / hook など)・content-bound human review gate
 を持つ medium asset (`personal-asset-miner` の runtime-state) まで、多様な asset 形状で
 pipeline を実証済み。skill 作成は skill-creator で `shared/skills/<name>/` に作り、
@@ -249,6 +249,8 @@ script / plugin) のまま。
   実行して行う ([context-note-apply](context-note-apply.md)。agent は案の file と 1 行の command を渡すまで)。
 - read-only の Codex (review・監査・反証・相談) の起動と回収は、配備済みの `personal-codex-launch` が受け持つ
   ([codex-launch](codex-launch.md)。起動の境界と完了の判定の正本は、各 skill の LAUNCH のまま)。
+- `personal-codex-worker` の後始末が退避した clone のうち、退避から 14 日を過ぎたものは、配備済みの
+  `personal-cleaned-clone-prune` で消す ([cleaned-clone-prune](cleaned-clone-prune.md)。既定は dry-run)。
 - 挙動を変える Issue では、実装の前に、別系列の AI に「読んで気づいたこと」と期待値の表を書いてもらう
   ([expectation-table](expectation-table.md)。#768)。
 - session の途中の目的・段・結果・未解決の判断は、`personal-session-progress` で local に保存・表示できます

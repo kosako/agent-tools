@@ -328,7 +328,8 @@ origin の push URL をすべて照合し、確かめた slug を `gh pr view` �
 人が後始末を明示したとき (「モード」) だけ、`done` の packet の worker の tab を閉じ、clone を退避先へ移します。
 手順は `LAUNCH.md` §11。packet は書きません (`done` の後も `last_run` を残す。`docs/agent-packets.md`)。clone は
 消しません。同じ置き場の下の退避先 (`<main worktree>-clones/.cleaned/<issue>-<UTC の時刻>`。§3 の `<issue>` の
-置き場と名前が衝突しない) へ rename で移すだけで、退避先を消すのは人です。
+置き場と名前が衝突しない) へ rename で移すだけです。退避先を消す時期と、配備済みの `personal-cleaned-clone-prune` の
+`--apply` を走らせる者は、`docs/cleaned-clone-prune.md` に従います (#939)。
 
 順番は「前提 → tab の確認 → clone の確認 → すべて通ったら tab を閉じる → clone を退避先へ移す」。確認の段では
 何も閉じず移さない。どれか 1 つでも確かめられなければ、tab にも clone にも触らず `Blocked at: cleanup` で返す
@@ -348,7 +349,7 @@ origin の push URL をすべて照合し、確かめた slug を `gh pr view` �
 - 片付けでは、すべて通ったら tab を閉じ、clone を退避先へ rename で移す。tab を閉じられなければ clone を移さず、
   rename が失敗したら clone をそのまま残して止める (何も消さない)。
 - 消さないので、退避で失われるものは無い (未回収の commit、未 commit の変更、reflog なども退避先に残る)。その
-  ため、未回収の commit や未 commit の変更の確認はしない。disk は人が退避先を消すまで空かない。
+  ため、未回収の commit や未 commit の変更の確認はしない。disk は退避先を消すまで空かない。
 
 ## やってはいけないこと
 
@@ -364,6 +365,6 @@ origin の push URL をすべて照合し、確かめた slug を `gh pr view` �
 - worker を orchestrator の tab の分割で動かす。packet が `done` になる前に worker の tab を閉じる。
   所有を確かめずに tab を閉じる / 人の tab に pane を足す。
 - 人の明示の指示なしに (resume で `done` を見つけただけで) 後始末する。後始末で clone を消す (退避先へ移すだけ。
-  消すのは人)。後始末の確認をすべて通す前に tab を閉じる・clone を移す。後始末で clone に git を実行する。
+  退避先は `docs/cleaned-clone-prune.md` に従って消す)。後始末の確認をすべて通す前に tab を閉じる・clone を移す。後始末で clone に git を実行する。
 - 起動の記録を書かずに起動する。記録のある Issue を、§1 の確認なしに起動し直す。転記の前や停止中に
   記録を消す。
