@@ -10,7 +10,8 @@ description: project の現在地と次の一手を確定してから session �
 
 ## 副作用と組み合わせ
 
-- 副作用: status-only では read-only (packet の一覧と herdr の状態の読み取り、品質ループの宣言があるかの読み取りを含む)。continuation /
+- 副作用: status-only では read-only (packet の一覧と herdr の状態の読み取り、品質ループの宣言があるかの読み取り、
+  `personal-usage-plan show` で週の設定を読むことを含む)。continuation /
   new-work も明示された scope に限り、外部 knowledge write は別 authorization を要する。
 - 組み合わせ: 終了時は personal-session-handoff、運用判断は personal-project-operating-loop。
 
@@ -157,6 +158,11 @@ public に出せない情報だからです。固定名 `.agent-context.local.md
   3. repo root で、配備済みの `personal-changed-scope-qa --declaration-status` (`<tool home>/agent-tools/scripts/`) を
      起動し、stdout の 1 語だけを使う (`declared` / `empty` / `absent` / `unreadable` / `outside` / `unknown`)。stderr は
      提示に写さない。script が無い・exit 0 以外・1 語の形でないときは判定しない。
+- 週の設定 (#941) も読みます。配備済みの `personal-usage-plan show` (`<tool home>/agent-tools/scripts/`) を起動し、
+  exit 0 のときだけ、stdout に出た JSON の `summary` を使います。読み取りだけで `set` と `clear` は呼ばないので、
+  status-only でも行います。exit 0 以外 (exit 3 の設定なしを含む) と、script が無い・起動できないときは、何も足さずに
+  次へ進みます (質問にせず、作業を止めない)。段の意味と効く範囲の正本は、`personal-project-operating-loop` の「割当」と
+  `docs/usage-plan.md` です。
 
 複数ソースが食い違うときは、より新しい時系列のものを優先し、矛盾自体も記録します。packet
 (Issue 単位の現在地) と planning ドキュメント (project 単位) が食い違うときは、Issue 単位は packet、
@@ -177,6 +183,11 @@ project 単位の順番・判断は planning ドキュメントを正本とし�
   ときだけ、「品質ループ: この repo には turn の終わりの QA の宣言がありません (`checks.local.json`)。入れるなら、中身の
   案を頼めます」と 1 行添える。ほかの語のときと、判定しなかったときは何も足さない。質問にせず、作業を止めず、file を
   書かない (宣言の file は人が手で書く決まりで、agent は読むだけ)。
+- 週の設定は、手順 2 で `show` が exit 0 だったときだけ、`summary` の 1 行を添える。exit 0 以外のときと、script が
+  無い・起動できないときは何も足さず、質問にもしない。この 1 行は現在地の表示で、着手の authorization にも、割当の
+  決定にも使わない (割当は `personal-project-operating-loop` の「割当」が決める)。表示した設定と、その session で
+  ユーザーが出した指示が食い違うときは、ユーザーの指示に従う。使い切りの tool があっても、ここでは何も起動せず、
+  枠を使い切る run を回すかの提案もしない (提案は、割当の規則のとおり作業の区切りで行う)。
 - 進行中 / 未完は、途中の作業と open な論点。
 - 次の一手 (候補) は、最も自然な次のアクション。複数あれば短く並べ、推奨を 1 つ選ぶ。
 - 確認したいことは、現在地を確定するためにユーザーに聞きたい点。無ければ省く。
