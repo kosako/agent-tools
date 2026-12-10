@@ -103,9 +103,10 @@ round、停止からの再開)、status の確認、継続の作業では割当�
   判断の要る実装も含む広い寄せ方。寄せる先が Claude なら、規則 3 の既定と同じ。
 - tool ごとの段 (`drain` = 使い切り、`save` = 節約) が決めるのは、省ける使い方をするかだけ。Claude の節約では、
   多数の agent を使う workflow と、追加の subagent の review を控える。Codex の節約では、grill の事前相談、Codex の
-  worker、Codex に頼む期待値の表を控える。cross-review はどちらでも続ける。使い切りでは、省ける使い方を控えず、
-  作業の区切りで `show` の `near_reset` にその tool があれば、枠を使い切る run を回すかを session ごとに 1 回だけ
-  提案する。
+  worker、Codex に頼む期待値の表を控える。sweep を通常の予算で回すときは、動かす tool のどちらかが節約なら、small
+  より大きいプリセットを選ばない (sweep の使い切りのモードは変えない)。cross-review はどちらでも続ける。
+  使い切りでは、省ける使い方を控えず、作業の区切りで `show` の `near_reset` にその tool があれば、枠を使い切る run を
+  回すかを session ごとに 1 回だけ提案する。
 - 週の設定は、規則 1・2、cross-review、各 skill の write gate、今ある起動の条件を変えない。起動の条件は、多数の
   agent を使う workflow を人自身の言葉で頼まれたときだけ起動すること、sweep の使い切りの条件 (`personal-maintenance-sweep`
   の BUDGET.md)、運用 instruction で仮決めの間は待つ規則のこと。使い切りの提案も、起動の根拠にしない。
