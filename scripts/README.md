@@ -43,6 +43,9 @@ pipeline scripts の `--root` を省略したときの root は、その script 
 
 - `personal-session-progress`: session の自己申告を local に保存・表示する。
   CLI と保存の規則は [session-progress](../docs/session-progress.md)。self-test は `tests/session-progress-test.sh`。
+- `personal-cleaned-clone-prune`: `personal-codex-worker` の後始末が退避した clone のうち、決めた日数を過ぎたものを消す
+  (既定は dry-run)。判定と保証の範囲は [cleaned-clone-prune](../docs/cleaned-clone-prune.md)。self-test は
+  `tests/cleaned-clone-prune-test.sh`。
 
 ## 実装済み
 

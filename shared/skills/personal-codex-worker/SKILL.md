@@ -349,6 +349,8 @@ origin の push URL をすべて照合し、確かめた slug を `gh pr view` �
   rename が失敗したら clone をそのまま残して止める (何も消さない)。
 - 消さないので、退避で失われるものは無い (未回収の commit、未 commit の変更、reflog なども退避先に残る)。その
   ため、未回収の commit や未 commit の変更の確認はしない。disk は人が退避先を消すまで空かない。
+- 退避から 14 日を過ぎた退避先は、配備済みの `personal-cleaned-clone-prune` で消す (誰が `--apply` を走らせるかを
+  含めて `docs/cleaned-clone-prune.md`。#939)。
 
 ## やってはいけないこと
 

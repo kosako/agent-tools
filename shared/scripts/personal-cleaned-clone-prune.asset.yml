@@ -1,0 +1,31 @@
+schema_version: 1
+name: personal-cleaned-clone-prune
+kind: script
+visibility: personal
+targets:
+  - codex
+  - claude-code
+risk:
+  prompt_injection: low
+  privacy: low
+# script kind は実行コード配布のため常に human review 必須 (#147)。
+# 本 script は #939 の実装 PR で author ≠ reviewer の review を受けて承認する。
+# 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
+# approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
+review:
+  human_review: approved
+  approved_build_id: sha256:ab427f78768ffbfdfc3612b1ebf2913d3d17564b1ba24c0660f7b6dcabe7a0b1
+  approved_artifact_kind: script
+source:
+  path: shared/scripts/personal-cleaned-clone-prune.rb
+  format: text
+summary: >-
+  personal-codex-worker の後始末が退避した worker の clone (<main worktree>-clones/.cleaned/<issue>-<UTC の時刻>) のうち、名前の時刻
+  から決めた日数 (--days、既定 14、1〜365) を過ぎたものを消す (#939)。置き場は引数で受け取り (絶対 path、末尾の / なし、symlink で
+  ない directory、-clones を除いた main worktree も directory)、自分で探さない。既定は dry-run で、消す候補と残す entry を理由つきで
+  1 行ずつ出す。--apply のときだけ、走った時点でもう一度判定し、.cleaned と entry が判定のときと同じ device と inode の、symlink でない
+  directory であることを見てから FileUtils.remove_entry_secure で消す。名前の形が違う、時刻が不正か 5 分を超えて未来、日数以内、symlink、
+  directory でない、device が違う entry は残す。.cleaned が symlink か directory でない、列挙できないときは何も消さずに止まる。clone の
+  中で git も shell も実行せず、中身を読まず、chdir もしない。同時に書き込む process が無い前提で、明らかな差し替えを拒むところまでを
+  保証する。exit 0 = 終わった / 1 = .cleaned の検査で止まった、または消せない entry があった / 2 = 引数の誤り。
+  (docs/cleaned-clone-prune.md)
