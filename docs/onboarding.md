@@ -192,7 +192,7 @@ register / connect / sync / status / doctor / setup の pipeline の 10 script �
 self-test が対応して CI で回る (加えて配布 script asset の純ロジック test)。gate 一本化で
 安全判定が pipeline 全体で一貫した状態。
 
-`shared/` には実 asset が 50 個 (source kind は skill 13 / workflow 1 / instruction 1 / script 34 / plugin 1) 入っている
+`shared/` には実 asset が 51 個 (source kind は skill 13 / workflow 1 / instruction 1 / script 35 / plugin 1) 入っている
 (2026-12-10、[Assets.load_all](../scripts/lib/assets.rb) による manifest 集計)。
 directory 形式 skill・複数 target・script kind (safe-gh / hook など)・content-bound human review gate
 を持つ medium asset (`personal-asset-miner` の runtime-state) まで、多様な asset 形状で
@@ -255,6 +255,8 @@ script / plugin) のまま。
   ([expectation-table](expectation-table.md)。#768)。
 - session の途中の目的・段・結果・未解決の判断は、`personal-session-progress` で local に保存・表示できます
   ([session-progress](session-progress.md)。packet と handoff の分担も同 doc)。
+- user が頼んだ週ごとの tool の使い方 (使い切り・節約と、実装の寄せる先) は、`personal-usage-plan` で local の設定 file に
+  置き、割当のときに読みます ([usage-plan](usage-plan.md)。期限はその tool の週の reset 時刻まで)。
 - 開発の流れを外から数えるための目印 (trailer・Issue との紐付け・review の結果の 5 行・`escape` の label) の
   約束は [work-markers](work-markers.md)。
 

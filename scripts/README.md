@@ -46,6 +46,8 @@ pipeline scripts の `--root` を省略したときの root は、その script 
 - `personal-cleaned-clone-prune`: `personal-codex-worker` の後始末が退避した clone のうち、決めた日数を過ぎたものを消す
   (既定は dry-run)。判定と保証の範囲は [cleaned-clone-prune](../docs/cleaned-clone-prune.md)。self-test は
   `tests/cleaned-clone-prune-test.sh`。
+- `personal-usage-plan`: 週ごとの tool の使い方 (使い切り・節約と、実装の寄せる先) を置く local の設定 file を読み書きする。
+  CLI と file の規則は [usage-plan](../docs/usage-plan.md)。self-test は `tests/usage-plan-test.sh`。
 
 ## 実装済み
 

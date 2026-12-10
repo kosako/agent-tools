@@ -24,7 +24,8 @@
   `personal-codex-worker-preflight` (通常の preflight。`--verify-git-snapshot` 以外)・
   `personal-codex-launch` (launch のときだけ)・`personal-codex-worker-run` (launch / retry-empty のときだけ) です。`personal-ci-runner` は `docker` も起動します ([ci-runner.md](ci-runner.md))。`personal-usage-reader` は、設定 file (`usage-reader.json`) に書かれた実行ファイルを
   起動します (依存はその実行ファイル次第。設定 file を置かない machine では読み取り口なしになる。[boundary-with-dotfiles.md](boundary-with-dotfiles.md)
-  「残量の読み取り口の設定 (#385)」)。
+  「残量の読み取り口の設定 (#385)」)。`personal-usage-plan` は、`set` で期限を決めるときに、同じ directory の
+  `personal-usage-reader` を起動します ([usage-plan.md](usage-plan.md))。
 - `gh`(GitHub CLI)は repository へ変更を出す (Issue / PR)とき、および `probe-credential-isolation.sh` と、
   上の `gh` を起動する配布 script を使うときだけ使います。
 - [herdr](https://herdr.dev)(任意)は Codex を起動する skill の launcher です。
