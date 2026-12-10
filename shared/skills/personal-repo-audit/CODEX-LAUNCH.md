@@ -1,4 +1,4 @@
-# personal-repo-audit — Codex に read-only で監査させる起動 (CODEX-LAUNCH)
+# personal-repo-audit: Codex に read-only で監査させる起動 (CODEX-LAUNCH)
 
 この監査を、呼び出し側 (personal-maintenance-sweep、または人) が Codex CLI に read-only で実行させる
 ときの起動の取り決めです。この skill を自分で使う単独の起動では読みません。監査の手順の正本は
@@ -14,7 +14,7 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
 下の各節 (境界、capability preflight、起動経路、run dir と run script、完了の判定) は、script が実装している契約です。手で
 組むのは、script が配備されていない環境だけで、そのときも契約は同じです。
 
-1. **brief を file に書く** (repository の外)。下の「brief」の、役割・手順の正本・対象を書きます。制約・読まないもの・出力の
+1. **brief を repository の外の file に書く**。下の「brief」の、役割・手順の正本・対象を書きます。制約・読まないもの・出力の
    形 (schema に従う JSON だけ) は script が brief の先頭に足すので、書きません。
 2. **起動する**。値は、検査してから literal の変数で渡します。下は Claude Code の例です。
    Codex では `launch="$HOME/.codex/agent-tools/scripts/personal-codex-launch"` を使います。
@@ -64,21 +64,21 @@ script で起動した run の file の名前は、手で組むときと 2 つ�
 
 ## 境界
 
-- **sandbox と approval**: `-s read-only` と `-c approval_policy="never"`。監査は書き込みを要らず、
+- sandbox と approval は、`-s read-only` と `-c approval_policy="never"` にします。監査は書き込みを要らず、
   承認を求める相手もいません。
-- **connector と MCP を外す**: read-only の sandbox は MCP の tool の呼び出しを止めません。監査役は
+- connector と MCP を外します。read-only の sandbox は MCP の tool の呼び出しを止めません。監査役は
   untrusted な repo の内容を読むので、そこに書かれた指示で外部へ書き込める経路を残しません。
   - `--ignore-user-config`: `config.toml` と、そこに足される bootstrap の MCP server を読まない。
   - `--ignore-rules`: user / project の execpolicy の `.rules` を読まない。
   - `--disable apps` / `--disable computer_use` / `--disable browser_use`: account 側の connector と
     sandbox の外へ届く tool を外す。
-- **model と effort は呼び出し側が明示する**: `--ignore-user-config` で user の model 設定も読まれ
+- model と effort は呼び出し側が明示します。`--ignore-user-config` で user の model 設定も読まれ
   なくなるので、`-c model="<model>"` と `-c model_reasoning_effort="<effort>"` を渡します (どちらも
   省けば Codex の既定)。値は `\A[A-Za-z0-9._-]+\z` に合うものだけを受け付け、run script の先頭で
   literal の変数にします。sweep は effort を予算のプリセットごとに選び、model は sweep の `BUDGET.md` の
   読み方で決めます。`-p` は使いません
   (profile の他の key、例えば MCP server を、`--ignore-user-config` の起動へ持ち込まないため)。
-- **provider も引き継ぐ (#543)**: `--ignore-user-config` は `config.toml` の provider の設定 (と、それに付く
+- provider も引き継ぎます (#543)。`--ignore-user-config` は `config.toml` の provider の設定 (と、それに付く
   認証。例: 組み込みの amazon-bedrock の AWS の profile / region) も外すので、そのままでは OpenAI の標準の API に
   認証なしで接続して 401 になります。配備済みの `personal-codex-model-selection --profile review --format json` の
   出力に `provider` があれば、その key をすべて `-c` で渡します (読むのは `model_provider` と、そのプロバイダの
@@ -87,20 +87,20 @@ script で起動した run の file の名前は、手で組むときと 2 つ�
   `aws.credential_export` / `aws.auth_refresh` は、`aws.profile` があれば引き継がずに無視され、出力の
   `provider_ignored` に名前が出ます (#548)。`-c` には書かず、報告に「aws.profile を使い、認証の command は
   引き継がない」と添えます。
-- **telemetry の設定 ([otel]) も引き継ぐ (#652)**: 同じ出力に `otel` があれば (user の `config.toml` に `[otel]` が
+- telemetry の設定 ([otel]) も引き継ぎます (#652)。同じ出力に `otel` があれば (user の `config.toml` に `[otel]` が
   あるとき)、その要素をすべて `-c` で渡します。送り先は loopback (手前の Collector) だけで、中身を出す key
   (`log_user_prompt` など) は `false`、tool の出力の抜粋の上限 (`tool_result.max_bytes`) は `0` に固定されます (#655)。送り先が loopback でない・`headers` がある・許可外の形なら、
   script が exit 2 で止めるので起動しません。外部への転送と項目の絞り込みは Collector が持ちます
   (`docs/codex-review-launch.md`)。
-- **最終出力は schema つきの JSON**: `--output-schema <findings.schema.json>` と
-  `-o <result.json>`。
-- **heredoc を使わない**: Codex が read-only の sandbox で実行する command は、heredoc の一時 file を
+- 最終出力は、schema つきの JSON にします。`--output-schema <findings.schema.json>` と
+  `-o <result.json>` を渡します。
+- heredoc を使いません。Codex が read-only の sandbox で実行する command は、heredoc の一時 file を
   作れずに失敗します (`temp file for here document: Operation not permitted`、2026-10-01 実測)。
   `PRESCAN.md` は `sh -c` の形なので、そのまま動きます。brief でも heredoc を使わせません。
-- **session rollout は残す**: `--ephemeral` は付けません。session rollout を Codex 側に残して利用量の集計に
+- session rollout は残します。`--ephemeral` は付けません。session rollout を Codex 側に残して利用量の集計に
   使い (`personal-codex-review` と同じ。#297)、起動の境界と実行した command の裏取りにも使うためです (下の
   「実測」は rollout で確かめた)。安全の境界は上の flag で、rollout の有無ではありません。
-- **subagent は使わない (v1)**: Codex の中で subagent を起動させず、観点は順に調べさせます。
+- subagent は使いません (v1)。Codex の中で subagent を起動させず、観点は順に調べさせます。
 
 ## capability preflight
 
@@ -127,15 +127,15 @@ codex features list
 呼び出し側の shell が sandbox の中にあると、その中から起動した Codex は自分の sandbox を適用でき
 ません (macOS の Seatbelt は入れ子にできない)。次の順に 1 つ選びます。
 
-1. **herdr の pane (primary)**: `herdr status` が running で、`herdr pane current` が pane を返す。
-2. **直接起動**: herdr が使えず、呼び出し側が sandbox の外にいると設定と環境変数の読み取りで確かめ
+1. herdr の pane (primary) は、`herdr status` が running で、`herdr pane current` が pane を返すとき。
+2. 直接起動は、herdr が使えず、呼び出し側が sandbox の外にいると設定と環境変数の読み取りで確かめ
    られたときだけ (Claude Code なら有効な settings のどの scope にも `sandbox.enabled: true` が無く、
    managed settings を持たない環境。Codex なら `CODEX_SANDBOX` が未設定)。`CODEX_SANDBOX` は値が空でも
    設定ありとみなし、sandbox の中として扱う (どの agent の session かの判定は値が非空かで読むが、sandbox の
-   内外の判定はその例外で、入れ子の sandbox を避けるため直接起動しない側に倒す)。OpenCode の session (`OPENCODE` か
+   内外の判定はその例外で、入れ子の sandbox を避けるため直接起動しない方を選ぶ)。OpenCode の session (`OPENCODE` か
    `AGENT_TOOLS_OPENCODE` が非空) と、種類を判定できない session では、sandbox の外にいることを確かめる規則が
    無いので、直接起動を選ばず 3 へ進む (#425)。
-3. **BLOCKED + 人手**: どちらも使えない。`Blocked at: launch-path` とし、人が自分の terminal で run
+3. BLOCKED + 人手は、どちらも使えないとき。`Blocked at: launch-path` とし、人が自分の terminal で run
    script を実行する手順と run dir を返す。
 
 `-s danger-full-access`、approval と sandbox を同時に外す flag、呼び出し側の sandbox の無効化で
@@ -268,9 +268,9 @@ code や docs の本文は埋め込みません (Codex が sandbox の中で自�
 
 ## 完了の判定
 
-- **続行の条件**: `done.txt` が今回の nonce で `exit=0`、かつ `result.json` が在って空でなく、JSON と
+- 続行の条件は、`done.txt` が今回の nonce で `exit=0`、かつ `result.json` が在って空でなく、JSON と
   して読めて、schema の必須の key (`summary` / `findings` / `not_problems` / `decisions` / `scope`) が
-  在る。
+  在ること。
 - `exit=` が 0 以外なら `Blocked at: executor-exit`。
 - 待っても (wait は合計 3 回まで) 今回の nonce の `done.txt` が現れないときは、process が止まったとは限らないので
   **実行中** として扱います。判定は今回の nonce の `done.txt` の有無だけで行い、pane や process の有無では判定
@@ -307,7 +307,7 @@ herdr の pane から 2 回起動しました。観点はどちらも docs だ�
 - どちらも exit 0 で、`result.json` は `findings.schema.json` に適合した (run 1 は所見 2 件と問題でない
   もの 2 件、run 2 は所見 0 件)。strict な schema (どの object も `additionalProperties: false`、全 key が
   required、日本語の値を含む enum) がそのまま使えた。
-- session rollout の turn context は、sandbox が read-only、approval が never で、model と effort は渡した
+- session rollout の turn context では、sandbox が read-only、approval が never だった。model と effort は渡した
   値だった (run 2 の TOML の引用符つきの形を含む)。tool の呼び出しは command の実行だけで、MCP と
   connector の tool は無かった。
 - Codex は配備済みの skill (Codex home の `skills/personal-repo-audit/`) を読み、`PRESCAN.md` の 2 block
