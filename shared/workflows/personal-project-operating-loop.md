@@ -24,7 +24,7 @@ URL、local path、secret、credential、client/work material は含めません
 - project planning / management docs を repository 外で別管理する。
 - 実作業を GitHub Issue と PR で追跡する。
 - public repository には公開可能な policy、仕様、運用ルールだけを残す。
-- 作業単位 (PR) の実装担当を決める (既定は Claude。Codex は cross-review と、人の明示・Claude の枠の枯渇のときの worker)。
+- 作業単位 (PR) の実装担当を決める (既定は Claude。Codex は cross-review と、人が明示したときか Claude の枠が枯渇したときの worker)。
 - agent が毎回同じ進め方を再現できるようにする。
 
 ## 基本 loop
@@ -59,27 +59,27 @@ URL、local path、secret、credential、client/work material は含めません
 違い、Codex の枠の方が小さいので、残りの割合で振り分けると実量の少ない方に作業が寄ってしまうためです
 (#344。#313 の記録)。残量は担当の選択には使わず、枯渇の確認 (下の規則 2) にだけ使います。
 
-**いつ決めるか**: 割当が発生するのは、新しい作業単位の worker を決めるときと、止まった PR を別の agent
+割当が発生するのは、新しい作業単位の worker を決めるときと、止まった PR を別の agent
 が新しい branch + 新しい PR で引き継ぐときです。同じ PR を同じ author が続けるとき (review の修正
 round、停止からの再開)、status の確認、継続の作業では割当をしません。read-only の監査 (personal-maintenance-sweep
 の監査役と検証役) もこの割当の対象外で、役割は sweep が変更の多数派から決め、残量は組が最後まで完了できるかの
 判定にだけ使います (実装担当の規則は変えない)。
 
-**振り分け規則** (上から順に当てる):
+振り分けの規則は次のとおりで、上から順に当てます。
 
 1. 構造の制約を先に当てる。1 PR = 1 author (途中で交代しない。交代は新しい branch + 新しい PR)。
    cross-review は author でない方 (相互レビュー契約)。自動の委譲は Claude → Codex の一方通行で、
    Codex を worker にするなら Claude か人が `personal-codex-worker` で起動し、Claude を worker に
    するなら人が Claude の session を起こす。構造の制約で担当が 1 つに決まったら (cross-review の
-   reviewer、同じ PR の続き)、2 と 3 は当てない。その担当の枠が枯れていても別の agent には倒さず、
+   reviewer、同じ PR の続き)、2 と 3 は当てない。その担当の枠が枯れていても別の agent には回さず、
    reset を待つか人に渡す。cross-review なら `personal-review-request` の「相手を起動できない場合」と
    同じく人へ hand-off し、author 自身に review させない。同じ PR の続きを別の agent に渡すなら、
    新しい branch + 新しい PR として割当をやり直す。
-2. **枯渇の除外**: 残量を使える tool で、5h か週の枠が上限に達している (残り 0%、reset 待ち) 方は、
+2. 枯渇の除外として、残量を使える tool で、5h か週の枠が上限に達している (残り 0%、reset 待ち) 方は、
    今すぐの割当から外す。読み取った値で残り 0% と確かめられた場合だけで、読めない tool を推測で外さない。
    数字の閾値は置かない。Claude だけが外れたら Codex を worker にしてよい (`personal-codex-worker`)。
    Codex だけが外れたら Claude のまま。両方とも外れていれば、reset を待つか人が担当する。
-3. **既定**: 1・2 で決まらなければ Claude。Codex を worker にするのは、人が明示したとき (「これは
+3. 既定として、1・2 で決まらなければ Claude にする。Codex を worker にするのは、人が明示したとき (「これは
    Codex に振って」) と、下の週の設定で実装を Codex に寄せているときだけ。機械的な実装や大きめの refactor も、
    明示も週の設定も無ければ Claude が担当する。
 
@@ -123,17 +123,17 @@ round、停止からの再開)、status の確認、継続の作業では割当�
 | Codex の worker (規則 2・3 で Codex になったとき) | Codex | worker 用の profile の effort (中程度) |
 | 実機検証 (acceptance probe、配備後の smoke) | 人 + Claude | Opus 5.5 |
 
-- **単純な作業の 3 条件**: (1) 設計の判断が要らない (既存の規約・既存の形をなぞるだけ)、(2) 変更が狭い
-  (数 file 程度、または大量でも同じ形の置き換え)、(3) 既存の test や検査で正しさを確かめられる。例は
+- 単純な作業の 3 条件は、(1) 設計の判断が要らない (既存の規約・既存の形をなぞるだけ)、(2) 変更が狭い
+  (数 file 程度、または大量でも同じ形の置き換え)、(3) 既存の test や検査で正しさを確かめられること。例は
   typo・文言の直し、既存の pattern に沿った case の追加、依存の bump、決まった手順の実行。行数の少なさだけ
   では判断しない (数行の security の修正は単純な作業ではない)。迷ったら Opus 5.5 のまま。
-- **切り替えるのは人**: Claude Code の model は人が `/model` で切り替え、skill は model を固定しない。例外は
+- Claude Code の model は人が `/model` で切り替え、skill は model を固定しない。例外は
   Claude が subagent に作業を切り出すときで、下の subagent の表に従って Claude が model と effort を指定する。
   Fable 5.2 へは、運用 instruction の reasoning escalation (深掘り型) の提案を受けて人が切り替える。
-- **起動の基準と advisor**: 起動の基準 (main の model、effort、advisor) は、dotfiles の起動の関数が flag で固定する。
+- 起動の基準 (main の model、effort、advisor) は、dotfiles の起動の関数が flag で固定する。
   値の正本は dotfiles で、この workflow には値を書かない (#671 の判断 1 と 4)。advisor は Fable を既定にする。
   advisor は呼ぶたびに会話の全文を読み直すので、長い session ほど費用が増える。subagent も advisor を引き継ぐ。
-- **Codex の model と effort の値の正本は dotfiles**: model / effort は user の Codex の設定を使い、役割別の
+- Codex の model と effort の値は、dotfiles を正本にする。model / effort は user の Codex の設定を使い、役割別の
   profile file (Codex home の `agent-tools-review.config.toml` / `agent-tools-worker.config.toml`) があれば
   その値が優先する (review も worker も、profile の top-level の model / effort を base の設定より優先する)。これとは別に、
   選ばれたプロバイダの設定 (`model_provider` と aws の `profile` / `region`) も同じ重ね方で引き継ぎ、それ以外の key は
@@ -150,14 +150,14 @@ round、停止からの再開)、status の確認、継続の作業では割当�
 | 決まった手順の実行 (渡した block をそのまま走らせる、決まった形の集計) | Sonnet | low |
 | 判断の要る作業 (review、反証、期待値の表の作成、設計の相談、実装) | 指定しない (親を継ぐ) | 指定しない (親を継ぐ) |
 
-- **model を指定するときは effort も渡す**: subagent が main と別の model で動くと、session の effort が効かない。
-- **親を継ぐ条件**: 指定を省いて親の model を継ぐのは、定義で model を決めていない agent だけ。判断の要る作業は、
+- model を指定するときは、effort も渡す。subagent が main と別の model で動くと、session の effort が効かない。
+- 指定を省いて親の model を継ぐのは、定義で model を決めていない agent だけ。判断の要る作業は、
   built-in の general-purpose か Plan、または fork で起動する。定義で model を決めた agent は、指定を省いても
   その model で動く (例: built-in の claude-code-guide は Haiku)。Explore は、親が Fable のときに Opus で動くことがある。
   下の「設定では固定しない」で env を置かないことも、親を継ぐ前提になる。
-- **迷ったら指定しない**: どの行か迷う作業は、判断の要る作業として扱う。上の条件で起動すれば親の model で動くので、
+- 迷ったら指定しない。どの行か迷う作業は、判断の要る作業として扱う。上の条件で起動すれば親の model で動くので、
   費用は増えても品質は下がらない。
-- **設定では固定しない**: subagent の model を env (`CLAUDE_CODE_SUBAGENT_MODEL` と `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`) で固定しない
+- subagent の model は、env (`CLAUDE_CODE_SUBAGENT_MODEL` と `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`) の設定では固定しない
   (#671 の判断 4)。既定を Sonnet にすると、判断の要る作業で親の model を渡し忘れたときに品質が下がる。FORCE は
   作業ごとに model を変えられず、この表と両立しない。
 
@@ -214,7 +214,7 @@ gate に通す。下の Public safety check。この workflow の例では取得
 - 割当: codex (週の設定: 実装を Codex に寄せる、単純な作業だけ、2026-12-10 19:50 まで。3 条件を満たす。残量 <取得元> から読み取り: Codex 週 25% = 枯渇なし)
 ```
 
-**外れの蓄積**: 割当や model の選び方が合わなかったら (例: Sonnet に下げた作業で手戻りが続いた、既定の
+割当や model の選び方が合わなかったら (例: Sonnet に下げた作業で手戻りが続いた、既定の
 Claude で枠が詰まった)、この workflow の正本がある agent-tools repository の追跡 Issue #313 にコメントで
 1 件ずつ足します。数件溜まったら規則と表を改訂する PR を出します。
 
