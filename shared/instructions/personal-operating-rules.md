@@ -91,7 +91,7 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
     上の規則どおり 1 件ずつ聞く。
   - 次は仮決めの対象にしない。下の「人に確認する操作」の一覧、public-safety の gate、review の routing の fail-closed、
     host の確認。割当も変えず、新しい作業単位の worker は今までどおり割当の規則 (`personal-project-operating-loop` の
-    「割当」) で決める。
+    「割当」) と、週ごとの tool の使い方の設定 (#941) で決める。
   - 枠を大きく使う run は起動せず、人が戻るまで待つ。多数の agent を使う workflow と、sweep の使い切りの run が当たる。
     週ごとの tool の使い方を「使い切り」にしていても (#941)、待つ。
   - 進めてよいのは、覆すときに revert の PR 1 本で戻せるところまで。仮決めを含む PR は、下の「個人 project の GitHub の
@@ -171,8 +171,8 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   `--match-head-commit` には出力の `head:` の OID を渡し、merge の `--repo` には preflight に渡したのと同じ
   `owner/repo` を渡す。exit 1 (条件を満たさない) と exit 2 (判定できない) では merge しない。
   script が無い・動かないときも、手で確かめた結果で代えて merge せず、人に伝える。
-- 本文に仮決めの節がある PR のうち、上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を
-  満たしても merge しない。仮決めが効き終わった後も、人が見て merge するか、merge してよいと伝えるまで同じ (#940)。
+- 上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を満たしても merge しない。仮決めが
+  効き終わった後も、PR の本文に仮決めの節が無くても、人が見て merge するか、merge してよいと伝えるまで同じ (#940)。
 - この節、上の review コメントの standing rule、各 skill の write gate を変える PR は、人が merge する。許可の
   規則を agent が自分で広げないため。
 - merge 後の配備 (agent-tools の `setup.sh` の dry-run → `--apply` → 再 dry-run → doctor) も agent が行い、結果を報告

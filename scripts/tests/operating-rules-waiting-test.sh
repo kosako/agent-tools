@@ -127,7 +127,7 @@ unit_check.call("子の項目", child_units, "範囲外の判断の句", "範囲
                 ["判断待ちは、人が戻ってから上の規則どおり 1 件ずつ聞く"])
 unit_check.call("子の項目", child_units, "仮決めの対象にしないものの句", "次は仮決めの対象にしない。", 3,
                 ["下の「人に確認する操作」の一覧、public-safety の gate、review の routing の fail-closed、host の確認",
-                 "割当も変えず、新しい作業単位の worker は今までどおり割当の規則 (`personal-project-operating-loop` の「割当」) で決める"])
+                 "割当も変えず、新しい作業単位の worker は今までどおり割当の規則 (`personal-project-operating-loop` の「割当」) と、週ごとの tool の使い方の設定 (#941) で決める"])
 unit_check.call("子の項目", child_units, "枠を大きく使う run の句", "枠を大きく使う run は起動せず、人が戻るまで待つ", 3,
                 ["多数の agent を使う workflow と、sweep の使い切りの run が当たる",
                  "週ごとの tool の使い方を「使い切り」にしていても (#941)、待つ"])
@@ -151,8 +151,14 @@ unit_check.call("子の項目", child_units, "仮決めを含む PR の本文の
 # merge の節の側にも、仮決めで止める PR を、効き終わった後も人が見るまで merge しない句がある (merge の可否は、その節の
 # 条件だけで決めるため)。
 run_check.call(rules, "## 個人 project の GitHub の操作と merge", "仮決めで止める PR の merge の句",
-               "本文に仮決めの節がある PR のうち、上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を満たしても merge しない。", 2,
-               ["仮決めが効き終わった後も、人が見て merge するか、merge してよいと伝えるまで同じ (#940)。"])
+               "上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を満たしても merge しない。", 2,
+               ["仮決めが効き終わった後も、PR の本文に仮決めの節が無くても、人が見て merge するか、merge してよいと伝えるまで同じ (#940)。"])
+# 止める対象を前置きで狭めた変更 (「本文に仮決めの節がある PR のうち、」など) を通さないため、項目はこの文で始まる。
+merge_key = "上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を満たしても merge しない。"
+merge_body = section.call(rules, "## 個人 project の GitHub の操作と merge")
+if merge_body && MU.containing(MU.bullets(merge_body), merge_key).none? { |b| MU.squash(b).start_with?(MU.squash("- " + merge_key)) }
+  errors << "#{rules} の「## 個人 project の GitHub の操作と merge」に、#{merge_key.inspect} で始まる項目が無い"
+end
 
 # 別の repo に及ぶ作業は、Issue を立てるところまで (#937)。例外、起票の規則、現在地の文は、受け持ちの文を受ける。
 # 人の明示の例外は、Issue までの文の直後に固定する (起票の規則の後ろへ移すと、例外のかかる範囲が変わるため)。
