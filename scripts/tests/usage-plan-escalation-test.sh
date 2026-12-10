@@ -1,8 +1,12 @@
 #!/bin/sh
 # 運用 instruction の「## reasoning escalation のサジェスト」に、週の設定 (#941) を読む規則の項目があることを検査する。
-# 比べ方は 1 つだけ: 空白の並び (半角の空白、改行、行頭の字下げ、tab) を 1 つの半角の空白にまとめ、前と後ろの空白を除く。
-# 比べるのは Markdown が描く形で、前提は norm の所に書いた。描く形が変わる書き換え (code span の中の空白を消す・ずらす、
-# 空白の無い所で改行する、空白の無い所で折り返す) は落ちる。
+# この test が比べる単位は次の 5 つ。(1) 3 つの項目の全文 (週の設定を読む項目、「方向は 2 つある」の項目、「断られたら」の
+# 項目)、(2) 節の top-level の項目の数、(3) 項目の外の本文 (今の節には無い)、(4) 節の中で `personal-usage-plan` が出る回数、
+# (5) 節の中に `set` と `clear` が無いこと。(1) は語とその並びで比べ、空白の並びは 1 つの空白とみなす。Markdown の描き方
+# (行末の空白 2 つによる改行、行のつなぎ方で決まる子の項目の入れ子、改行の位置) は見ないので、語とその並びを変えずに描き方だけを
+# 変える書き換えは通ってよい。(1) の 3 つの項目の中で、語を変える・消す・足す、並びを変える、空白を消す・ずらす、空白の無い所で
+# 改行する (語の間に空白が入る) 書き換えは落ちる。「普段は」の項目と subagent の項目の文は、(2)〜(5) に当たる変更を除いて
+# 比べない。ほかの節は、この test の範囲の外。
 # - 週の設定を読む項目の全文が EXPECTED と一致する。項目は、字下げした続きの行と子の項目を含めた全体 (helper の items) で、
 #   行頭の `- ` を除いて比べる。EXPECTED の 7 文は、順に次を書いている。
 #   1. 読む場面と command: Claude Code で分解型の提案を決める場面に来たときだけ、配備済みの `personal-usage-plan show` を読む
@@ -15,6 +19,8 @@
 #   7. 正本の参照 (規則 1)。
 # - 「方向は 2 つある」の項目の全文が DIRECTIONS と一致する。週の設定を読む項目が使う分解型と深掘り型、Claude Code の
 #   ultracode を決めている項目なので、今の定義を消す・変える変更も通さない。
+# - 「断られたら」の項目の全文が REFUSED と一致する。足した項目のすぐ前で、提案を控える今の条件 (断られたら再提案しない、
+#   escalation を内蔵する skill に委ねる) を書いている項目なので、今の条件を消す・変える変更も通さない。
 # - 節の top-level の項目がちょうど TOP_LEVEL_ITEMS 個ある (項目の追加・分割・削除を通さない)。
 # - 節の本文は項目だけでできている (項目でない段落、fence、項目の後ろに字下げせずに続けた行で例外を足す変更を通さない)。
 # - 読むのは決める場面だけ (規則 6): 節の中で `personal-usage-plan` を含む項目は上の 1 つだけで、節の全体でも 1 回だけ出る。
@@ -40,11 +46,8 @@ if body.nil?
 end
 where = "#{rel} の「#{heading}」"
 
-# 比べ方 (空白の並びを 1 つの半角の空白にまとめ、前と後ろの空白を除く)。
-# 比べるのは Markdown が描く形。CommonMark では、段落と項目の行頭の字下げは除かれ、改行は空白 1 つとして描かれる (code span の中の
-# 改行も同じ)。そのため、描く形が同じ書き換え (空白を改行と字下げに替える、空白の所で折り返す位置を変える) は通り、描く形が変わる
-# 書き換え (空白を消す、空白の位置をずらす、空白の無い所で改行する) は落ちる。
-norm =->(s) { s.gsub(/\s+/, " ").strip }
+# 比べ方 (空白の並びを 1 つの半角の空白にまとめ、前と後ろの空白を除く)。約束する範囲は file の頭に書いた。
+norm = ->(s) { s.gsub(/\s+/, " ").strip }
 
 # 週の設定を読む項目の全文 (norm の後の形)。期待の全文は、test の中でこの 1 か所だけに持つ。文字列の区切りは今の file の
 # 折り返しの位置で、区切りの前の半角の空白が折り返しに当たる。
@@ -59,10 +62,13 @@ DIRECTIONS = "方向は 2 つある。深掘り型は、再修正で直らない
              "のどれかに当たるとき。分解型は、横断的な作業や大規模な作業、複数案の競争、独立した検証が要るとき。Claude Code では、 " \
              "深掘り型は Fable 5.2 への切り替え (人が `/model` で切り替え、足りなければ max effort に上げる)、分解型は ultracode に " \
              "当たる。同じ調整の手段が無い tool では、原則だけに従う。"
+# 「断られたら」の項目の全文 (norm の後の形)。
+REFUSED = "断られたら同じ作業/話題では再提案しない。escalation を内蔵する skill が発火している " \
+          "ときは二重提案しない (skill に委ねる)。"
 # 節の top-level の項目の数 (普段の reasoning、方向は 2 つ、断られたら、週の設定を読む項目、subagent)。
 TOP_LEVEL_ITEMS = 5
 
-[["EXPECTED", EXPECTED], ["DIRECTIONS", DIRECTIONS]].each do |name, want|
+[["EXPECTED", EXPECTED], ["DIRECTIONS", DIRECTIONS], ["REFUSED", REFUSED]].each do |name, want|
   errors << "test の #{name} が norm の後の形でない (空白の並びか、前後の空白がある)" unless norm.call(want) == want
 end
 
@@ -94,11 +100,17 @@ else
   compare.call("週の設定を読む項目", readers[0], EXPECTED)
 end
 
-directions = items.select { |item| norm.call(item).start_with?("- 方向は 2 つある。") }
-if directions.size != 1
-  errors << "#{where}に、「方向は 2 つある。」で始まる項目が #{directions.size} 個ある (1 個のはず)"
-else
-  compare.call("「方向は 2 つある」の項目", directions[0], DIRECTIONS)
+# 足した項目と意味がつながる今の項目も、全文で比べる。項目は、norm の形の頭の文で探す。
+[
+  ["「方向は 2 つある」の項目", "方向は 2 つある。", DIRECTIONS],
+  ["「断られたら」の項目", "断られたら", REFUSED]
+].each do |label, start, want|
+  found = items.select { |item| norm.call(item).start_with?("- #{start}") }
+  if found.size != 1
+    errors << "#{where}に、#{start.inspect} で始まる項目が #{found.size} 個ある (1 個のはず)"
+  else
+    compare.call(label, found[0], want)
+  end
 end
 
 squashed = MU.squash(body)
