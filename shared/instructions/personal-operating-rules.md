@@ -204,6 +204,12 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   当たる。同じ調整の手段が無い tool では、原則だけに従う。
 - 断られたら同じ作業/話題では再提案しない。escalation を内蔵する skill が発火している
   ときは二重提案しない (skill に委ねる)。
+- Claude Code で分解型を提案するかを決める場面に来たときだけ、週の設定を配備済みの `personal-usage-plan show`
+  (`<tool home>/agent-tools/scripts/`) で読む。exit 0 のときだけ stdout の JSON を使い、`tools.claude-code.mode` が
+  `save` (節約) なら、分解型の提案を控える。exit 0 以外のときと、script が無いか起動できないときは、人に聞かずに
+  設定なしとして扱う。深掘り型の提案は、週の設定で変えない。使い切り (`drain`) は、分解型を提案する理由にしない。
+  人がその session で分解型を頼んだときは提案ではないので、週の設定より人の指示を優先する。週の設定の正本は、
+  `personal-project-operating-loop` の「割当」にある (#941)。
 - Claude Code で subagent に作業を切り出すときは、`personal-project-operating-loop` の「Claude の subagent の
   model と effort」の表で決める。model を指定するときは effort も渡す。判断の要る作業と、どの行か迷う作業では
   定義で model を決めていない agent (general-purpose・Plan・fork) で起動し、指定せずに親の model を継ぐ (#671)。
