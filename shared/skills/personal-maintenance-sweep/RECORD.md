@@ -1,4 +1,4 @@
-# personal-maintenance-sweep — 記録と照合 (RECORD)
+# personal-maintenance-sweep: 記録と照合 (RECORD)
 
 `SKILL.md` の手順 0 (追跡 Issue と state を探す)、0b (repo の設定の確認の記録)、1 (役割の数え方)、6 (重複の照合)、
 7 (起票)、8 (記録) で使う形と command です。手順の正本は `SKILL.md`、形と command の正本はこの file。

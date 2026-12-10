@@ -96,12 +96,12 @@ intro = intro.lines.take_while { |line| !line.match?(/\A-[ \t]+/) }.join if intr
 intro = unique(MU.plains(intro).select { |p| MU.squash(p).start_with?(MU.squash("監査の単位は")) },
                "SKILL.md の手順 3 の導入段落", errors) if intro
 want["SKILL.md"][1..2].each { |clause| check("SKILL.md", "手順 3 の導入段落", intro, clause, errors) }
-upstream = item(step, "**`upstream` の単位**", "SKILL.md の手順 3 の upstream の項目", errors)
+upstream = item(step, "`upstream` の単位では、", "SKILL.md の手順 3 の upstream の項目", errors)
 want["SKILL.md"][3..8].each { |clause| check("SKILL.md", "手順 3 の upstream の項目", upstream, clause, errors) }
 
 modes = heading(skill, "SKILL.md", "## 発火とモード", errors)
-existing = item(modes, "**既存の監査結果から始める**", "SKILL.md の既存の監査結果の項目", errors)
-resume = item(modes, "**中断した run を再開する**", "SKILL.md の中断した run の項目", errors)
+existing = item(modes, "既存の監査結果から始めるときは、", "SKILL.md の既存の監査結果の項目", errors)
+resume = item(modes, "中断した run を再開するときは、", "SKILL.md の中断した run の項目", errors)
 check("SKILL.md", "既存の監査結果の項目", existing, want["SKILL.md"][9], errors)
 check("SKILL.md", "中断した run の項目", resume, want["SKILL.md"][10], errors)
 

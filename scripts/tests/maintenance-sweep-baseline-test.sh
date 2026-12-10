@@ -41,9 +41,21 @@ def items(body)
   MU.items(body).map { |item| MU.bullets(item).first }
 end
 
-# 「- **<label>**」で始まる項目 (空白を除いて比べる)。
+# 見出しの語で始まる項目の書き出し。見出しの語に続く助詞と読点まで比べ、同じ語で始まる別の項目 (「読むだけでなく」など)
+# に当たらないようにする (#925 で太字の見出しを文にした。前は太字の閉じで見出しの終わりを見ていた)。
+LEADS = {
+  "読むだけ" => "読むだけにとどめ、",
+  "書く先" => "書く先は、",
+  "直すとき" => "直すときは、",
+  "かける run" => "かける run は、",
+  "中断した run を再開する" => "中断した run を再開するときは、",
+  "既存の監査結果から始める" => "既存の監査結果から始めるときは、",
+  "追跡 Issue" => "追跡 Issue (issues モード) では、",
+}.freeze
+
+# 「- <書き出し>」で始まる項目 (空白を除いて比べる)。
 def find(list, label)
-  list.find { |b| MU.squash(b).start_with?(MU.squash("- **#{label}**")) }
+  list.find { |b| MU.squash(b).start_with?(MU.squash("- #{LEADS.fetch(label)}")) }
 end
 
 errors = []
