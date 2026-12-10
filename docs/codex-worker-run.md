@@ -651,7 +651,7 @@ refspec に `+` を付けず、main の checkout も変えません。
 NUL 区切りの git 出力は Ruby の string で読みます。
 merge commit は、その差分の検査を省かないため、公開前に止めます。
 
-文体検査には `personal-ja-style-check --stdin --json` を使います。
+文体検査には `personal-ja-style-check --stdin --json --title-line` を使います (1 行目の題名を題名として見る。#947)。
 public-safety gate には、各 commit が追加・copy・rename した path を NUL 区切りで先に渡します。
 各 commit を見るので、後の commit で消した path も対象です。名前の検査は `--paths` で行います。
 続けて、累積差分、各 commit の差分、全 message、branch 名、題名と本文を `--stdin` に渡します。

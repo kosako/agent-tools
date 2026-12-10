@@ -174,7 +174,7 @@ shell 引数に埋め込まない。diff や既存 code は、worker が clone �
   明示したときだけ使わない (#650)。policy の本文は brief に写さず、worker が skill から読む。
 - 文章の規則: commit message と最終 message は、運用 instruction の「日本語の文章」の型 (ダッシュの区切り、太字の見出しの
   箇条書き、長い文の連続、打ち消しの連続と慣用) を避けて書く。commit の前に message を配備済みの
-  `personal-ja-style-check --stdin` (`~/.codex/agent-tools/scripts/personal-ja-style-check`) に通し、指摘を直すか理由を
+  `personal-ja-style-check --title-line --stdin` (`~/.codex/agent-tools/scripts/personal-ja-style-check`) に通し、指摘を直すか理由を
   持つ (指摘だけで gate ではなく、指摘があっても exit 0。#556)。
 - 途中で受け入れ条件が曖昧だと分かったら、推測で進めず `停止理由 または 質問` に書いて終える。
 
@@ -260,7 +260,7 @@ exit 3 は指摘を読んで直すか、理由を持って `--style-reviewed` �
 branch 名・題名と本文を続けて public-safety gate に通す。後から消した file 名も検査する。
 公開先の slug と origin の push URL をすべて照合する。別の base で検査を代えない。
 
-`check` は題名と本文を `personal-ja-style-check --stdin --json` に通す。
+`check` は題名と本文を `personal-ja-style-check --stdin --json --title-line` に通す。
 文体の指摘は直すか、そのままにする理由を持つ。個人 project では目印の検査も `check` が行う。
 結果を読んでから別の呼び出しで投稿する。
 文体・目印・gate の検査は `docs/post-check.md` に従う。

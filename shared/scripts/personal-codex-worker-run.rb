@@ -1020,7 +1020,7 @@ module CodexWorkerRun
     end
 
     def check_style
-      out = command([sibling("personal-ja-style-check"), "--stdin", "--json"], "style", @publish_text)
+      out = command([sibling("personal-ja-style-check"), "--stdin", "--json", "--title-line"], "style", @publish_text)
       result = json(out, "style")
       inputs = result.is_a?(Hash) && result["inputs"]
       stop("style") unless inputs.is_a?(Array) && inputs.size == 1 &&
@@ -1244,7 +1244,7 @@ module CodexWorkerRun
         依頼で vibe coding、prototype、spike、使い捨てが明示された場合だけ適用を省きます。
         当てた lens と直した・直さなかった理由を、最終 message の「判断」に短く書きます。
         日本語は短い文で書きます。文をダッシュで区切らず、太字の見出しに本文を続ける箇条書きを避けます。
-        commit 前に message を ~/.codex/agent-tools/scripts/personal-ja-style-check --stdin に通します。
+        commit 前に message を ~/.codex/agent-tools/scripts/personal-ja-style-check --title-line --stdin に通します。
         指摘を直すか、そのままにする理由を持ちます。
 
         ## session の記録

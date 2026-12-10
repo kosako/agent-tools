@@ -149,14 +149,14 @@ else
   else
     {
       "避ける型" => "運用 instruction の「日本語の文章」の型 (ダッシュの区切り、太字の見出しの箇条書き、長い文の連続、打ち消しの連続と慣用) を避けて書く。",
-      "commit の前に通す" => "commit の前に message を配備済みの `personal-ja-style-check --stdin` (`~/.codex/agent-tools/scripts/personal-ja-style-check`) に通し、指摘を直すか理由を持つ (指摘だけで gate ではなく、指摘があっても exit 0。#556)。",
+      "commit の前に通す" => "commit の前に message を配備済みの `personal-ja-style-check --title-line --stdin` (`~/.codex/agent-tools/scripts/personal-ja-style-check`) に通し、指摘を直すか理由を持つ (指摘だけで gate ではなく、指摘があっても exit 0。#556)。",
     }.each do |label, phrase|
       errors << "#{worker} の文章の規則の bullet に#{label}の句が無い" unless squash.call(rule).include?(squash.call(phrase))
     end
   end
 end
 check.call(worker, "## 7. PR (orchestrator の操作)", "check 経由で題名と本文を通す句",
-           "`check` は題名と本文を `personal-ja-style-check --stdin --json` に通す。")
+           "`check` は題名と本文を `personal-ja-style-check --stdin --json --title-line` に通す。")
 check.call(worker, "## 7. PR (orchestrator の操作)", "指摘を読む句",
            "文体の指摘は直すか、そのままにする理由を持つ。")
 check.call("shared/skills/personal-codex-worker/LAUNCH.md", "## 9. 回収 (fetch) と trailer 検査と PR", "投稿前の検査",
@@ -186,12 +186,12 @@ end
 sweep = "shared/skills/personal-maintenance-sweep"
 issue = "## 所見の Issue"
 check.call("#{sweep}/RECORD.md", issue, "先に通す句",
-           "題名と本文を書いたら、先に `personal-ja-style-check --stdin` に通し、指摘を直すか理由を持つ (指摘だけで投稿を止めない。#556。運用 instruction の「日本語の文章」)。追跡 Issue の本文と run のコメントも同じ。")
-command.call("#{sweep}/RECORD.md", issue, "command の行", %q!{ printf '%s\n\n' "$title" && cat "$body_file"; } | "$style" --stdin!)
+           "題名と本文を書いたら、先に `personal-ja-style-check --title-line --stdin` に通し、指摘を直すか理由を持つ (指摘だけで投稿を止めない。#556。運用 instruction の「日本語の文章」)。追跡 Issue の本文と run のコメントも通すが、題名を付けずに渡すので `--title-line` は付けない。")
+command.call("#{sweep}/RECORD.md", issue, "command の行", %q!{ printf '%s\n\n' "$title" && cat "$body_file"; } | "$style" --title-line --stdin!)
 # 文体の検査は gate の前 (直してから gate に通す)。両方の command があることを先に求め (無ければ順序を比べずに落とす)、
 # あるときだけ順序を比べる。sh の block を順につなげ、空白を除いた上での位置で比べる。
 issue_commands = squash.call(MarkdownUnits.sh_blocks(section.call(read.call("#{sweep}/RECORD.md"), issue).to_s).join("\n"))
-style_at = issue_commands.index(squash.call('"$style" --stdin'))
+style_at = issue_commands.index(squash.call('"$style" --title-line --stdin'))
 gate_at = issue_commands.index(squash.call('"$gate" --stdin'))
 if style_at.nil? || gate_at.nil?
   missing = [("文体の検査" if style_at.nil?), ("gate" if gate_at.nil?)].compact.join("と")
@@ -200,14 +200,14 @@ elsif style_at > gate_at
   errors << "#{sweep}/RECORD.md の「#{issue}」で、文体の検査の command が gate の command より後にある"
 end
 check.call("#{sweep}/FIX.md", "## 検証 (累積差分に対して)", "commit message を通す句",
-           "commit の前にその file を `personal-ja-style-check --stdin` に通し、指摘を直すか理由を持ちます (指摘だけで止めない。#556。運用 instruction の「日本語の文章」)。")
+           "commit の前にその file を `personal-ja-style-check --title-line --stdin` に通し、指摘を直すか理由を持ちます (指摘だけで止めない。#556。運用 instruction の「日本語の文章」)。1 行目が題名なので `--title-line` を付けます。")
 check.call("#{sweep}/FIX.md", "## PR", "題名と本文を通す句",
-           "題名と本文は、書いたら `personal-ja-style-check --stdin` に通し、指摘を直すか理由を持ってから、「検証」の公開する内容の gate に入れます (指摘だけで止めない。#556。運用 instruction の「日本語の文章」)。")
-command.call("#{sweep}/FIX.md", "## PR", "command の行", %q!{ printf '%s\n\n' "$title" && cat "$body_file"; } | "$style" --stdin!)
+           "題名と本文は、書いたら `personal-ja-style-check --title-line --stdin` に通し、指摘を直すか理由を持ってから、「検証」の公開する内容の gate に入れます (指摘だけで止めない。#556。運用 instruction の「日本語の文章」)。")
+command.call("#{sweep}/FIX.md", "## PR", "command の行", %q!{ printf '%s\n\n' "$title" && cat "$body_file"; } | "$style" --title-line --stdin!)
 check.call("#{sweep}/SKILL.md", "### 7. 起票する (issues モードだけ)", "通す句",
-           "投稿の前に `personal-ja-style-check` (指摘だけ。直すか理由を持つ) と public-safety の gate に通し、gate を通らなければ投稿しない。")
+           "投稿の前に `personal-ja-style-check --title-line` (指摘だけ。直すか理由を持つ) と public-safety の gate に通し、gate を通らなければ投稿しない。")
 check.call("#{sweep}/SKILL.md", "### 7b. 修正する (fix モードだけ)", "通す句",
-           "commit の message と PR の題名・本文は、書いたら先に `personal-ja-style-check` に通す (指摘だけ。直すか理由を持つ。#556)。")
+           "commit の message と PR の題名・本文は、書いたら先に `personal-ja-style-check --title-line` に通す (指摘だけ。直すか理由を持つ。#556)。")
 
 %w[personal-review-request personal-session-handoff personal-codex-worker personal-maintenance-sweep].each do |skill|
   rel = "shared/skills/#{skill}/evals/evals.json"
