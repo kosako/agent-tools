@@ -210,7 +210,8 @@ scope として読み、`結果` の最新節と `次の入口` から再開し�
 待ちを含む)、人に渡す、今の agent が新しい branch + 新しい PR で引き継ぐ (割当のやり直し)、のどれかに
 します。new-work で別の agent に worker を
 割り当てる場面 (委譲) が生じたときも、`personal-project-operating-loop` の「割当」(実装の既定は Claude、
-Codex の worker は人の明示か Claude の枠の枯渇のとき。残量は枯渇の確認にだけ使う) に従います。残量が
+Codex の worker は人の明示、Claude の枠の枯渇、週の設定で実装を Codex に寄せているときのどれか。残量は枯渇の確認に
+だけ使う) に従います。残量が
 読めないときも人には聞かず、その規則で割当先を決めます。人に割当先を聞くのは、割当の規則 (`personal-project-operating-loop`) 自体を読めない
 ときだけです。
 
