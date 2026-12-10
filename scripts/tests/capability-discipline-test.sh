@@ -98,8 +98,10 @@ check.call(hs, DONTS, "やってはいけないことの節", :bullets, "memory 
 
 # personal-github-safe-reader: safe-gh が使えないときは生の gh へ fallback せず、本文を読まずに停止して hand-off する。
 rs = "#{READER}/SKILL.md"
-run_check.call(rs, SAFE, "安全な読み口の節", "**safe-gh が使えないとき (raw へ fallback しない)**: safe-gh はこの読み方の必須の依存です。", 2,
-               ["次のどれかなら、生の `gh` (`gh issue view --comments` / `gh pr view --json body` / `gh api` など)・`curl`・MCP github tool へ fallback せず、本文を読まずに停止します。"])
+# 見出しの文から 3 文を見て、見出しの文と必須の依存の文と停止の規則の文が、同じ段落でこの順に続くことを確かめる (#925 で
+# 太字の見出しを文にした。前は見出しと必須の依存の文が 1 つの文で、それに停止の規則の文が続くことを見ていた)。
+run_check.call(rs, SAFE, "安全な読み口の節", "safe-gh が使えないときは、raw へ fallback しません。", 3,
+               ["safe-gh が使えないときは、raw へ fallback しません。safe-gh はこの読み方の必須の依存です。次のどれかなら、生の `gh` (`gh issue view --comments` / `gh pr view --json body` / `gh api` など)・`curl`・MCP github tool へ fallback せず、本文を読まずに停止します。"])
 check.call(rs, SAFE, "安全な読み口の節", :bullets, "配備されていない (tool 別の絶対 path `<tool home>/agent-tools/scripts/personal-safe-gh` に file が無い)。")
 check.call(rs, SAFE, "安全な読み口の節", :bullets, "実行できない (実行権が無い、interpreter が無いなど、起動そのものが失敗する)。")
 # 呼び直しの例外の条件と回数の制限。「それでも」は、呼び直してよい文を受ける。
