@@ -20,6 +20,11 @@
 - agent-tools で挙動を変える Issue (script・hook・起動の形・設定)。文章だけの Issue と Dependabot は外す。
 - Codex の週の枠の残りが 20% 以上のとき (配備済みの `personal-usage-reader` で読む)。切っているときは当てず、当てなかった
   ことをその Issue か PR に残す。
+- 表を Codex に頼むときは、週の設定で Codex を節約していないこと。頼む前に配備済みの `personal-usage-plan show` を読み、
+  exit 0 で `tools.codex.mode` が `save` なら当てず、当てなかったことと理由をその Issue か PR に残す。exit 0 以外のとき、
+  script が無いか起動できないとき、`tools.codex.mode` が `save` でないときは、今までどおり上の 2 つの条件で決める。
+  その session で user が表を頼んだときは、節約の設定より user の指示を優先する。Codex の使い切り (`drain`) は、20% の
+  条件を外す根拠にしない。段の意味と効く範囲の正本は、`personal-project-operating-loop` の「割当」の週の設定。
 
 ## 手順
 
