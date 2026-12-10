@@ -1,0 +1,718 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# personal-usage-plan: 週ごとの tool の使い方 (tool ごとの使い切り・節約と、実装の寄せる先) を置く local の設定 file を
+# 読み書きする script (#941)。割当を決める session と、組み込み先の skill が `show` で読む。書くのは、その session で
+# user が頼んだときだけで (worker・review・相談・hook は書かない)、この規則は呼び出し側が守る (script は依頼の有無と
+# session の種類を確かめられない)。契約の正本は docs/usage-plan.md。
+#
+# 置き場は `${XDG_STATE_HOME:-$HOME/.local/state}/agent-tools/usage-plan.json` に固定し、path を引数で受け取らない。
+# XDG_STATE_HOME が空なら HOME/.local/state を使う。使う方の値が相対 path か、両方が空なら env の誤りで、読むと設定なし、
+# 書くと拒む。同じ directory の `usage-plan.json.lock` を書き込みの lock に使う。
+#
+# 使い方:
+#   personal-usage-plan show
+#   personal-usage-plan set --tool <claude-code|codex> --mode <drain|normal|save> [--until <ISO 8601>]
+#   personal-usage-plan set --lean <claude-code|codex> --scope <all|simple> [--until <ISO 8601>]
+#   personal-usage-plan set --lean none
+#   personal-usage-plan clear (--tool <claude-code|codex> [--lean] | --lean | --all)
+#   personal-usage-plan --help
+#
+# exit:
+# - show: 0 = 有効な entry がある (`{"status":"active",...}`) / 3 = 設定なし (`{"status":"none","reason":...}`)。
+# - set・clear: 0 = 書いた (書いた後の内容を show と同じ形で出す) / 1 = 拒んだ (`{"status":"refused","reason":...}`。
+#   file は変えない)。
+# - 2: 引数の誤りと想定外の例外。理由を stderr に 1 行出し、stdout は空。
+# 呼び出し側は、show の exit 0 以外をどれも設定なしとして扱う。
+#
+# 期限は、同じ directory の personal-usage-reader を引数なしで起動して読んだ、その tool の週の reset 時刻から決める。
+# 書き込みは、lock を取ってから file を読み直し、検査、変更、一時 file への書き込み、rename までを lock の中で行う。
+# symlink は lstat と NOFOLLOW で拒み、辿らない。
+
+require "json"
+require "open3"
+require "fileutils"
+require "securerandom"
+require "time"
+
+# C locale でも外部 encoding を UTF-8 に固定する (#432。配布する script の共通の決まりで、c-locale-test が確かめる)。
+Encoding.default_external = Encoding::UTF_8 unless Encoding.default_external == Encoding::UTF_8
+
+module UsagePlan
+  NAME = "personal-usage-plan"
+  READER_NAME = "personal-usage-reader"
+  FILE_NAME = "usage-plan.json"
+  LOCK_NAME = "usage-plan.json.lock"
+  TMP_PREFIX = ".usage-plan.json.tmp-"
+  SCHEMA = 1
+  MAX_BYTES = 4096
+  TOOLS = %w[claude-code codex].freeze
+  MODES = %w[drain save].freeze
+  SET_MODES = %w[drain normal save].freeze
+  SCOPES = %w[all simple].freeze
+  SOURCES = %w[reset user].freeze
+  TOP_KEYS = %w[schema written_at tools lean].freeze
+  REQUIRED_TOP_KEYS = %w[schema written_at tools].freeze
+  TOOL_KEYS = %w[mode expires_at source].freeze
+  LEAN_KEYS = %w[tool scope expires_at source].freeze
+  MAX_TERM = 7 * 24 * 60 * 60
+  CLOCK_SKEW = 5 * 60
+  NEAR_RESET = 24 * 60 * 60
+  LOCK_TIMEOUT = 10
+  LOCK_POLL = 0.05
+  # offset 付きの ISO 8601 (小数秒は可)。Time.iso8601 は offset の無い形も受けるので、先にこの形で絞る。
+  ISO = /\A(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\z/.freeze
+  EXIT_OK = 0
+  EXIT_REFUSED = 1
+  EXIT_USAGE = 2
+  EXIT_NONE = 3
+  # show の reason。この順に見て、先に当たったものを返す。
+  NONE_REASONS = %w[env symlink not-regular unreadable invalid expired absent].freeze
+  # set と clear が拒む理由。
+  REFUSE_REASONS = %w[env symlink not-regular unreadable until-past until-too-far reset-unavailable reset-too-far lock
+                      conflict invalid-result write-failed].freeze
+  MODE_WORDS = { "drain" => "使い切り", "save" => "節約" }.freeze
+  SCOPE_WORDS = { "all" => "全部", "simple" => "単純な作業だけ" }.freeze
+
+  # 引数の誤り (exit 2)。
+  class Usage < StandardError; end
+
+  # 設定なし (show) か、拒む (set・clear) 理由。
+  class Stop < StandardError
+    attr_reader :reason
+
+    def initialize(reason)
+      @reason = reason
+      super(reason)
+    end
+  end
+
+  # file の形の違い。
+  class Invalid < StandardError; end
+
+  Paths = Struct.new(:dir, :file, :lock)
+
+  module_function
+
+  def usage
+    "usage: personal-usage-plan show | set (--tool <claude-code|codex> --mode <drain|normal|save> | " \
+      "--lean <claude-code|codex> --scope <all|simple> | --lean none) [--until <ISO 8601>] | " \
+      "clear (--tool <claude-code|codex> [--lean] | --lean | --all) | --help"
+  end
+
+  def help
+    <<~TEXT
+      #{usage}
+      ${XDG_STATE_HOME:-$HOME/.local/state}/agent-tools/usage-plan.json を読み書きする (#941。契約は docs/usage-plan.md)。
+      show: 期限の過ぎた entry を除いて 1 行の JSON を出す。exit 0 = 有効な entry がある / 3 = 設定なし。
+      set: 1 回に 1 つの変更を書く。期限は同じ directory の personal-usage-reader が読んだ週の reset 時刻
+        (--until があれば早い方)。normal と none は entry を消す。exit 0 = 書いた / 1 = 拒んだ。
+      clear: entry を消す。残らなければ file を消す。exit 0 = 消した / 1 = 拒んだ。
+      exit 2 = 引数の誤り (理由を stderr に 1 行)。
+    TEXT
+  end
+
+  def now
+    Time.now
+  end
+
+  # 1 回の起動で 1 回だけ読み、秒に切り詰める (書いた written_at と、比べる時刻を一致させる)。
+  def current_time
+    Time.at(now.to_i)
+  end
+
+  # offset 付きの ISO 8601 の文字列を Time にする。形が違う、日付や時刻の値が範囲の外 (2 月 30 日など) なら nil。
+  def time_of(value)
+    return nil unless value.is_a?(String) && value.valid_encoding?
+
+    m = ISO.match(value)
+    return nil unless m
+
+    t = Time.iso8601(value)
+    t.strftime("%Y-%m-%dT%H:%M:%S") == m[1] ? t : nil
+  rescue ArgumentError
+    nil
+  end
+
+  # 置き場を env から決める。決められなければ nil (env の誤り)。
+  def paths(env)
+    base = env["XDG_STATE_HOME"].to_s
+    if base.empty?
+      home = env["HOME"].to_s
+      return nil if home.empty?
+
+      base = File.join(home, ".local", "state")
+    end
+    return nil unless base.start_with?("/")
+
+    dir = File.join(base, "agent-tools")
+    Paths.new(dir, File.join(dir, FILE_NAME), File.join(dir, LOCK_NAME))
+  end
+
+  # lstat の結果。無ければ :missing、確かめられなければ :error。
+  def lstat_of(path)
+    File.lstat(path)
+  rescue Errno::ENOENT, Errno::ENOTDIR
+    :missing
+  rescue SystemCallError
+    :error
+  end
+
+  # 置き場の 3 つ (directory、設定 file、lock file) を lstat で見て、理由を NONE_REASONS の順で返す。問題が無ければ nil。
+  # file が無いことは、ここでは理由にしない (読む段で absent にする)。
+  def path_problem(paths)
+    dir = lstat_of(paths.dir)
+    return nil if dir == :missing
+    return "unreadable" if dir == :error
+    return "symlink" if dir.symlink?
+    return "not-regular" unless dir.directory?
+
+    found = [lstat_of(paths.file), lstat_of(paths.lock)]
+    stats = found.select { |s| s.is_a?(File::Stat) }
+    return "symlink" if stats.any?(&:symlink?)
+    return "not-regular" unless stats.all?(&:file?)
+    return "unreadable" if found.include?(:error)
+
+    nil
+  end
+
+  # 設定 file を読む。symlink は開かず (NOFOLLOW)、FIFO で止まらない (NONBLOCK)。上限より 1 byte 多く読む。
+  # 無ければ :missing。
+  def read_bytes(path)
+    File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
+      raise Stop, "not-regular" unless f.stat.file?
+
+      f.read(MAX_BYTES + 1) || +""
+    end
+  rescue Errno::ENOENT, Errno::ENOTDIR
+    :missing
+  rescue Errno::ELOOP
+    raise Stop, "symlink"
+  rescue SystemCallError, IOError
+    raise Stop, "unreadable"
+  end
+
+  # file の中身を検査して state ({"tools" => {...}, "lean" => {...} | nil}) にする。形が違えば Invalid。
+  def parse_plan(bytes, now)
+    raise Invalid if bytes.bytesize > MAX_BYTES
+
+    text = bytes.dup.force_encoding(Encoding::UTF_8)
+    raise Invalid unless text.valid_encoding?
+
+    doc = JSON.parse(text)
+    raise Invalid unless doc.is_a?(Hash)
+    raise Invalid unless (doc.keys - TOP_KEYS).empty? && (REQUIRED_TOP_KEYS - doc.keys).empty?
+    raise Invalid unless doc["schema"].is_a?(Integer) && doc["schema"] == SCHEMA
+
+    written = time_of(doc["written_at"])
+    raise Invalid if written.nil? || written > now + CLOCK_SKEW
+
+    raw_tools = doc["tools"]
+    raise Invalid unless raw_tools.is_a?(Hash) && (raw_tools.keys - TOOLS).empty?
+
+    tools = {}
+    TOOLS.each do |name|
+      next unless raw_tools.key?(name)
+
+      entry = check_entry(raw_tools[name], TOOL_KEYS, written)
+      raise Invalid unless MODES.include?(entry["mode"])
+
+      tools[name] = entry
+    end
+    lean = nil
+    if doc.key?("lean")
+      lean = check_entry(doc["lean"], LEAN_KEYS, written)
+      raise Invalid unless TOOLS.include?(lean["tool"]) && SCOPES.include?(lean["scope"])
+    end
+    raise Invalid if tools.empty? && lean.nil?
+
+    { "tools" => tools, "lean" => lean }
+  rescue JSON::ParserError
+    raise Invalid
+  end
+
+  # entry の key と source と期限を見て、key を決まった順に並べ直した entry を返す。
+  def check_entry(entry, keys, written)
+    raise Invalid unless entry.is_a?(Hash) && entry.keys.sort == keys.sort
+    raise Invalid unless SOURCES.include?(entry["source"])
+
+    expires = time_of(entry["expires_at"])
+    raise Invalid if expires.nil? || expires > written + MAX_TERM
+
+    keys.each_with_object({}) { |k, h| h[k] = entry[k] }
+  end
+
+  def empty_state
+    { "tools" => {}, "lean" => nil }
+  end
+
+  def empty_state?(state)
+    state["tools"].empty? && state["lean"].nil?
+  end
+
+  # 期限の過ぎた entry を除く。期限ちょうど (now >= expires_at) は過ぎたものとする。
+  def active(state, now)
+    tools = {}
+    state["tools"].each { |name, entry| tools[name] = entry if time_of(entry["expires_at"]) > now }
+    lean = state["lean"]
+    lean = nil if lean && time_of(lean["expires_at"]) <= now
+    { "tools" => tools, "lean" => lean }
+  end
+
+  # 寄せる先の tool が節約になっている組 (食い違い)。
+  def conflict?(state)
+    lean = state["lean"]
+    return false if lean.nil?
+
+    entry = state["tools"][lean["tool"]]
+    !entry.nil? && entry["mode"] == "save"
+  end
+
+  # 読む側。有効な state を返し、設定なしなら Stop (reason は NONE_REASONS の順で先に当たったもの)。
+  def load(paths, now)
+    raise Stop, "env" if paths.nil?
+
+    problem = path_problem(paths)
+    raise Stop, problem if problem
+
+    bytes = read_bytes(paths.file)
+    raise Stop, "absent" if bytes == :missing
+
+    current = begin
+      active(parse_plan(bytes, now), now)
+    rescue Invalid
+      raise Stop, "invalid"
+    end
+    raise Stop, "invalid" if conflict?(current)
+    raise Stop, "expired" if empty_state?(current)
+
+    current
+  end
+
+  # tool の entry のうち、期限の出所が reset で、reset まで 24 時間未満のもの。
+  def near_reset(state, now)
+    TOOLS.select do |name|
+      entry = state["tools"][name]
+      entry && entry["source"] == "reset" && time_of(entry["expires_at"]) - now < NEAR_RESET
+    end
+  end
+
+  def summary(state, near)
+    parts = []
+    TOOLS.each do |name|
+      entry = state["tools"][name]
+      next if entry.nil?
+
+      note = near.include?(name) ? "、reset まで 24 時間未満" : ""
+      parts << "#{name} は#{MODE_WORDS[entry["mode"]]} (#{entry["expires_at"]} まで#{note})"
+    end
+    lean = state["lean"]
+    parts << "実装は #{lean["tool"]} に寄せる (#{SCOPE_WORDS[lean["scope"]]}、#{lean["expires_at"]} まで)" if lean
+    "週の設定: #{parts.join("、")}"
+  end
+
+  def render(state, now)
+    near = near_reset(state, now)
+    tools = {}
+    TOOLS.each { |name| tools[name] = state["tools"][name] if state["tools"][name] }
+    { "status" => "active", "tools" => tools, "lean" => state["lean"], "near_reset" => near,
+      "summary" => summary(state, near) }
+  end
+
+  # set と clear の出力。entry が残らなければ show の absent と同じ形。
+  def result(state, now, replaced)
+    out = empty_state?(state) ? { "status" => "none", "reason" => "absent" } : render(state, now)
+    out["replaced_invalid"] = true if replaced
+    out
+  end
+
+  # ---- reset 時刻
+
+  def reader_path
+    File.join(File.dirname(File.realpath(__FILE__)), READER_NAME)
+  end
+
+  # 同じ directory の personal-usage-reader を引数なしで起動し、tool の週の reset 時刻を [Time, 文字列] で返す。
+  # 使えなければ nil。
+  def read_reset(tool, now)
+    reader = reader_path
+    out, _err, status = Open3.capture3([reader, reader], stdin_data: "", binmode: true, chdir: "/")
+    return nil unless status.success?
+
+    weekly_reset(out, tool, now)
+  rescue SystemCallError, IOError
+    nil
+  end
+
+  # usage-reader の出力から、tool の週の reset 時刻を取り出す。受ける形は docs/usage-plan.md の「usage-reader の出力の受け方」。
+  def weekly_reset(out, tool, now)
+    text = out.dup.force_encoding(Encoding::UTF_8)
+    return nil unless text.valid_encoding?
+
+    doc = JSON.parse(text)
+    return nil unless doc.is_a?(Hash) && doc["tools"].is_a?(Array)
+
+    matches = doc["tools"].select { |t| t.is_a?(Hash) && t["tool"] == tool }
+    return nil unless matches.size == 1
+
+    entry = matches.first
+    return nil unless entry["available"] == true && entry["stale"] == false
+    return nil unless entry["limits"].is_a?(Array)
+
+    weekly = entry["limits"].select { |l| l.is_a?(Hash) && l["window"] == "weekly" }
+    return nil unless weekly.size == 1
+
+    limit = weekly.first
+    unless limit["observed_at"].nil?
+      seen = time_of(limit["observed_at"])
+      return nil if seen.nil? || seen > now + CLOCK_SKEW
+    end
+    reset = time_of(limit["resets_at"])
+    return nil if reset.nil? || reset <= now
+
+    [reset, limit["resets_at"]]
+  rescue JSON::ParserError
+    nil
+  end
+
+  # 期限と出所を決める。--until は先に単独で検査する (過去か 7 日より先なら拒む)。
+  def decide_expiry(tool, until_text, now)
+    until_time = until_text && time_of(until_text)
+    if until_time
+      raise Stop, "until-past" if until_time <= now
+      raise Stop, "until-too-far" if until_time > now + MAX_TERM
+    end
+    reset = read_reset(tool, now)
+    if reset.nil?
+      raise Stop, "reset-unavailable" if until_time.nil?
+
+      return [until_text, "user"]
+    end
+    reset_time, reset_text = reset
+    return [until_text, "user"] if until_time && until_time < reset_time
+    raise Stop, "reset-too-far" if reset_time > now + MAX_TERM
+
+    [reset_text, "reset"]
+  end
+
+  # ---- 書き込み
+
+  # agent-tools の directory を確かめる。無ければ、create のときだけ 0700 で作る。作らずに無いときは false。
+  def ensure_dir(dir, create)
+    st = lstat_of(dir)
+    if st == :missing
+      return false unless create
+
+      FileUtils.mkdir_p(File.dirname(dir), mode: 0o700)
+      begin
+        Dir.mkdir(dir, 0o700)
+      rescue Errno::EEXIST
+        nil
+      end
+      st = lstat_of(dir)
+    end
+    raise Stop, "write-failed" if st == :missing
+    raise Stop, "unreadable" if st == :error
+    raise Stop, "symlink" if st.symlink?
+    raise Stop, "not-regular" unless st.directory?
+
+    true
+  rescue SystemCallError
+    raise Stop, "write-failed"
+  end
+
+  def with_lock(paths)
+    lock = begin
+      File.open(paths.lock, File::RDWR | File::CREAT | File::NOFOLLOW | File::NONBLOCK, 0o600)
+    rescue Errno::ELOOP
+      raise Stop, "symlink"
+    rescue Errno::EISDIR
+      raise Stop, "not-regular"
+    rescue SystemCallError
+      raise Stop, "lock"
+    end
+    begin
+      raise Stop, "not-regular" unless lock.stat.file?
+
+      acquire(lock)
+      check_held(paths, lock)
+      yield
+    ensure
+      lock.close
+    end
+  end
+
+  # 排他の lock を、LOCK_TIMEOUT 秒まで待って取る。取れなければ拒む。
+  def acquire(lock)
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + LOCK_TIMEOUT
+    loop do
+      return if lock.flock(File::LOCK_EX | File::LOCK_NB)
+      raise Stop, "lock" if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+
+      sleep LOCK_POLL
+    end
+  rescue SystemCallError
+    raise Stop, "lock"
+  end
+
+  # lock を取った後に、directory と lock file を lstat で見直す (取る間に差し替えられていないか)。
+  def check_held(paths, lock)
+    dir = lstat_of(paths.dir)
+    path = lstat_of(paths.lock)
+    raise Stop, "symlink" if [dir, path].any? { |s| s.is_a?(File::Stat) && s.symlink? }
+
+    held = lock.stat
+    same = dir.is_a?(File::Stat) && dir.directory? && path.is_a?(File::Stat) && path.file? &&
+           path.dev == held.dev && path.ino == held.ino
+    raise Stop, "lock" unless same
+  end
+
+  # lock の中で読み直す。[期限切れを除いた state, 形の違う file を捨てたか]。symlink (NOFOLLOW で開かない)、regular file
+  # でない (開いた fd で見る)、読めない file は拒む。
+  def load_for_write(paths, now)
+    bytes = read_bytes(paths.file)
+    return [empty_state, false] if bytes == :missing
+
+    begin
+      current = active(parse_plan(bytes, now), now)
+    rescue Invalid
+      return [empty_state, true]
+    end
+    return [empty_state, true] if conflict?(current)
+
+    [current, false]
+  end
+
+  def serialize(state, now)
+    tools = {}
+    TOOLS.each { |name| tools[name] = state["tools"][name] if state["tools"][name] }
+    doc = { "schema" => SCHEMA, "written_at" => now.iso8601, "tools" => tools }
+    doc["lean"] = state["lean"] if state["lean"]
+    "#{JSON.pretty_generate(doc)}\n"
+  end
+
+  # state を書く。entry が残らなければ file を消す。書く bytes は読む側と同じ検査に通してから、一時 file に書いて rename する。
+  def store(paths, state, now)
+    if empty_state?(state)
+      File.unlink(paths.file) if lstat_of(paths.file).is_a?(File::Stat)
+      return
+    end
+    bytes = serialize(state, now)
+    begin
+      parse_plan(bytes, now)
+    rescue Invalid
+      raise Stop, "invalid-result"
+    end
+    tmp = File.join(paths.dir, "#{TMP_PREFIX}#{Process.pid}-#{SecureRandom.hex(4)}")
+    created = false
+    begin
+      File.open(tmp, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |f|
+        created = true
+        f.write(bytes)
+        f.flush
+        f.fsync
+      end
+      File.rename(tmp, paths.file)
+    rescue SystemCallError, IOError
+      begin
+        File.unlink(tmp) if created
+      rescue SystemCallError
+        nil
+      end
+      raise Stop, "write-failed"
+    end
+  rescue SystemCallError
+    raise Stop, "write-failed"
+  end
+
+  # lock の中で読み直し、変更し (block)、検査して書く。戻り値は [書いた state, 形の違う file を捨てたか]。
+  # create が偽 (消すだけの操作) で directory が無ければ、何も作らず空の state を返す。
+  def update(paths, now, create:)
+    raise Stop, "env" if paths.nil?
+
+    problem = path_problem(paths)
+    raise Stop, problem if problem
+    return [empty_state, false] unless ensure_dir(paths.dir, create)
+
+    with_lock(paths) do
+      state, replaced = load_for_write(paths, now)
+      yield state
+      raise Stop, "conflict" if conflict?(state)
+
+      store(paths, state, now)
+      [state, replaced]
+    end
+  end
+
+  # ---- 引数
+
+  def parse_pairs(args, allowed)
+    opts = {}
+    until args.empty?
+      key = args.shift
+      raise Usage, "知らない引数です: #{key}" unless allowed.include?(key)
+      raise Usage, "#{key} が 2 回あります" if opts.key?(key)
+      raise Usage, "#{key} に値がありません" if args.empty?
+
+      opts[key] = args.shift
+    end
+    opts
+  end
+
+  # set の引数を 1 つの変更にする。
+  def parse_set(args)
+    opts = parse_pairs(args.dup, %w[--tool --mode --lean --scope --until])
+    until_text = opts["--until"]
+    raise Usage, "--until は offset 付きの ISO 8601 で書きます" if until_text && time_of(until_text).nil?
+
+    if opts.key?("--tool")
+      raise Usage, "--tool と --lean は同時に使えません" if opts.key?("--lean") || opts.key?("--scope")
+      raise Usage, "--tool の値は #{TOOLS.join(" か ")} です" unless TOOLS.include?(opts["--tool"])
+      raise Usage, "--mode の値は #{SET_MODES.join("・")} のどれかです" unless SET_MODES.include?(opts["--mode"])
+
+      delete = opts["--mode"] == "normal"
+      raise Usage, "消す操作 (--mode normal) に --until は付けられません" if delete && until_text
+
+      { kind: :tool, tool: opts["--tool"], mode: opts["--mode"], delete: delete, until: until_text }
+    elsif opts.key?("--lean")
+      raise Usage, "--mode は --tool と使います" if opts.key?("--mode")
+
+      if opts["--lean"] == "none"
+        raise Usage, "--lean none に --scope は付けられません" if opts.key?("--scope")
+        raise Usage, "消す操作 (--lean none) に --until は付けられません" if until_text
+
+        { kind: :lean, delete: true }
+      else
+        raise Usage, "--lean の値は #{TOOLS.join(" か ")} か none です" unless TOOLS.include?(opts["--lean"])
+        raise Usage, "--scope の値は #{SCOPES.join(" か ")} です" unless SCOPES.include?(opts["--scope"])
+
+        { kind: :lean, tool: opts["--lean"], scope: opts["--scope"], delete: false, until: until_text }
+      end
+    else
+      raise Usage, "set には --tool か --lean が要ります"
+    end
+  end
+
+  # clear の引数。[消す tool の一覧, lean を消すか]。
+  def parse_clear(args)
+    rest = args.dup
+    tools = []
+    lean = false
+    all = false
+    until rest.empty?
+      key = rest.shift
+      case key
+      when "--tool"
+        raise Usage, "--tool が 2 回あります" unless tools.empty?
+        raise Usage, "--tool の値は #{TOOLS.join(" か ")} です" unless TOOLS.include?(rest.first)
+
+        tools << rest.shift
+      when "--lean"
+        raise Usage, "--lean が 2 回あります" if lean
+
+        lean = true
+      when "--all"
+        raise Usage, "--all が 2 回あります" if all
+
+        all = true
+      else
+        raise Usage, "知らない引数です: #{key}"
+      end
+    end
+    raise Usage, "--all はほかの引数と使えません" if all && (lean || !tools.empty?)
+    raise Usage, "clear には --tool・--lean・--all のどれかが要ります" unless all || lean || !tools.empty?
+
+    all ? [TOOLS.dup, true] : [tools, lean]
+  end
+
+  # ---- subcommand
+
+  def emit(obj)
+    $stdout.write("#{JSON.generate(obj)}\n")
+  end
+
+  def cmd_show(args, env)
+    raise Usage, "show は引数を取りません" unless args.empty?
+
+    now = current_time
+    begin
+      emit(render(load(paths(env), now), now))
+      EXIT_OK
+    rescue Stop => e
+      emit("status" => "none", "reason" => e.reason)
+      EXIT_NONE
+    end
+  end
+
+  def cmd_set(args, env)
+    req = parse_set(args)
+    now = current_time
+    target = paths(env)
+    if req[:delete]
+      state, replaced = update(target, now, create: false) do |s|
+        if req[:kind] == :tool
+          s["tools"].delete(req[:tool])
+        else
+          s["lean"] = nil
+        end
+      end
+    else
+      raise Stop, "env" if target.nil?
+
+      problem = path_problem(target)
+      raise Stop, problem if problem
+
+      expires, source = decide_expiry(req[:tool], req[:until], now)
+      state, replaced = update(target, now, create: true) do |s|
+        if req[:kind] == :tool
+          s["tools"][req[:tool]] = { "mode" => req[:mode], "expires_at" => expires, "source" => source }
+        else
+          s["lean"] = { "tool" => req[:tool], "scope" => req[:scope], "expires_at" => expires, "source" => source }
+        end
+      end
+    end
+    emit(result(state, now, replaced))
+    EXIT_OK
+  rescue Stop => e
+    emit("status" => "refused", "reason" => e.reason)
+    EXIT_REFUSED
+  end
+
+  def cmd_clear(args, env)
+    tools, lean = parse_clear(args)
+    now = current_time
+    state, replaced = update(paths(env), now, create: false) do |s|
+      tools.each { |name| s["tools"].delete(name) }
+      s["lean"] = nil if lean
+    end
+    emit(result(state, now, replaced))
+    EXIT_OK
+  rescue Stop => e
+    emit("status" => "refused", "reason" => e.reason)
+    EXIT_REFUSED
+  end
+
+  def run(argv, env = ENV)
+    command, *rest = argv
+    case command
+    when "--help"
+      raise Usage, "--help は引数を取りません" unless rest.empty?
+
+      $stdout.write(help)
+      EXIT_OK
+    when "show" then cmd_show(rest, env)
+    when "set" then cmd_set(rest, env)
+    when "clear" then cmd_clear(rest, env)
+    else
+      raise Usage, "subcommand は show・set・clear のどれかです"
+    end
+  rescue Usage => e
+    warn "#{NAME}: #{e.message} (--help で使い方を出します)"
+    EXIT_USAGE
+  rescue StandardError => e
+    warn "#{NAME}: unexpected error (#{e.class})"
+    EXIT_USAGE
+  end
+end
+
+exit UsagePlan.run(ARGV) if $PROGRAM_NAME == __FILE__
