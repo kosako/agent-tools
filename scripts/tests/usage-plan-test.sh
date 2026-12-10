@@ -249,6 +249,10 @@ fresh
 run_plan show
 expect_none "[01] show without the file" absent
 [ ! -e "$dir" ] || fail "[01] show must not create the directory"
+mkdir -p "$dir"
+: > "$lock"
+run_plan show
+expect_none "[01] show with the directory and the lock file but no setting file" absent
 
 # ---- [02] 形の違う file は全体を使わない --------------------------------------------
 fresh
@@ -413,6 +417,7 @@ mv "$file" "$outside/real.json"
 ln -s "$outside/real.json" "$file"
 run_plan show
 expect_none "[03] order: symlink comes before not-regular" symlink
+refuse "[03] clear gives the same order before taking the lock" symlink clear --all
 
 # ---- [04] env -----------------------------------------------------------------------
 fresh
@@ -828,6 +833,33 @@ case $(head -n 1 "$tmp/out") in
   *) fail "[x] --help should start with the usage line: $out" ;;
 esac
 
+# ---- [x] 消えた cwd から起動しても読み書きできる (directory に入って戻る形が、元の cwd に依らない) -----------
+fresh
+reader_weekly +259200 +172800
+plan_tpl "{$w,\"tools\":{$cd_drain}}"
+mkdir "$tmp/gone"
+set +e
+(cd "$tmp/gone" && rmdir "$tmp/gone" && env HOME="$home" XDG_STATE_HOME="$state" "$plan" show </dev/null >"$tmp/out" 2>"$tmp/err")
+rc=$?
+set -e
+out=$(cat "$tmp/out")
+err=$(cat "$tmp/err")
+# 消えた cwd では、起動した shell が getcwd の警告を stderr に出すことがあるので、stderr は script の行が無いことだけを見る。
+expect_gone() {
+  [ "$rc" -eq 0 ] || fail "$1: exit $rc, want 0: out=$out err=$err"
+  case $err in *personal-usage-plan*) fail "$1: the script must not complain: $err" ;; esac
+  ruby "$tmp/assert.rb" "$1" "$2" "$tmp/out" "$file" "$deploy/reader-out.json" || fail "$1: ($2) does not hold: out=$out"
+}
+expect_gone "[x] show works from a removed cwd" 'j["status"] == "active" && j["tools"].keys == ["codex"]'
+mkdir "$tmp/gone"
+set +e
+(cd "$tmp/gone" && rmdir "$tmp/gone" && env HOME="$home" XDG_STATE_HOME="$state" "$plan" set --tool claude-code --mode drain </dev/null >"$tmp/out" 2>"$tmp/err")
+rc=$?
+set -e
+out=$(cat "$tmp/out")
+err=$(cat "$tmp/err")
+expect_gone "[x] set works from a removed cwd" 'f["tools"].keys == %w[claude-code codex]'
+
 # ---- library: 時刻の境目と、書き込みの失敗 ------------------------------------------------
 fresh
 ruby -r"$script_dir/lib/check_helper" - "$plan" "$state" "$home" <<'RUBY'
@@ -1058,30 +1090,43 @@ ensure
   reader.close unless reader.closed?
 end
 
+# stubbed(name, impl) { ... }: module の method を、元の method と引数を受ける impl に差し替えて block を動かし、戻す。
+def stubbed(name, impl)
+  original = U.method(name)
+  U.define_singleton_method(name) { |*args| impl.call(original, *args) }
+  yield
+ensure
+  U.define_singleton_method(name, original)
+end
+
 OUT = File.join(File.dirname(STATE), "lib-outside")
-original_problem = U.method(:path_problem)
-U.define_singleton_method(:path_problem) { |_paths| nil }
+no_entry_check = ->(_original) { nil }
 fresh
 FileUtils.rm_rf(OUT)
 FileUtils.mkdir_p(OUT)
 File.write(File.join(OUT, "real.json"), JSON.generate(doc(NOW, "codex" => entry("drain", NOW + DAY))))
 FileUtils.mkdir_p(DIR)
 File.symlink(File.join(OUT, "real.json"), FILE_P)
-check("[03] a symlink missed by lstat is still not followed when reading (NOFOLLOW)",
-      in_child { call("show") } == [3, { "status" => "none", "reason" => "symlink" }])
+stubbed(:entry_problem, no_entry_check) do
+  check("[03] a symlink missed by lstat is still not followed when reading (NOFOLLOW)",
+        in_child { call("show") } == [3, { "status" => "none", "reason" => "symlink" }])
+end
 fresh
 FileUtils.mkdir_p(DIR)
 File.mkfifo(FILE_P)
-check("[03] a FIFO missed by lstat does not hang the read (NONBLOCK)",
-      in_child { call("show") } == [3, { "status" => "none", "reason" => "not-regular" }])
+stubbed(:entry_problem, no_entry_check) do
+  check("[03] a FIFO missed by lstat does not hang the read (NONBLOCK)",
+        in_child { call("show") } == [3, { "status" => "none", "reason" => "not-regular" }])
+end
 fresh
 FileUtils.mkdir_p(DIR)
 target = File.join(OUT, "lock-target")
 File.symlink(target, File.join(DIR, "usage-plan.json.lock"))
 reader_weekly("codex", NOW + 3 * DAY)
-check("[22] a lock symlink missed by lstat is not followed (NOFOLLOW)",
-      in_child { call("set", "--tool", "codex", "--mode", "drain") } == [1, refused("symlink")] && !File.exist?(target))
-U.define_singleton_method(:path_problem, original_problem)
+stubbed(:entry_problem, no_entry_check) do
+  check("[22] a lock symlink missed by lstat is not followed (NOFOLLOW)",
+        in_child { call("set", "--tool", "codex", "--mode", "drain") } == [1, refused("symlink")] && !File.exist?(target))
+end
 
 # [x] lock を取る間に lock file が差し替えられたら書かない。
 fresh
@@ -1090,15 +1135,153 @@ call("set", "--tool", "codex", "--mode", "drain")
 before = File.binread(FILE_P)
 other = File.join(DIR, "other-lock")
 File.write(other, "")
-original_acquire = U.method(:acquire)
-U.define_singleton_method(:acquire) do |lock|
+swap_lock = lambda do |original, lock|
   File.rename(other, File.join(DIR, "usage-plan.json.lock"))
-  original_acquire.call(lock)
+  original.call(lock)
 end
-result = call("set", "--tool", "codex", "--mode", "save")
-U.define_singleton_method(:acquire, original_acquire)
+result = stubbed(:acquire, swap_lock) { call("set", "--tool", "codex", "--mode", "save") }
 check("[x] a lock file swapped while taking the lock is refused (lock)",
       result == [1, refused("lock")] && File.binread(FILE_P) == before)
+
+# [03] [22] agent-tools の directory が検査の後に差し替えられても、読み書きは検査した directory に固定される。
+# 差し替えは、本物の directory を MOVED に移し、同じ path に OUT への symlink を置く (1 回だけ)。OUT には別の設定を置く。
+MOVED = "#{DIR}.moved"
+def tree_of(dir)
+  Dir.glob(File.join(dir, "**", "*"), File::FNM_DOTMATCH).sort.map do |p|
+    next if %w[. ..].include?(File.basename(p))
+
+    [p[dir.length..-1], File.lstat(p).ino, File.file?(p) ? File.binread(p) : nil]
+  end.compact
+end
+
+def fresh_outside
+  FileUtils.rm_rf(OUT)
+  FileUtils.mkdir_p(OUT)
+  File.write(File.join(OUT, "usage-plan.json"), JSON.generate(doc(NOW, "claude-code" => entry("save", NOW + DAY))))
+  $swapped = false
+end
+
+def swap_dir_once
+  return if $swapped
+
+  $swapped = true
+  File.rename(DIR, MOVED)
+  File.symlink(OUT, DIR)
+end
+
+swap_then = lambda do |original, *args|
+  swap_dir_once
+  original.call(*args)
+end
+
+fresh
+fresh_outside
+write_plan(doc(NOW, "codex" => entry("drain", NOW + DAY)))
+rc, j = stubbed(:entry_problem, swap_then) { call("show") }
+check("[03] a directory swapped to a symlink after the check is not followed (show reads the checked directory)",
+      rc == 0 && j["tools"].keys == ["codex"])
+
+# 入った directory の中で lstat が失敗した設定 file は、読めるかに関わらず unreadable (show は設定なし、set は拒む)。
+fresh
+write_plan(doc(NOW, "codex" => entry("drain", NOW + DAY)))
+before = File.binread(FILE_P)
+lstat_fails = ->(original, path) { path == "usage-plan.json" ? :error : original.call(path) }
+result = stubbed(:lstat_of, lstat_fails) { call("show") }
+check("[03] a setting file that lstat cannot check is unreadable (show)",
+      result == [3, { "status" => "none", "reason" => "unreadable" }])
+reader_weekly("codex", NOW + 3 * DAY)
+result = stubbed(:lstat_of, lstat_fails) { call("set", "--tool", "codex", "--mode", "save") }
+check("[03] a setting file that lstat cannot check is refused (set, unreadable)",
+      result == [1, refused("unreadable")] && File.binread(FILE_P) == before)
+
+fresh
+fresh_outside
+write_plan(doc(NOW, "codex" => entry("drain", NOW + DAY)))
+real = File.lstat(DIR)
+other_dir = File.lstat(OUT)
+swap_stat = ->(original, path) { path == DIR ? other_dir : original.call(path) }
+result = stubbed(:lstat_of, swap_stat) { call("show") }
+check("[03] a directory swapped between lstat and chdir is refused as a symlink (show)",
+      result == [3, { "status" => "none", "reason" => "symlink" }] && File.lstat(DIR).ino == real.ino)
+reader_weekly("codex", NOW + 3 * DAY)
+before = File.binread(FILE_P)
+outside_before = tree_of(OUT)
+result = stubbed(:lstat_of, swap_stat) { call("set", "--tool", "codex", "--mode", "save") }
+check("[22] a directory swapped between lstat and chdir is refused as a symlink (set)",
+      result == [1, refused("symlink")] && File.binread(FILE_P) == before && tree_of(OUT) == outside_before)
+
+fresh
+fresh_outside
+reader_weekly("codex", NOW + 3 * DAY)
+call("set", "--tool", "codex", "--mode", "drain")
+outside_before = tree_of(OUT)
+rc, j = stubbed(:load_for_write, swap_then) { call("set", "--lean", "codex", "--scope", "all") }
+moved = JSON.parse(File.read(File.join(MOVED, "usage-plan.json")))
+check("[22] a directory swapped to a symlink after the lock checks gets no read or write (the checked directory does)",
+      rc == 0 && j["tools"].keys == ["codex"] && j["lean"]["tool"] == "codex" && tree_of(OUT) == outside_before &&
+        moved["tools"].keys == ["codex"] && moved["lean"]["tool"] == "codex")
+
+fresh
+fresh_outside
+reader_weekly("codex", NOW + 3 * DAY)
+call("set", "--tool", "codex", "--mode", "drain")
+outside_before = tree_of(OUT)
+before = File.binread(FILE_P)
+result = stubbed(:acquire, swap_then) { call("set", "--tool", "codex", "--mode", "save") }
+check("[22] a directory swapped to a symlink while taking the lock is refused (symlink)",
+      result == [1, refused("symlink")] && tree_of(OUT) == outside_before &&
+        File.binread(File.join(MOVED, "usage-plan.json")) == before)
+
+# 別の本物の directory に差し替える (symlink でない)。
+fresh
+fresh_outside
+reader_weekly("codex", NOW + 3 * DAY)
+call("set", "--tool", "codex", "--mode", "drain")
+before = File.binread(FILE_P)
+swap_real = lambda do |original, lock|
+  File.rename(DIR, MOVED)
+  File.rename(OUT, DIR)
+  original.call(lock)
+end
+result = stubbed(:acquire, swap_real) { call("set", "--tool", "codex", "--mode", "save") }
+check("[22] a directory swapped to another real directory while taking the lock is refused (symlink)",
+      result == [1, refused("symlink")] && File.binread(File.join(MOVED, "usage-plan.json")) == before &&
+        JSON.parse(File.read(File.join(DIR, "usage-plan.json")))["tools"].keys == ["claude-code"])
+
+# [05] [11] [16] [18] lock を待つ間に時刻が進んだら、取った後に読み直した時刻で決め直す。
+advance = lambda do |to|
+  lambda do |original, lock|
+    $now = to
+    original.call(lock)
+  end
+end
+fresh
+reader_weekly("codex", NOW + 3 * DAY)
+result = stubbed(:acquire, advance.call(NOW + 60)) do
+  call("set", "--tool", "codex", "--mode", "drain", "--until", (NOW + 60).iso8601)
+end
+check("[11] an --until passed while waiting for the lock is refused (until-past)",
+      result == [1, refused("until-past")] && !File.exist?(FILE_P))
+fresh
+reader_weekly("codex", NOW + 60)
+result = stubbed(:acquire, advance.call(NOW + 60)) { call("set", "--tool", "codex", "--mode", "drain") }
+check("[16] a reset passed while waiting for the lock is refused (reset-unavailable)",
+      result == [1, refused("reset-unavailable")] && !File.exist?(FILE_P))
+fresh
+reader_weekly("codex", NOW + 60)
+rc, j = stubbed(:acquire, advance.call(NOW + 60)) do
+  call("set", "--tool", "codex", "--mode", "drain", "--until", (NOW + 3600).iso8601)
+end
+check("[16] a reset passed while waiting falls back to a later --until (source user)",
+      rc == 0 && stored("codex") == entry("drain", NOW + 3600, "user") && j["tools"]["codex"]["source"] == "user")
+fresh
+write_plan(doc(NOW - 60, "claude-code" => entry("drain", NOW + 30)))
+reader_weekly("codex", NOW + 3 * DAY)
+rc, j = stubbed(:acquire, advance.call(NOW + 30)) { call("set", "--tool", "codex", "--mode", "drain") }
+written = JSON.parse(File.read(FILE_P))
+check("[18] an entry that expired while waiting for the lock is dropped",
+      rc == 0 && written["tools"].keys == ["codex"] && j["tools"].keys == ["codex"])
+check("[05] written_at is the time read after taking the lock", Time.iso8601(written["written_at"]) == NOW + 30)
 exit(@failed.zero? ? 0 : 1)
 RUBY
 

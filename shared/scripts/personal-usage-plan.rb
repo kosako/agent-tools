@@ -26,8 +26,9 @@
 # 呼び出し側は、show の exit 0 以外をどれも設定なしとして扱う。
 #
 # 期限は、同じ directory の personal-usage-reader を引数なしで起動して読んだ、その tool の週の reset 時刻から決める。
-# 書き込みは、lock を取ってから file を読み直し、検査、変更、一時 file への書き込み、rename までを lock の中で行う。
-# symlink は lstat と NOFOLLOW で拒み、辿らない。
+# 書き込みは、lock を取ってから今の時刻と file を読み直し、検査、変更、一時 file への書き込み、rename までを lock の中で
+# 行う。symlink は lstat と NOFOLLOW で拒み、辿らない。読み書きは、lstat で見た agent-tools の directory に chdir で入り、
+# device と inode を照合してから、その中の相対の名前で行う (入った後に path が差し替えられても、差し替えの先に行かない)。
 
 require "json"
 require "open3"
@@ -90,7 +91,7 @@ module UsagePlan
   # file の形の違い。
   class Invalid < StandardError; end
 
-  Paths = Struct.new(:dir, :file, :lock)
+  Paths = Struct.new(:dir)
 
   module_function
 
@@ -146,7 +147,7 @@ module UsagePlan
     return nil unless base.start_with?("/")
 
     dir = File.join(base, "agent-tools")
-    Paths.new(dir, File.join(dir, FILE_NAME), File.join(dir, LOCK_NAME))
+    Paths.new(dir)
   end
 
   # lstat の結果。無ければ :missing、確かめられなければ :error。
@@ -158,16 +159,40 @@ module UsagePlan
     :error
   end
 
-  # 置き場の 3 つ (directory、設定 file、lock file) を lstat で見て、理由を NONE_REASONS の順で返す。問題が無ければ nil。
-  # file が無いことは、ここでは理由にしない (読む段で absent にする)。
-  def path_problem(paths)
-    dir = lstat_of(paths.dir)
-    return nil if dir == :missing
-    return "unreadable" if dir == :error
-    return "symlink" if dir.symlink?
-    return "not-regular" unless dir.directory?
+  # agent-tools の directory を lstat で見る。無ければ nil。確かめられない、symlink、directory でないものは Stop。
+  def dir_stat(dir)
+    st = lstat_of(dir)
+    return nil if st == :missing
+    raise Stop, "unreadable" if st == :error
+    raise Stop, "symlink" if st.symlink?
+    raise Stop, "not-regular" unless st.directory?
 
-    found = [lstat_of(paths.file), lstat_of(paths.lock)]
+    st
+  end
+
+  # lstat で見た directory に入り (Dir.chdir の block 形)、入った先が同じ device と inode かを見てから block を動かす。
+  # block の中では、設定 file・lock file・一時 file を相対の名前で扱う。入った後に path が差し替えられても、cwd は見た
+  # directory のままなので、読み書きは差し替えの先に行かない。lstat と chdir の間に差し替えられて違う directory に入ったら、
+  # symlink として扱う。入れなければ (権限が無いなど) unreadable。
+  def in_dir(dir, st)
+    inside = false
+    Dir.chdir(dir) do
+      inside = true
+      here = File.stat(".")
+      raise Stop, "symlink" unless here.dev == st.dev && here.ino == st.ino
+
+      yield
+    end
+  rescue SystemCallError
+    raise if inside
+
+    raise Stop, "unreadable"
+  end
+
+  # 入った directory の中で、設定 file と lock file を lstat で見て、理由を NONE_REASONS の順で返す。問題が無ければ nil。
+  # file が無いことは、ここでは理由にしない (読む段で absent にする)。
+  def entry_problem
+    found = [lstat_of(FILE_NAME), lstat_of(LOCK_NAME)]
     stats = found.select { |s| s.is_a?(File::Stat) }
     return "symlink" if stats.any?(&:symlink?)
     return "not-regular" unless stats.all?(&:file?)
@@ -176,10 +201,23 @@ module UsagePlan
     nil
   end
 
-  # 設定 file を読む。symlink は開かず (NOFOLLOW)、FIFO で止まらない (NONBLOCK)。上限より 1 byte 多く読む。
-  # 無ければ :missing。
-  def read_bytes(path)
-    File.open(path, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
+  # 書く前の検査 (reader を起動する前と、lock を取る前)。理由は show と同じ順。directory が無ければ何もしない。
+  def precheck(paths)
+    raise Stop, "env" if paths.nil?
+
+    st = dir_stat(paths.dir)
+    return if st.nil?
+
+    in_dir(paths.dir, st) do
+      problem = entry_problem
+      raise Stop, problem if problem
+    end
+  end
+
+  # 入った directory の中の設定 file を読む。symlink は開かず (NOFOLLOW)、FIFO で止まらない (NONBLOCK)。上限より
+  # 1 byte 多く読む。無ければ :missing。
+  def read_bytes(name)
+    File.open(name, File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |f|
       raise Stop, "not-regular" unless f.stat.file?
 
       f.read(MAX_BYTES + 1) || +""
@@ -269,24 +307,30 @@ module UsagePlan
   end
 
   # 読む側。有効な state を返し、設定なしなら Stop (reason は NONE_REASONS の順で先に当たったもの)。
+  # lock は取らない (書く側が rename で置き換えるので、途中の内容は見えない)。検査と読み取りは、入った directory の中で行う。
   def load(paths, now)
     raise Stop, "env" if paths.nil?
 
-    problem = path_problem(paths)
-    raise Stop, problem if problem
+    st = dir_stat(paths.dir)
+    raise Stop, "absent" if st.nil?
 
-    bytes = read_bytes(paths.file)
-    raise Stop, "absent" if bytes == :missing
+    in_dir(paths.dir, st) do
+      problem = entry_problem
+      raise Stop, problem if problem
 
-    current = begin
-      active(parse_plan(bytes, now), now)
-    rescue Invalid
-      raise Stop, "invalid"
+      bytes = read_bytes(FILE_NAME)
+      raise Stop, "absent" if bytes == :missing
+
+      current = begin
+        active(parse_plan(bytes, now), now)
+      rescue Invalid
+        raise Stop, "invalid"
+      end
+      raise Stop, "invalid" if conflict?(current)
+      raise Stop, "expired" if empty_state?(current)
+
+      current
     end
-    raise Stop, "invalid" if conflict?(current)
-    raise Stop, "expired" if empty_state?(current)
-
-    current
   end
 
   # tool の entry のうち、期限の出所が reset で、reset まで 24 時間未満のもの。
@@ -368,21 +412,29 @@ module UsagePlan
       return nil if seen.nil? || seen > now + CLOCK_SKEW
     end
     reset = time_of(limit["resets_at"])
-    return nil if reset.nil? || reset <= now
+    return nil if reset.nil?
 
     [reset, limit["resets_at"]]
   rescue JSON::ParserError
     nil
   end
 
-  # 期限と出所を決める。--until は先に単独で検査する (過去か 7 日より先なら拒む)。
-  def decide_expiry(tool, until_text, now)
+  # --until を単独で見る。過去 (今と同じを含む) か、今から 7 日より先なら拒む。--until が無ければ nil。
+  def check_until(until_text, now)
     until_time = until_text && time_of(until_text)
-    if until_time
-      raise Stop, "until-past" if until_time <= now
-      raise Stop, "until-too-far" if until_time > now + MAX_TERM
-    end
-    reset = read_reset(tool, now)
+    return nil if until_time.nil?
+    raise Stop, "until-past" if until_time <= now
+    raise Stop, "until-too-far" if until_time > now + MAX_TERM
+
+    until_time
+  end
+
+  # 読んだ reset ([Time, 文字列] か nil) と --until から、期限と出所を決める。過ぎた reset (今と同じを含む) は使わない。
+  # lock を取る前と、lock を取った後に読み直した時刻で 2 回当てる (待つ間に reset か --until を過ぎたら、取った後の判定で
+  # 拒むか、もう一方に替える)。reset は読み直さない。
+  def choose_expiry(reset, until_text, now)
+    until_time = check_until(until_text, now)
+    reset = nil if reset && reset[0] <= now
     if reset.nil?
       raise Stop, "reset-unavailable" if until_time.nil?
 
@@ -397,33 +449,31 @@ module UsagePlan
 
   # ---- 書き込み
 
-  # agent-tools の directory を確かめる。無ければ、create のときだけ 0700 で作る。作らずに無いときは false。
+  # agent-tools の directory を確かめ、lstat の結果を返す。無ければ、create のときだけ 0700 で作る (途中の directory も
+  # 0700)。作らずに無いときは nil。
   def ensure_dir(dir, create)
-    st = lstat_of(dir)
-    if st == :missing
-      return false unless create
+    if lstat_of(dir) == :missing
+      return nil unless create
 
-      FileUtils.mkdir_p(File.dirname(dir), mode: 0o700)
       begin
+        FileUtils.mkdir_p(File.dirname(dir), mode: 0o700)
         Dir.mkdir(dir, 0o700)
       rescue Errno::EEXIST
         nil
+      rescue SystemCallError
+        raise Stop, "write-failed"
       end
-      st = lstat_of(dir)
     end
-    raise Stop, "write-failed" if st == :missing
-    raise Stop, "unreadable" if st == :error
-    raise Stop, "symlink" if st.symlink?
-    raise Stop, "not-regular" unless st.directory?
+    st = dir_stat(dir)
+    raise Stop, "write-failed" if st.nil?
 
-    true
-  rescue SystemCallError
-    raise Stop, "write-failed"
+    st
   end
 
+  # 入った directory の中で lock file を開いて lock を取り、block を動かす。
   def with_lock(paths)
     lock = begin
-      File.open(paths.lock, File::RDWR | File::CREAT | File::NOFOLLOW | File::NONBLOCK, 0o600)
+      File.open(LOCK_NAME, File::RDWR | File::CREAT | File::NOFOLLOW | File::NONBLOCK, 0o600)
     rescue Errno::ELOOP
       raise Stop, "symlink"
     rescue Errno::EISDIR
@@ -455,22 +505,25 @@ module UsagePlan
     raise Stop, "lock"
   end
 
-  # lock を取った後に、directory と lock file を lstat で見直す (取る間に差し替えられていないか)。
+  # lock を取った後に見直す。path の directory が、symlink でない directory で、入った directory (cwd) と同じ device と
+  # inode のままであること (違えば symlink。symlink や別の directory への差し替え)。lock file が、開いた fd と同じ regular
+  # file のままであること (違えば lock。symlink への差し替えを含む)。
   def check_held(paths, lock)
     dir = lstat_of(paths.dir)
-    path = lstat_of(paths.lock)
-    raise Stop, "symlink" if [dir, path].any? { |s| s.is_a?(File::Stat) && s.symlink? }
+    here = File.stat(".")
+    same_dir = dir.is_a?(File::Stat) && dir.directory? && dir.dev == here.dev && dir.ino == here.ino
+    raise Stop, "symlink" unless same_dir
 
+    path = lstat_of(LOCK_NAME)
     held = lock.stat
-    same = dir.is_a?(File::Stat) && dir.directory? && path.is_a?(File::Stat) && path.file? &&
-           path.dev == held.dev && path.ino == held.ino
-    raise Stop, "lock" unless same
+    same_lock = path.is_a?(File::Stat) && path.file? && path.dev == held.dev && path.ino == held.ino
+    raise Stop, "lock" unless same_lock
   end
 
   # lock の中で読み直す。[期限切れを除いた state, 形の違う file を捨てたか]。symlink (NOFOLLOW で開かない)、regular file
   # でない (開いた fd で見る)、読めない file は拒む。
-  def load_for_write(paths, now)
-    bytes = read_bytes(paths.file)
+  def load_for_write(now)
+    bytes = read_bytes(FILE_NAME)
     return [empty_state, false] if bytes == :missing
 
     begin
@@ -491,10 +544,11 @@ module UsagePlan
     "#{JSON.pretty_generate(doc)}\n"
   end
 
-  # state を書く。entry が残らなければ file を消す。書く bytes は読む側と同じ検査に通してから、一時 file に書いて rename する。
-  def store(paths, state, now)
+  # 入った directory の中で state を書く。entry が残らなければ file を消す。書く bytes は読む側と同じ検査に通してから、
+  # 一時 file に書いて rename する。
+  def store(state, now)
     if empty_state?(state)
-      File.unlink(paths.file) if lstat_of(paths.file).is_a?(File::Stat)
+      File.unlink(FILE_NAME) if lstat_of(FILE_NAME).is_a?(File::Stat)
       return
     end
     bytes = serialize(state, now)
@@ -503,7 +557,7 @@ module UsagePlan
     rescue Invalid
       raise Stop, "invalid-result"
     end
-    tmp = File.join(paths.dir, "#{TMP_PREFIX}#{Process.pid}-#{SecureRandom.hex(4)}")
+    tmp = "#{TMP_PREFIX}#{Process.pid}-#{SecureRandom.hex(4)}"
     created = false
     begin
       File.open(tmp, File::WRONLY | File::CREAT | File::EXCL | File::NOFOLLOW, 0o600) do |f|
@@ -512,7 +566,7 @@ module UsagePlan
         f.flush
         f.fsync
       end
-      File.rename(tmp, paths.file)
+      File.rename(tmp, FILE_NAME)
     rescue SystemCallError, IOError
       begin
         File.unlink(tmp) if created
@@ -525,22 +579,24 @@ module UsagePlan
     raise Stop, "write-failed"
   end
 
-  # lock の中で読み直し、変更し (block)、検査して書く。戻り値は [書いた state, 形の違う file を捨てたか]。
-  # create が偽 (消すだけの操作) で directory が無ければ、何も作らず空の state を返す。
-  def update(paths, now, create:)
-    raise Stop, "env" if paths.nil?
+  # 入った directory の中で lock を取り、今の時刻を読み直してから、file を読み直し、変更し (block に state と時刻を渡す)、
+  # 検査して書く。戻り値は [書いた state, 形の違う file を捨てたか, 読み直した時刻]。create が偽 (消すだけの操作) で
+  # directory が無ければ、何も作らず空の state を返す。
+  def update(paths, create:)
+    precheck(paths)
+    st = ensure_dir(paths.dir, create)
+    return [empty_state, false, current_time] if st.nil?
 
-    problem = path_problem(paths)
-    raise Stop, problem if problem
-    return [empty_state, false] unless ensure_dir(paths.dir, create)
+    in_dir(paths.dir, st) do
+      with_lock(paths) do
+        now = current_time
+        state, replaced = load_for_write(now)
+        yield state, now
+        raise Stop, "conflict" if conflict?(state)
 
-    with_lock(paths) do
-      state, replaced = load_for_write(paths, now)
-      yield state
-      raise Stop, "conflict" if conflict?(state)
-
-      store(paths, state, now)
-      [state, replaced]
+        store(state, now)
+        [state, replaced, now]
+      end
     end
   end
 
@@ -646,10 +702,9 @@ module UsagePlan
 
   def cmd_set(args, env)
     req = parse_set(args)
-    now = current_time
     target = paths(env)
     if req[:delete]
-      state, replaced = update(target, now, create: false) do |s|
+      state, replaced, now = update(target, create: false) do |s, _held_now|
         if req[:kind] == :tool
           s["tools"].delete(req[:tool])
         else
@@ -657,13 +712,14 @@ module UsagePlan
         end
       end
     else
-      raise Stop, "env" if target.nil?
-
-      problem = path_problem(target)
-      raise Stop, problem if problem
-
-      expires, source = decide_expiry(req[:tool], req[:until], now)
-      state, replaced = update(target, now, create: true) do |s|
+      started = current_time
+      precheck(target)
+      check_until(req[:until], started)
+      reset = read_reset(req[:tool], started)
+      # lock を取る前に一度決めて、拒むときは lock を取らずに拒む。lock を取った後に、読み直した時刻で決め直す。
+      choose_expiry(reset, req[:until], started)
+      state, replaced, now = update(target, create: true) do |s, held_now|
+        expires, source = choose_expiry(reset, req[:until], held_now)
         if req[:kind] == :tool
           s["tools"][req[:tool]] = { "mode" => req[:mode], "expires_at" => expires, "source" => source }
         else
@@ -680,8 +736,7 @@ module UsagePlan
 
   def cmd_clear(args, env)
     tools, lean = parse_clear(args)
-    now = current_time
-    state, replaced = update(paths(env), now, create: false) do |s|
+    state, replaced, now = update(paths(env), create: false) do |s, _held_now|
       tools.each { |name| s["tools"].delete(name) }
       s["lean"] = nil if lean
     end
@@ -715,4 +770,9 @@ module UsagePlan
   end
 end
 
-exit UsagePlan.run(ARGV) if $PROGRAM_NAME == __FILE__
+if $PROGRAM_NAME == __FILE__
+  # cwd に依らない (path は env の絶対 path だけを使う)。Dir.chdir の block 形は元の cwd に戻るので、元の cwd が消えていても
+  # 戻れる / に先に移る。
+  Dir.chdir("/")
+  exit UsagePlan.run(ARGV)
+end

@@ -14,7 +14,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:6f1f28288eb28b4ff6175b3159da1ce993587eba01a0c2b44489cbca5417a077
+  approved_build_id: sha256:ab32ce11e9a4f5752f7f501190ddac9acb25999a87220ff744948cba36e1ec48
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-usage-plan.rb
@@ -24,6 +24,8 @@ summary: >-
   (${XDG_STATE_HOME:-$HOME/.local/state}/agent-tools/usage-plan.json) を読み書きする script (#941)。show は期限の過ぎた
   entry を除いて 1 行の JSON を出し、有効な entry があれば exit 0、無い・読めない・形が違う・期限切れ・symlink・regular file
   でない・env の誤りは設定なしの exit 3。set と clear は、その session で user が頼んだときだけ呼び出し側が使い、期限は同じ
-  directory の personal-usage-reader が読んだ週の reset 時刻 (--until があれば早い方、7 日まで) から決める。書き込みは lock
-  の中で読み直し、検査、一時 file への書き込み、rename まで行い、symlink を辿らない。拒むときは exit 1 で file を変えない。
+  directory の personal-usage-reader が読んだ週の reset 時刻 (--until があれば早い方、7 日まで) から決め、lock を取った後の
+  時刻で決め直す。読み書きは、lstat で見た agent-tools の directory に入って device と inode を照合し、その中の相対の名前で
+  行う。書き込みは lock の中で読み直し、検査、一時 file への書き込み、rename まで行い、symlink を辿らない。拒むときは
+  exit 1 で file を変えない。
   引数の誤りは exit 2。network に触れない。

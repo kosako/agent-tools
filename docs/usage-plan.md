@@ -132,8 +132,8 @@ exit 0・1・3 では、stdout に 1 行の JSON を出します。exit 2 では
 7. `absent`: 設定 file が無い。
 
 期限ちょうど (今が `expires_at` と同じか後) は、期限を過ぎたものとします。`show` は lock を取らずに読みます (書く側が
-rename で置き換えるので、途中の内容は見えない)。書きかけの一時 file (下の「lock と書き込みの順」) は名前が違うので、
-設定として読みません。
+rename で置き換えるので、途中の内容は見えない)。読む directory は、下の「保証の範囲」のとおり固定します。
+書きかけの一時 file (下の「lock と書き込みの順」) は名前が違うので、設定として読みません。
 
 ### set
 
@@ -166,12 +166,12 @@ reset は読みません。
 | reason | いつ |
 | --- | --- |
 | `env` | 置き場を決められない |
-| `symlink` | `agent-tools` の directory、設定 file、lock file のどれかが symlink |
+| `symlink` | `agent-tools` の directory、設定 file、lock file のどれかが symlink。検査の後に directory が差し替えられた (下の「保証の範囲」) |
 | `not-regular` | `agent-tools` が directory でない、設定 file か lock file が regular file でない |
 | `unreadable` | 置き場を確かめられないか、既存の設定 file を読めない |
-| `until-past` | `--until` が今と同じか前 |
+| `until-past` | `--until` が今と同じか前 (lock を待つ間に過ぎたときを含む) |
 | `until-too-far` | `--until` が今から 7 日より先 |
-| `reset-unavailable` | reset 時刻を読めず、`--until` も無い |
+| `reset-unavailable` | reset 時刻を読めず、`--until` も無い (lock を待つ間に reset を過ぎたときを含む) |
 | `reset-too-far` | reset 時刻が今から 7 日より先で、それより早い `--until` が無い |
 | `lock` | lock file を開けない、lock を 10 秒以内に取れない、lock file が取る間に差し替えられた |
 | `conflict` | 書いた後の状態で、寄せる先の tool が節約になる (下の「食い違い」) |
@@ -205,6 +205,11 @@ reset 時刻は、その window が続く間は変わらず、window が替わ�
 5. reset 時刻で書くとき、それが今から 7 日より先なら `reset-too-far` で拒みます。書いた直後に形の違う file にしないため
    です。
 
+この判定は、lock を取る前に一度行い (拒むときは lock を取らずに拒む)、lock を取った後に、読み直した今の時刻でもう一度
+行います。reset は読み直さず、最初に読んだ値を使います。lock を待つ間 (最大 10 秒) と reset を読む間に `--until` を過ぎたら
+`until-past` で拒みます。reset を過ぎたら、上の 3 のとおり、`--until` があれば `--until` で書き (`source: user`)、無ければ
+`reset-unavailable` で拒みます。期限切れの entry を書かないためです。
+
 ## 食い違い
 
 寄せる先の tool が節約になる組 (`lean.tool` が `codex` で、`tools.codex.mode` が `save` など) は、書く時点で拒みます
@@ -219,13 +224,32 @@ reset 時刻は、その window が続く間は変わらず、window が替わ�
 2. 置き場を決め、3 つを lstat で見ます (`show` の `env`・`symlink`・`not-regular`・`unreadable` に当たれば拒む)。
 3. `set` (消す操作を除く) は、上の「期限の決め方」で期限を決めます。reset 時刻は lock の外で読みます。
 4. `agent-tools` の directory を確かめます (無ければ、消す操作では何も作らずに終わり、それ以外は 0700 で作る)。
-5. lock file を `O_NOFOLLOW` で開き (無ければ 0600 で作る)、排他の lock を最大 10 秒待って取ります。lock file は消しません。
-6. lock の中で、directory と lock file を lstat で見直します (lock file は、開いた fd と同じ inode か)。設定 file は
-   `O_NOFOLLOW` で開いて読み直し、開いた fd で regular file かを見ます。期限の過ぎた entry を除き、変更を当て、
-   食い違いを見ます。
-7. entry が残れば、書く内容を読む側と同じ検査に通し、`.usage-plan.json.tmp-<pid>-<乱数>` の一時 file に 0600 で書いて
-   rename します。残らなければ設定 file を消します。失敗したら自分の一時 file を消します。
-8. lock を離して、結果を出します。
+5. その directory に入ります (下の「保証の範囲」)。以後の lock file・設定 file・一時 file は、入った directory の中の
+   相対の名前で扱います。
+6. lock file を `O_NOFOLLOW` で開き (無ければ 0600 で作る)、排他の lock を最大 10 秒待って取ります。lock file は消しません。
+7. lock の中で、path の directory を lstat で見直し、symlink でなく入った directory と同じ device と inode かを見ます
+   (違えば `symlink`)。lock file は、開いた fd と同じ file かを見ます (違えば `lock`)。
+8. 今の時刻を読み直し、`set` は期限を決め直します (上の「期限の決め方」)。設定 file は `O_NOFOLLOW` で開いて読み直し、
+   開いた fd で regular file かを見ます。読み直した時刻で期限の過ぎた entry を除き、変更を当て、食い違いを見ます。
+9. entry が残れば、書く内容を読む側と同じ検査に通し、`.usage-plan.json.tmp-<pid>-<乱数>` の一時 file に 0600 で書いて
+   rename します。`written_at` は読み直した時刻です。残らなければ設定 file を消します。失敗したら自分の一時 file を消します。
+10. lock を離して、結果を出します。
+
+## 保証の範囲
+
+読み書きは、lstat で見た `agent-tools` の directory に `chdir` で入り、入った先の device と inode が lstat の結果と同じかを
+見てから、その中の相対の名前で行います。入った後は、`agent-tools` の path が別の directory や symlink に差し替えられても、
+cwd は見た directory のままなので、読み書きは差し替えの先に行きません。lstat と `chdir` の間に差し替えられて違う directory
+に入ったときは、`symlink` として扱います (`show` は設定なし、`set` と `clear` は拒む)。`set` と `clear` は、lock を取った後
+にも path を見直し、差し替えられていれば `symlink` で拒みます。lock を取った後の見直しより後に差し替えられたときは、
+書き込みは見た directory (今は別の path にある) に入り、path の先は変わりません。
+
+保証の外は次のとおりです。
+
+- `agent-tools` より上の階層 (`$XDG_STATE_HOME` や `$HOME/.local/state` とその上) の symlink と差し替え。上の階層の
+  symlink は辿り、検査しません。
+- 同じ user の権限で動く process が、lock を取らずに設定 file を書き換えること。
+- script の外 (worker・hook など) が設定 file を書かないこと。これは呼び出し側の規則です (上の「誰が書くか」)。
 
 途中で止まって残った一時 file は、名前が違うので設定として読みません。片付けもしません。
 
@@ -240,26 +264,26 @@ case の名前の頭に行の ID を付けています。行 25〜30 は割当�
 | --- | --- | --- |
 | 01 | file が無い | `[01]` CLI の show |
 | 02 | 形の違う file (JSON、知らない key、型、UTF-8、4 KiB、7 日、5 分、entry なし、食い違い) | `[02]` CLI の show と、library の境目 |
-| 03 | symlink、regular file でない、読めない、理由の順 | `[03]` CLI の show・set・clear |
+| 03 | symlink、regular file でない、読めない、理由の順、検査の後の directory の差し替え | `[03]` CLI の show・set・clear と library |
 | 04 | `XDG_STATE_HOME` が空、相対 path、`HOME` が空 | `[04]` CLI |
-| 05 | 期限ちょうど | `[05]` library |
+| 05 | 期限ちょうど、`written_at` は lock を取った後の時刻 | `[05]` library |
 | 06 | 有効な entry の出力 | `[06]` CLI の show |
 | 07 | 週の reset を期限にする (5h を使わない) | `[07]` CLI の set |
 | 08 | reset より早い `--until` | `[08]` CLI の set |
 | 09 | reset より遅い、同じ `--until` | `[09]` CLI と library |
 | 10 | reset を読めないときの `--until` | `[10]` CLI の set |
-| 11 | 過去か 7 日より先の `--until` | `[11]` CLI と library |
+| 11 | 過去か 7 日より先の `--until`、lock を待つ間に過ぎた `--until` | `[11]` CLI と library |
 | 12 | usage-reader が無い、失敗した | `[12]` CLI の set |
 | 13 | `available: false`、週の window が無い、ほかの tool の値 | `[13]` CLI の set |
 | 14 | 週の window が複数、時刻の形の誤り、tool の重複 | `[14]` CLI の set |
 | 15 | `stale`、古い `observed_at`、未来の `observed_at` | `[15]` CLI と library |
-| 16 | 過去か 7 日より先の reset | `[16]` CLI と library |
+| 16 | 過去か 7 日より先の reset、lock を待つ間に過ぎた reset | `[16]` CLI と library |
 | 17 | 消す操作は reset を読まない | `[17]` CLI の set |
-| 18 | 期限の過ぎた entry を除いて書く | `[18]` CLI の set |
+| 18 | 期限の過ぎた entry を除いて書く (lock を待つ間に過ぎたものも) | `[18]` CLI の set と library |
 | 19 | 寄せる先の後に節約 | `[19]` CLI の set |
 | 20 | 節約の後に寄せる先 | `[20]` CLI の set |
 | 21 | 同時の `set` | `[21]` CLI (test が lock を握る) |
-| 22 | lock file の symlink、残った一時 file | `[22]` CLI |
+| 22 | lock file の symlink、残った一時 file、検査の後の directory の差し替え | `[22]` CLI と library |
 | 23 | 最後の entry の `clear` と同時の `set` | `[23]` CLI (test が lock を握る) |
 | 24 | `near_reset` の 24 時間 | `[24]` library |
 
