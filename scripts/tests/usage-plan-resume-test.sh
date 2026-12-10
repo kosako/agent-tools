@@ -11,11 +11,13 @@
 # - 「### 4. 着手の合意を取る」の割当の要約の文: Codex を worker にする条件に、週の設定で実装を Codex に寄せているときがある。
 #   この節は段落だけなので、段落の全文で見る (段落のどこに文を足しても落とすため)。
 # - 上の 4 つの節の top-level の項目の数と、項目でない段落の全文 (節に項目や、段落で例外を足す変更を落とすため)。
+# - 上の 4 つの節の本文の全体が、項目と段落を出てくる順につないだものと一致する (どの項目にも段落にも入らない本文、
+#   たとえば空行の後に字下げして置いた子の項目を落とすため)。
 # - file の全体に `personal-usage-plan` の `set` と `clear` の command が無く、「## 実行モード (continuation gate)」は
 #   週の設定に触れない。
 # 比べ方は 1 つだけにする。空白の並び (半角の空白、改行、行頭の字下げ、tab) を 1 つの半角の空白にまとめ、前と後ろの空白を
-# 除いた全文を、期待の全文と一致で比べる。Markdown が描く形に合わせるためで、code span の中の空白を消す、ずらす、改行で分ける
-# 変更も落とす。項目は helper の items (子の項目と字下げした続きの行を含む) で、行の頭の `- ` も含めて比べる。期待の全文は、
+# 除いた全文を、期待の全文と一致で比べる。Markdown が描く形に合わせるためで、code span の中の空白を消す、ずらす、空白の
+# 無い所で改行する変更も落とす (前提は下の norm の comment)。項目は helper の items (子の項目と字下げした続きの行を含む) で、行の頭の `- ` も含めて比べる。期待の全文は、
 # この file の EXPECTED_ITEMS と EXPECTED_PLAINS に 1 か所だけ置く (折り返しの位置を変えると落ちる)。文書を単位に分ける読み方は
 # lib/markdown_units.rb が持つ (#685)。文言の検知で、振る舞いの保証ではない。
 # 引数で repo root を差し替えられる (変異での確認用)。
@@ -104,6 +106,9 @@ EXPECTED_PLAINS = {
 }.freeze
 
 # 空白の並びを 1 つの半角の空白にまとめ、前と後ろの空白を除く。
+# 比べるのは Markdown が描く形。CommonMark では、段落と項目の行頭の字下げは除かれ、改行は空白 1 つとして描かれる (code span
+# の中の改行も空白 1 つになる)。そのため、描く形が同じ書き換え (空白を改行と字下げに替える、折り返しの位置を空白の所で変える)
+# は通り、描く形が変わる書き換え (空白を消す、空白の位置をずらす、空白の無い所で改行する) は落ちる。
 norm = ->(s) { s.gsub(/\s+/, " ").strip }
 
 section = lambda do |heading|
@@ -141,6 +146,31 @@ EXPECTED_PLAINS.each do |heading, want|
     got.zip(want).each_with_index do |(have, expected), i|
       errors << "#{rel} の「#{heading}」の #{i + 1} 個目の段落の全文が、期待と違う: #{have.inspect}" if have != expected
     end
+  end
+end
+
+# 節の本文の全体 (fence の中も含む) が、項目と段落 (空白だけのものは除く) を出てくる順につないだものと、同じ正規化で一致する。
+# items は空行の後に字下げした項目を数えず、plains は項目の形の塊を除くので、どちらにも入らない本文はここで落ちる。
+# 順は、本文の中の位置で決める (種類ごとに、前の単位の後ろから探す)。
+EXPECTED_PLAINS.each_key do |heading|
+  body = section.call(heading)
+  next if body.nil?
+  placed = []
+  [MU.items(body), MU.plains(body).reject { |chunk| norm.call(chunk).empty? }].each do |units|
+    from = 0
+    units.each do |unit|
+      at = body.index(unit, from)
+      if at.nil?
+        errors << "#{rel} の「#{heading}」で、項目か段落の位置が本文の中に見つからない: #{norm.call(unit).inspect}"
+        next
+      end
+      placed << [at, unit]
+      from = at + unit.size
+    end
+  end
+  joined = placed.sort_by(&:first).map { |_, unit| norm.call(unit) }.join(" ")
+  if norm.call(body) != joined
+    errors << "#{rel} の「#{heading}」の本文に、どの項目にも段落にも入らない部分がある"
   end
 end
 
