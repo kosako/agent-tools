@@ -26,6 +26,7 @@
 # 呼び出し側は、show の exit 0 以外をどれも設定なしとして扱う。
 #
 # 期限は、同じ directory の personal-usage-reader を引数なしで起動して読んだ、その tool の週の reset 時刻から決める。
+# 時刻の比較は秒未満まで行い、秒に切り詰めるのは written_at と、そこから数える 7 日の上限だけ。
 # 書き込みは、lock を取ってから今の時刻と file を読み直し、検査、変更、一時 file への書き込み、rename までを lock の中で
 # 行う。symlink は lstat と NOFOLLOW で拒み、辿らない。読み書きは、lstat で見た agent-tools の directory に chdir で入り、
 # device と inode を照合してから、その中の相対の名前で行う (入った後に path が差し替えられても、差し替えの先に行かない)。
@@ -74,6 +75,13 @@ module UsagePlan
                       conflict invalid-result write-failed].freeze
   MODE_WORDS = { "drain" => "使い切り", "save" => "節約" }.freeze
   SCOPE_WORDS = { "all" => "全部", "simple" => "単純な作業だけ" }.freeze
+  # この script の directory の絶対 path。読み込んだ時点の cwd で決める (CLI は起動の直後に / へ移るので、相対 path で
+  # 起動されたときに後から __FILE__ を解決すると外れる)。決められなければ nil (reset を読めないものとして扱う)。
+  SCRIPT_DIR = begin
+    File.dirname(File.realpath(__FILE__)).freeze
+  rescue SystemCallError
+    nil
+  end
 
   # 引数の誤り (exit 2)。
   class Usage < StandardError; end
@@ -117,9 +125,17 @@ module UsagePlan
     Time.now
   end
 
-  # 1 回の起動で 1 回だけ読み、秒に切り詰める (書いた written_at と、比べる時刻を一致させる)。
+  # 今の時刻を読む所 (読む時点ごとに 1 回)。期限との比較には秒未満を切り捨てずに使う。秒に切り詰めるのは、written_at に
+  # 書く値 (iso8601 が秒までにする) と、そこから数える 7 日の上限 (term_limit) だけ。update の中では局所変数 now が method
+  # の now を隠すので、この名前で読む。
   def current_time
-    Time.at(now.to_i)
+    now
+  end
+
+  # 7 日の上限。書く written_at (秒に切り詰めた時刻) から数える。今から数えると、秒未満の分だけ written_at から 7 日を超えて、
+  # 書いた直後の file が読む側の検査で外れるため。
+  def term_limit(now)
+    Time.at(now.to_i) + MAX_TERM
   end
 
   # offset 付きの ISO 8601 の文字列を Time にする。形が違う、日付や時刻の値が範囲の外 (2 月 30 日など) なら nil。
@@ -372,14 +388,18 @@ module UsagePlan
 
   # ---- reset 時刻
 
+  # 同じ directory の personal-usage-reader の絶対 path。script の directory は読み込んだ時点で決めてある (SCRIPT_DIR)。
+  # 決められなかったときは nil。
   def reader_path
-    File.join(File.dirname(File.realpath(__FILE__)), READER_NAME)
+    SCRIPT_DIR && File.join(SCRIPT_DIR, READER_NAME)
   end
 
   # 同じ directory の personal-usage-reader を引数なしで起動し、tool の週の reset 時刻を [Time, 文字列] で返す。
   # 使えなければ nil。
   def read_reset(tool, now)
     reader = reader_path
+    return nil if reader.nil?
+
     out, _err, status = Open3.capture3([reader, reader], stdin_data: "", binmode: true, chdir: "/")
     return nil unless status.success?
 
@@ -419,12 +439,13 @@ module UsagePlan
     nil
   end
 
-  # --until を単独で見る。過去 (今と同じを含む) か、今から 7 日より先なら拒む。--until が無ければ nil。
+  # --until を単独で見る。過去 (今と同じを含む。秒未満まで比べる) か、7 日の上限 (term_limit) より先なら拒む。
+  # --until が無ければ nil。
   def check_until(until_text, now)
     until_time = until_text && time_of(until_text)
     return nil if until_time.nil?
     raise Stop, "until-past" if until_time <= now
-    raise Stop, "until-too-far" if until_time > now + MAX_TERM
+    raise Stop, "until-too-far" if until_time > term_limit(now)
 
     until_time
   end
@@ -442,7 +463,7 @@ module UsagePlan
     end
     reset_time, reset_text = reset
     return [until_text, "user"] if until_time && until_time < reset_time
-    raise Stop, "reset-too-far" if reset_time > now + MAX_TERM
+    raise Stop, "reset-too-far" if reset_time > term_limit(now)
 
     [reset_text, "reset"]
   end

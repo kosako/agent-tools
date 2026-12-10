@@ -472,6 +472,17 @@ expect "[07] the lean entry takes the reset of the lean tool" 0 \
   'f["lean"] == { "tool" => "claude-code", "scope" => "simple", "expires_at" => weekly.("claude-code"), "source" => "reset" } && f["tools"].keys == ["codex"] && j["lean"] == f["lean"]'
 run_plan set --tool codex --mode save
 expect "[07] a second set replaces the entry of the same tool" 0 'f["tools"]["codex"]["mode"] == "save"'
+# 相対 path で起動しても、同じ directory の reader を読む (CLI は起動の直後に / へ移るので、script の場所は先に決めておく)。
+fresh
+reader_weekly +259200 +172800
+set +e
+(cd "$deploy" && env HOME="$home" XDG_STATE_HOME="$state" ./personal-usage-plan set --tool codex --mode drain </dev/null >"$tmp/out" 2>"$tmp/err")
+rc=$?
+set -e
+out=$(cat "$tmp/out")
+err=$(cat "$tmp/err")
+expect "[07] set started with a relative path still reads the reset from the reader next to it" 0 \
+  'f["tools"]["codex"] == { "mode" => "drain", "expires_at" => weekly.("codex"), "source" => "reset" }'
 
 # ---- [08] [09] --until ---------------------------------------------------------------
 fresh
@@ -912,8 +923,8 @@ def doc(written, tools, lean = nil)
   d
 end
 
-def reader_weekly(tool, reset, observed: NOW)
-  limit = { "window" => "weekly", "resets_at" => reset.iso8601, "observed_at" => observed && observed.iso8601 }
+def reader_weekly(tool, reset, observed: NOW, digits: 0)
+  limit = { "window" => "weekly", "resets_at" => reset.iso8601(digits), "observed_at" => observed && observed.iso8601 }
   tools = [{ "tool" => tool, "available" => true, "stale" => false, "limits" => [limit] }]
   File.write(File.join(DEPLOY, "reader-out.json"), JSON.generate("tools" => tools))
   FileUtils.rm_f(File.join(DEPLOY, "reader-rc"))
@@ -1282,6 +1293,66 @@ written = JSON.parse(File.read(FILE_P))
 check("[18] an entry that expired while waiting for the lock is dropped",
       rc == 0 && written["tools"].keys == ["codex"] && j["tools"].keys == ["codex"])
 check("[05] written_at is the time read after taking the lock", Time.iso8601(written["written_at"]) == NOW + 30)
+
+# [05] [11] [16] [24] 時刻の比較は秒未満まで行う。秒に切り詰めるのは written_at と、そこから数える 7 日の上限だけ。
+# reset・--until・期限に小数の秒 (.250) を付け、今をその少し後 (.500) か少し前 (.125) に置く。
+quarter = NOW + 0.25
+fresh
+write_plan("schema" => 1, "written_at" => (NOW - 60).iso8601,
+           "tools" => { "codex" => { "mode" => "drain", "expires_at" => quarter.iso8601(3), "source" => "reset" } })
+$now = NOW + 0.125
+check("[05] an entry is active until its sub-second deadline", call("show")[0] == 0)
+$now = NOW + 0.5
+check("[05] an entry is expired just after its sub-second deadline",
+      call("show") == [3, { "status" => "none", "reason" => "expired" }])
+
+fresh
+write_plan(doc(NOW, "codex" => { "mode" => "drain", "expires_at" => (NOW + DAY + 0.25).iso8601(3), "source" => "reset" }))
+$now = NOW + 0.125
+rc, j = call("show")
+check("[24] a reset 24 hours and a fraction ahead is not near", rc == 0 && j["near_reset"] == [])
+$now = NOW + 0.5
+rc, j = call("show")
+check("[24] a reset a fraction under 24 hours ahead is near", rc == 0 && j["near_reset"] == ["codex"])
+
+fresh
+reader_weekly("codex", NOW + 3 * DAY)
+$now = NOW + 0.5
+check("[11] an --until a fraction of a second in the past is refused (until-past)",
+      call("set", "--tool", "codex", "--mode", "drain", "--until", quarter.iso8601(3)) == [1, refused("until-past")])
+$now = NOW
+result = stubbed(:acquire, advance.call(NOW + 0.5)) do
+  call("set", "--tool", "codex", "--mode", "drain", "--until", quarter.iso8601(3))
+end
+check("[11] an --until passed by a fraction of a second while waiting for the lock is refused (until-past)",
+      result == [1, refused("until-past")] && !File.exist?(FILE_P))
+
+fresh
+reader_weekly("codex", quarter, digits: 3)
+$now = NOW + 0.5
+check("[16] a reset a fraction of a second in the past is not used",
+      call("set", "--tool", "codex", "--mode", "drain") == [1, refused("reset-unavailable")])
+$now = NOW
+result = stubbed(:acquire, advance.call(NOW + 0.5)) { call("set", "--tool", "codex", "--mode", "drain") }
+check("[16] a reset passed by a fraction of a second while waiting for the lock is refused (reset-unavailable)",
+      result == [1, refused("reset-unavailable")] && !File.exist?(FILE_P))
+
+# 7 日の上限は、秒に切り詰めた written_at から数える (今の秒未満の分だけ先を受けると、書いた直後の file が外れる)。
+fresh
+reader_absent
+$now = NOW + 0.5
+check("[11] an --until a fraction past 7 days from the truncated now is refused (until-too-far)",
+      call("set", "--tool", "codex", "--mode", "drain", "--until", (NOW + 7 * DAY + 0.25).iso8601(3)) ==
+        [1, refused("until-too-far")])
+rc, = call("set", "--tool", "codex", "--mode", "drain", "--until", (NOW + 7 * DAY).iso8601)
+written = JSON.parse(File.read(FILE_P))
+check("[11] an --until exactly 7 days from the truncated now is accepted, and written_at is truncated to the second",
+      rc == 0 && written["written_at"] == NOW.iso8601 && call("show")[0] == 0)
+fresh
+reader_weekly("codex", NOW + 7 * DAY + 0.25, digits: 3)
+$now = NOW + 0.5
+check("[16] a reset a fraction past 7 days from the truncated now is refused (reset-too-far)",
+      call("set", "--tool", "codex", "--mode", "drain") == [1, refused("reset-too-far")])
 exit(@failed.zero? ? 0 : 1)
 RUBY
 

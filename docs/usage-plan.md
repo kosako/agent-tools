@@ -68,7 +68,7 @@ UTF-8 の JSON object で、4096 byte までです。
 | key | 値 |
 | --- | --- |
 | `schema` | 整数の `1` |
-| `written_at` | 書いた時刻。offset 付きの ISO 8601 |
+| `written_at` | 書いた時刻。offset 付きの ISO 8601 で、秒に切り詰める |
 | `tools` | object。key は `claude-code` と `codex` だけで、無い tool は普通 |
 | `tools.<tool>.mode` | `drain` (使い切り) か `save` (節約)。普通は entry を消して表し、file に書かない |
 | `lean` | 任意。実装の寄せる先。無ければ寄せない。在るときは object |
@@ -131,8 +131,9 @@ exit 0・1・3 では、stdout に 1 行の JSON を出します。exit 2 では
 6. `expired`: entry が、どれも期限を過ぎている。
 7. `absent`: 設定 file が無い。
 
-期限ちょうど (今が `expires_at` と同じか後) は、期限を過ぎたものとします。`show` は lock を取らずに読みます (書く側が
-rename で置き換えるので、途中の内容は見えない)。読む directory は、下の「保証の範囲」のとおり固定します。
+期限ちょうど (今が `expires_at` と同じか後) は、期限を過ぎたものとします。時刻は秒未満まで比べます (下の
+「期限の決め方」)。`show` は lock を取らずに読みます (書く側が rename で置き換えるので、途中の内容は見えない)。読む
+directory は、下の「保証の範囲」のとおり固定します。
 書きかけの一時 file (下の「lock と書き込みの順」) は名前が違うので、設定として読みません。
 
 ### set
@@ -170,9 +171,9 @@ reset は読みません。
 | `not-regular` | `agent-tools` が directory でない、設定 file か lock file が regular file でない |
 | `unreadable` | 置き場を確かめられないか、既存の設定 file を読めない |
 | `until-past` | `--until` が今と同じか前 (lock を待つ間に過ぎたときを含む) |
-| `until-too-far` | `--until` が今から 7 日より先 |
+| `until-too-far` | `--until` が 7 日の上限 (秒に切り詰めた今から 7 日) より先 |
 | `reset-unavailable` | reset 時刻を読めず、`--until` も無い (lock を待つ間に reset を過ぎたときを含む) |
-| `reset-too-far` | reset 時刻が今から 7 日より先で、それより早い `--until` が無い |
+| `reset-too-far` | reset 時刻が 7 日の上限より先で、それより早い `--until` が無い |
 | `lock` | lock file を開けない、lock を 10 秒以内に取れない、lock file が取る間に差し替えられた |
 | `conflict` | 書いた後の状態で、寄せる先の tool が節約になる (下の「食い違い」) |
 | `invalid-result` | 書く内容が、読む側の検査を通らない (既存の entry の期限が、今から 7 日より先になるときなど) |
@@ -181,7 +182,8 @@ reset は読みません。
 ## usage-reader の出力の受け方
 
 期限は、同じ directory の `personal-usage-reader` を引数なしで起動して読みます (shell を通さず、stdin は空、cwd は
-`/`)。repo の note に書かれた command は使いません。exit 0 で、stdout が次の形の JSON のときだけ値を使います。
+`/`)。script の directory は、読み込んだ時点に絶対 path で決めます (CLI は起動の直後に `/` へ移るので、相対 path で
+起動されたときも同じ directory の reader を使うため)。repo の note に書かれた command は使いません。exit 0 で、stdout が次の形の JSON のときだけ値を使います。
 
 - top-level が object で、`tools` が配列。
 - `tools[]` のうち `tool` が対象の tool の entry が、ちょうど 1 つ。
@@ -196,14 +198,18 @@ reset 時刻は、その window が続く間は変わらず、window が替わ�
 
 ## 期限の決め方
 
-1. `--until` があれば、先に単独で見ます。今と同じか前なら `until-past`、今から 7 日より先なら `until-too-far` で拒みます。
+1. `--until` があれば、先に単独で見ます。今と同じか前なら `until-past`、7 日の上限より先なら `until-too-far` で拒みます。
 2. 上の受け方で、対象の tool (`--tool` の tool か、`--lean` の寄せる先) の週の reset 時刻を読みます。
 3. 読めないとき、`--until` があればその時刻で書き (`source: user`)、無ければ `reset-unavailable` で拒みます。reset を
    推測では決めません。このときの `--until` は、その session で user が言った期限に限ります (呼び出し側が守る)。
 4. 読めたとき、`--until` が reset より前なら `--until` で書きます (`source: user`)。reset と同じか後なら、reset 時刻で
    書きます (`source: reset`)。
-5. reset 時刻で書くとき、それが今から 7 日より先なら `reset-too-far` で拒みます。書いた直後に形の違う file にしないため
+5. reset 時刻で書くとき、それが 7 日の上限より先なら `reset-too-far` で拒みます。書いた直後に形の違う file にしないため
    です。
+
+時刻は秒未満まで比べます (期限切れ、`--until` と reset が今より後か、`near_reset` の 24 時間)。秒に切り詰めるのは、
+`written_at` に書く値と、7 日の上限だけです。7 日の上限は、秒に切り詰めた今 (書く `written_at`) から 7 日です。今から
+数えると、秒未満の分だけ `written_at` から 7 日を超えて、書いた直後の file が読む側の検査で外れるためです。
 
 この判定は、lock を取る前に一度行い (拒むときは lock を取らずに拒む)、lock を取った後に、読み直した今の時刻でもう一度
 行います。reset は読み直さず、最初に読んだ値を使います。lock を待つ間 (最大 10 秒) と reset を読む間に `--until` を過ぎたら
@@ -266,18 +272,18 @@ case の名前の頭に行の ID を付けています。行 25〜30 は割当�
 | 02 | 形の違う file (JSON、知らない key、型、UTF-8、4 KiB、7 日、5 分、entry なし、食い違い) | `[02]` CLI の show と、library の境目 |
 | 03 | symlink、regular file でない、読めない、理由の順、検査の後の directory の差し替え | `[03]` CLI の show・set・clear と library |
 | 04 | `XDG_STATE_HOME` が空、相対 path、`HOME` が空 | `[04]` CLI |
-| 05 | 期限ちょうど、`written_at` は lock を取った後の時刻 | `[05]` library |
+| 05 | 期限ちょうど (秒未満を含む)、`written_at` は lock を取った後の時刻 | `[05]` library |
 | 06 | 有効な entry の出力 | `[06]` CLI の show |
-| 07 | 週の reset を期限にする (5h を使わない) | `[07]` CLI の set |
+| 07 | 週の reset を期限にする (5h を使わない)、相対 path で起動したとき | `[07]` CLI の set |
 | 08 | reset より早い `--until` | `[08]` CLI の set |
 | 09 | reset より遅い、同じ `--until` | `[09]` CLI と library |
 | 10 | reset を読めないときの `--until` | `[10]` CLI の set |
-| 11 | 過去か 7 日より先の `--until`、lock を待つ間に過ぎた `--until` | `[11]` CLI と library |
+| 11 | 過去か 7 日より先の `--until`、lock を待つ間に過ぎた `--until`、秒未満の境目 | `[11]` CLI と library |
 | 12 | usage-reader が無い、失敗した | `[12]` CLI の set |
 | 13 | `available: false`、週の window が無い、ほかの tool の値 | `[13]` CLI の set |
 | 14 | 週の window が複数、時刻の形の誤り、tool の重複 | `[14]` CLI の set |
 | 15 | `stale`、古い `observed_at`、未来の `observed_at` | `[15]` CLI と library |
-| 16 | 過去か 7 日より先の reset、lock を待つ間に過ぎた reset | `[16]` CLI と library |
+| 16 | 過去か 7 日より先の reset、lock を待つ間に過ぎた reset、秒未満の境目 | `[16]` CLI と library |
 | 17 | 消す操作は reset を読まない | `[17]` CLI の set |
 | 18 | 期限の過ぎた entry を除いて書く (lock を待つ間に過ぎたものも) | `[18]` CLI の set と library |
 | 19 | 寄せる先の後に節約 | `[19]` CLI の set |
@@ -285,7 +291,7 @@ case の名前の頭に行の ID を付けています。行 25〜30 は割当�
 | 21 | 同時の `set` | `[21]` CLI (test が lock を握る) |
 | 22 | lock file の symlink、残った一時 file、検査の後の directory の差し替え | `[22]` CLI と library |
 | 23 | 最後の entry の `clear` と同時の `set` | `[23]` CLI (test が lock を握る) |
-| 24 | `near_reset` の 24 時間 | `[24]` library |
+| 24 | `near_reset` の 24 時間 (秒未満を含む) | `[24]` library |
 
 ほかに、file と directory の権限、失敗した書き込みで file が変わらないこと、形の違う file の書き換え、`clear` の
 引数、lock の待ちの上限、書く内容の検査、この doc の理由の一覧と script の定数の一致を見ます。
