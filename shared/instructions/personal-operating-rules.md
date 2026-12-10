@@ -98,10 +98,14 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
     操作と merge」の条件を満たせば merge してよい。その仮決めに依存する次の PR は review までにし、merge は人が見てから
     にする。
   - merge すると配備になる repo では、仮決めを含む PR も review で止め、merge は人が見てからにする。配備になる repo とは、
-    merge した内容が、他の session が読む場所へ配られる repo のこと。読む場所は、agent の tool home と、この machine の
-    home directory にある設定 file。repo root の AGENTS.md・CLAUDE.md・README のどれかに、merge の後にそこへ反映する
-    手順があるか、tracked な script がそこへ書き込むなら、配備になる repo とする。agent-tools は `setup.sh` で当たる。
+    merge した内容が、ほかの session が読むものへ反映される repo のこと。ほかの session が読むものは、agent の tool home、
+    home directory の設定 file、agent が作業中に読む repo の外の設定や資産 (別の repo や server に置くものを含む)。
+    判定には 3 つを見る。repo root の AGENTS.md・CLAUDE.md・README にある merge 後の手順、repo の外へ書き込む tracked な
+    script、default branch への merge・push や release で動く workflow。このどれかが repo の外へ反映するなら、反映先が
+    ほかの session が読むものでないと分かるときを除いて、配備になる repo とする。agent-tools は `setup.sh` で当たる。
     これらの file を読めないときと、当たるかを決めきれないときも、配備になる repo として扱う。
+  - 上の 2 つで review で止めた PR は、仮決めが効き終わった後も、人が見て merge するか、merge してよいと伝えるまで
+    merge しない。
   - 仮決めが効き終わった後の最初の返答には、上の一通り終わったと伝える返答の 4 つを添え、仮決めの一覧を判断待ちと
     分けて書く。仮決めと判断待ちが合わせて 4 件以上なら、上の判断待ちの規則と同じく一覧を page にする。仮決めの各件には、
     選んだ案、ほかの案、覆すときの手間を書く。
@@ -167,8 +171,8 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   `--match-head-commit` には出力の `head:` の OID を渡し、merge の `--repo` には preflight に渡したのと同じ
   `owner/repo` を渡す。exit 1 (条件を満たさない) と exit 2 (判定できない) では merge しない。
   script が無い・動かないときも、手で確かめた結果で代えて merge せず、人に伝える。
-- 仮決めの間は、上の条件と preflight を満たした PR でも、上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は
-  merge しない (#940)。
+- 本文に仮決めの節がある PR のうち、上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を
+  満たしても merge しない。仮決めが効き終わった後も、人が見て merge するか、merge してよいと伝えるまで同じ (#940)。
 - この節、上の review コメントの standing rule、各 skill の write gate を変える PR は、人が merge する。許可の
   規則を agent が自分で広げないため。
 - merge 後の配備 (agent-tools の `setup.sh` の dry-run → `--apply` → 再 dry-run → doctor) も agent が行い、結果を報告

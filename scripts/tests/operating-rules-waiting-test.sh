@@ -94,39 +94,65 @@ run_check.call(rules, waiting, "手番を完成形の command で渡す句", "�
 run_check.call(rules, waiting, "一通り終わったと伝える返答の句", "頼まれた作業が一通り終わったと伝える返答には、終わったこと、残り、判断待ち、人の手番を添える", 2,
                ["残りや手番が無いときも、無いと書く"])
 
-# 仮決め (#940)。効く条件・対象外の session・効く期間は、仮決めを許す文を受ける。子の項目は、それぞれ項目の中で続いた文を見る
-# (bullets は字下げした子を親と分けるので、子の文が親の項目へ移ると落ちる)。
-run_check.call(rules, waiting, "仮決めを許す句", "人がその session で「仮で進めて」と明示したときは、次の範囲の判断を agent が仮に決めて進めてよい", 4,
-               ["これを仮決めと呼ぶ (#940)",
-                "常に効く規則ではなく、別の agent が brief を渡して起動した session には効かない",
-                "効くのは、頼まれた作業が終わるか、人が戻って話しかけるか、どちらか早い時点までで、もう一度頼まれたら、そこからまた効く"])
-run_check.call(rules, waiting, "仮決めしてよい範囲の句", "仮決めしてよいのは、PR 内の設計判断 (関数の分け方、docs の書き方、test の形など) と、Issue の分け方と取りかかる順番だけ", 2,
-               ["この範囲の判断は、上の規則のように 1 件ずつ聞かず、仮決めの一覧に積んで作業を続ける"])
-run_check.call(rules, waiting, "範囲外の判断の句", "範囲外の判断が出たら、その作業だけを止めて判断待ちの一覧に積み、ほかの作業を続ける", 2,
-               ["判断待ちは、人が戻ってから上の規則どおり 1 件ずつ聞く"])
-run_check.call(rules, waiting, "仮決めの対象にしないものの句", "次は仮決めの対象にしない。", 3,
-               ["下の「人に確認する操作」の一覧、public-safety の gate、review の routing の fail-closed、host の確認",
-                "割当も変えず、新しい作業単位の worker は今までどおり割当の規則 (`personal-project-operating-loop` の「割当」) で決める"])
-run_check.call(rules, waiting, "枠を大きく使う run の句", "枠を大きく使う run は起動せず、人が戻るまで待つ", 3,
-               ["多数の agent を使う workflow と、sweep の使い切りの run が当たる",
-                "週ごとの tool の使い方を「使い切り」にしていても (#941)、待つ"])
-run_check.call(rules, waiting, "revert で戻せる範囲と merge の句", "進めてよいのは、覆すときに revert の PR 1 本で戻せるところまで", 3,
-               ["仮決めを含む PR は、下の「個人 project の GitHub の操作と merge」の条件を満たせば merge してよい",
-                "その仮決めに依存する次の PR は review までにし、merge は人が見てからにする"])
-# 配備になる repo の判定は、止める文を受ける。判定できないときの扱いは判定の文の後ろに置く。
-run_check.call(rules, waiting, "配備になる repo の句", "merge すると配備になる repo では、仮決めを含む PR も review で止め、merge は人が見てからにする", 6,
-               ["配備になる repo とは、merge した内容が、他の session が読む場所へ配られる repo のこと。" \
-                "読む場所は、agent の tool home と、この machine の home directory にある設定 file",
-                "repo root の AGENTS.md・CLAUDE.md・README のどれかに、merge の後にそこへ反映する手順があるか、" \
-                "tracked な script がそこへ書き込むなら、配備になる repo とする。agent-tools は `setup.sh` で当たる",
-                "これらの file を読めないときと、当たるかを決めきれないときも、配備になる repo として扱う"])
-run_check.call(rules, waiting, "仮決めの後の返答の句", "仮決めが効き終わった後の最初の返答には、上の一通り終わったと伝える返答の 4 つを添え、仮決めの一覧を判断待ちと分けて書く", 3,
-               ["仮決めと判断待ちが合わせて 4 件以上なら、上の判断待ちの規則と同じく一覧を page にする",
-                "仮決めの各件には、選んだ案、ほかの案、覆すときの手間を書く"])
-check.call(rules, waiting, "仮決めを含む PR の本文の句", :sentences, "仮決めを含む PR の本文にも仮決めの節を置き、公開してよい内容だけを書く")
-# merge の節の側にも、仮決めで止める PR を merge しない句がある (merge の可否は、その節の条件だけで決めるため)。
-check.call(rules, "## 個人 project の GitHub の操作と merge", "仮決めの間の merge の句", :bullets,
-           "仮決めの間は、上の条件と preflight を満たした PR でも、上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は merge しない (#940)。")
+# 仮決め (#940)。仮決めの項は「待ちと判断の伝え方」の一覧の 1 つの項目 (字下げした子の項目を含む) で、ちょうど 1 つある。
+# 親の文 (効く条件・対象外の session・効く期間) は親の項目だけで、子の句は子の項目だけで探す。子の句を親の項目や
+# 別の項目へ移した変更、子を仮決めの項の外へ出した変更を通さないため (helper の items は子を含む項目、bullets は子を
+# 親と分けた項目)。それぞれ key の文から続いた文のつながりで見る。
+kari_key = "人がその session で「仮で進めて」と明示したときは、次の範囲の判断を agent が仮に決めて進めてよい"
+kari_body = section.call(rules, waiting)
+kari_item = kari_body && MU.containing(MU.items(kari_body), kari_key)
+if kari_body && kari_item.size != 1
+  errors << "#{rules} の「#{waiting}」に、仮決めの項 (#{kari_key.inspect} を含む項目) が #{kari_item.size} 個ある (1 個のはず)"
+end
+kari_parent, *kari_children = kari_item&.size == 1 ? MU.bullets(kari_item[0]) : []
+# units の中で、key を含む文から始まる n 個の文のつながりのどれかに、terms がすべてある。
+unit_check = lambda do |where, units, label, key, n, terms|
+  next if units.nil?
+  runs = MU.containing(units, key).flat_map { |u| MU.sentence_runs(u, key, n) }
+  if runs.empty?
+    errors << "#{rules} の仮決めの項の#{where}に、#{label} (#{key.inspect}) を含む文が無い"
+  elsif runs.none? { |r| MU.missing(r, terms).empty? }
+    errors << "#{rules} の仮決めの項の#{where}の#{label}の、#{key.inspect} から #{n} 文に #{MU.missing(runs[0], terms).map(&:inspect).join("、")} が無い"
+  end
+end
+parent_units = kari_parent && [kari_parent]
+child_units = kari_parent && kari_children
+unit_check.call("親の項目", parent_units, "仮決めを許す句", kari_key, 4,
+                ["これを仮決めと呼ぶ (#940)",
+                 "常に効く規則ではなく、別の agent が brief を渡して起動した session には効かない",
+                 "効くのは、頼まれた作業が終わるか、人が戻って話しかけるか、どちらか早い時点までで、もう一度頼まれたら、そこからまた効く"])
+unit_check.call("子の項目", child_units, "仮決めしてよい範囲の句", "仮決めしてよいのは、PR 内の設計判断 (関数の分け方、docs の書き方、test の形など) と、Issue の分け方と取りかかる順番だけ", 2,
+                ["この範囲の判断は、上の規則のように 1 件ずつ聞かず、仮決めの一覧に積んで作業を続ける"])
+unit_check.call("子の項目", child_units, "範囲外の判断の句", "範囲外の判断が出たら、その作業だけを止めて判断待ちの一覧に積み、ほかの作業を続ける", 2,
+                ["判断待ちは、人が戻ってから上の規則どおり 1 件ずつ聞く"])
+unit_check.call("子の項目", child_units, "仮決めの対象にしないものの句", "次は仮決めの対象にしない。", 3,
+                ["下の「人に確認する操作」の一覧、public-safety の gate、review の routing の fail-closed、host の確認",
+                 "割当も変えず、新しい作業単位の worker は今までどおり割当の規則 (`personal-project-operating-loop` の「割当」) で決める"])
+unit_check.call("子の項目", child_units, "枠を大きく使う run の句", "枠を大きく使う run は起動せず、人が戻るまで待つ", 3,
+                ["多数の agent を使う workflow と、sweep の使い切りの run が当たる",
+                 "週ごとの tool の使い方を「使い切り」にしていても (#941)、待つ"])
+unit_check.call("子の項目", child_units, "revert で戻せる範囲と merge の句", "進めてよいのは、覆すときに revert の PR 1 本で戻せるところまで", 3,
+                ["仮決めを含む PR は、下の「個人 project の GitHub の操作と merge」の条件を満たせば merge してよい",
+                 "その仮決めに依存する次の PR は review までにし、merge は人が見てからにする"])
+# 配備になる repo の判定は、止める文を受ける。見るもの、反映先の除外、判定できないときの扱いの順に続く。
+unit_check.call("子の項目", child_units, "配備になる repo の句", "merge すると配備になる repo では、仮決めを含む PR も review で止め、merge は人が見てからにする", 8,
+                ["配備になる repo とは、merge した内容が、ほかの session が読むものへ反映される repo のこと。" \
+                 "ほかの session が読むものは、agent の tool home、home directory の設定 file、agent が作業中に読む repo の外の設定や資産 (別の repo や server に置くものを含む)",
+                 "判定には 3 つを見る。repo root の AGENTS.md・CLAUDE.md・README にある merge 後の手順、repo の外へ書き込む tracked な script、" \
+                 "default branch への merge・push や release で動く workflow。" \
+                 "このどれかが repo の外へ反映するなら、反映先がほかの session が読むものでないと分かるときを除いて、配備になる repo とする。" \
+                 "agent-tools は `setup.sh` で当たる。" \
+                 "これらの file を読めないときと、当たるかを決めきれないときも、配備になる repo として扱う"])
+unit_check.call("子の項目", child_units, "止めた PR を終わった後も止める句", "上の 2 つで review で止めた PR は、仮決めが効き終わった後も、人が見て merge するか、merge してよいと伝えるまで merge しない。", 1, [])
+unit_check.call("子の項目", child_units, "仮決めの後の返答の句", "仮決めが効き終わった後の最初の返答には、上の一通り終わったと伝える返答の 4 つを添え、仮決めの一覧を判断待ちと分けて書く", 3,
+                ["仮決めと判断待ちが合わせて 4 件以上なら、上の判断待ちの規則と同じく一覧を page にする",
+                 "仮決めの各件には、選んだ案、ほかの案、覆すときの手間を書く"])
+unit_check.call("子の項目", child_units, "仮決めを含む PR の本文の句", "仮決めを含む PR の本文にも仮決めの節を置き、公開してよい内容だけを書く。", 1, [])
+# merge の節の側にも、仮決めで止める PR を、効き終わった後も人が見るまで merge しない句がある (merge の可否は、その節の
+# 条件だけで決めるため)。
+run_check.call(rules, "## 個人 project の GitHub の操作と merge", "仮決めで止める PR の merge の句",
+               "本文に仮決めの節がある PR のうち、上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を満たしても merge しない。", 2,
+               ["仮決めが効き終わった後も、人が見て merge するか、merge してよいと伝えるまで同じ (#940)。"])
 
 # 別の repo に及ぶ作業は、Issue を立てるところまで (#937)。例外、起票の規則、現在地の文は、受け持ちの文を受ける。
 # 人の明示の例外は、Issue までの文の直後に固定する (起票の規則の後ろへ移すと、例外のかかる範囲が変わるため)。
