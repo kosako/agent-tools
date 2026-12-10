@@ -207,6 +207,19 @@ scheduled_interval() { # $1=key  $2=n (1 から)  $3=START または NEXT。親�
     printf("%.2f", next_at[3].to_f - source[2].to_f)
   ' -- "$tmp/stub/parent.log" "$1" "$2" "$3"
 }
+# key の n 回目の終わりから n+1 回目の起動までの秒を、親が保存した時刻で測る (once_finished の時刻と、serve が起動に使った
+# 時刻)。子の exec と scheduling の遅れを含まない。下限で予定より早く起こさないことを、上限 (予定 + 0.6 秒) で予定より
+# 遅く起こさないことを見る。上限に入るのは serve の loop の遅れだけ。
+gap_finish_start() { # $1=key  $2=n (1 から)
+  ruby -e '
+    key, n = ARGV[1], ARGV[2].to_i
+    rows = File.readlines(ARGV[0]).map(&:split).select { |row| row[0] == key }
+    finished = rows.select { |row| row[1] == "NEXT" }[n - 1]
+    started = rows.select { |row| row[1] == "START" }[n]
+    abort "no data" unless finished && started
+    printf("%.2f", started[2].to_f - finished[2].to_f)
+  ' -- "$tmp/stub/parent.log" "$1" "$2"
+}
 between() { # $1=値  $2=下限  $3=上限  $4=説明
   ruby -e 'v, lo, hi = ARGV[0..2].map(&:to_f); abort "#{ARGV[3]}: #{v} is not in [#{lo}, #{hi})" unless v >= lo && v < hi' -- "$1" "$2" "$3" "$4" ||
     fail "$4"
@@ -295,54 +308,70 @@ between "$(gap_end_start kosako_a 2)" 0 1 "S02: no extra wait after a long enoug
 reset kosako/a
 plan kosako_a "0.1 0"
 plan cleanup "0.05 0"
+[ -z "${CI_RUNNER_TEST_DELAY_S01:-}" ] || printf '%s\n' "$CI_RUNNER_TEST_DELAY_S01" > "$tmp/stub/delay-kosako_a-1"
 start_serve
 wait_count kosako_a START 3 S01
 stop_serve S01
-between "$(gap_end_start kosako_a 1)" 0.9 1.6 "S01: a quick exit 0 waits like a failure"
-between "$(gap_end_start kosako_a 2)" 1.9 2.6 "S01: the wait doubles"
+between "$(scheduled_interval kosako_a 1 NEXT)" 0.99 1.01 "S01: a quick exit 0 waits like a failure"
+between "$(scheduled_interval kosako_a 2 NEXT)" 1.99 2.01 "S01: the wait doubles"
+between "$(gap_finish_start kosako_a 1)" 0.99 1.6 "S01: the next once starts when the wait ends"
+between "$(gap_finish_start kosako_a 2)" 1.99 2.6 "S01: the third once starts when the doubled wait ends"
 
 # S03・S08・S09: exit 1 は倍 (1・2・4)、上限 4 秒、20 秒以上でない exit 0 では戻さない。長い exit 0 で 0 に戻す
 reset kosako/a
 plan kosako_a "0.1 1" "0.1 1" "0.1 1" "0.1 1" "1.5 0" "0.1 1" "300 0"
 plan cleanup "0.05 0"
+[ -z "${CI_RUNNER_TEST_DELAY_S03:-}" ] || printf '%s\n' "$CI_RUNNER_TEST_DELAY_S03" > "$tmp/stub/delay-kosako_a-1"
 start_serve
 wait_count kosako_a START 7 S03
 stop_serve S03
-between "$(gap_end_start kosako_a 1)" 0.9 1.6 "S03: first failure wait"
-between "$(gap_end_start kosako_a 2)" 1.9 2.6 "S03: the wait doubles"
-between "$(gap_end_start kosako_a 3)" 3.9 4.6 "S03: the wait doubles again"
-between "$(gap_end_start kosako_a 4)" 3.9 4.6 "S08: the wait is capped"
-between "$(gap_end_start kosako_a 6)" 0.9 1.6 "S09: a long exit 0 resets the failures"
+between "$(scheduled_interval kosako_a 1 NEXT)" 0.99 1.01 "S03: first failure wait"
+between "$(scheduled_interval kosako_a 2 NEXT)" 1.99 2.01 "S03: the wait doubles"
+between "$(scheduled_interval kosako_a 3 NEXT)" 3.99 4.01 "S03: the wait doubles again"
+between "$(scheduled_interval kosako_a 4 NEXT)" 3.99 4.01 "S08: the wait is capped"
+between "$(scheduled_interval kosako_a 6 NEXT)" 0.99 1.01 "S09: a long exit 0 resets the failures"
+between "$(gap_finish_start kosako_a 1)" 0.99 1.6 "S03: the second once starts when the first wait ends"
+between "$(gap_finish_start kosako_a 2)" 1.99 2.6 "S03: the third once starts when the doubled wait ends"
+between "$(gap_finish_start kosako_a 3)" 3.99 4.6 "S03: the fourth once starts when the wait ends"
+between "$(gap_finish_start kosako_a 4)" 3.99 4.6 "S08: the fifth once starts when the capped wait ends"
+between "$(gap_finish_start kosako_a 6)" 0.99 1.6 "S09: the seventh once starts when the reset wait ends"
 out_has "once が exit 1 で終わりました" S03
 
 # S04: signal で終わった子は失敗 (exitstatus の nil を exit 0 と読まない)。QUICK より長く動かし、exit 0 なら待たない形にする
 reset kosako/a
 plan kosako_a "1.5 kill" "300 0"
 plan cleanup "0.05 0"
+[ -z "${CI_RUNNER_TEST_DELAY_S04:-}" ] || printf '%s\n' "$CI_RUNNER_TEST_DELAY_S04" > "$tmp/stub/delay-kosako_a-1"
 start_serve
 wait_count kosako_a START 2 S04
 stop_serve S04
-between "$(gap_end_start kosako_a 1)" 0.9 1.6 "S04: a signaled child is a failure"
+between "$(scheduled_interval kosako_a 1 NEXT)" 0.99 1.01 "S04: a signaled child is a failure"
+between "$(gap_finish_start kosako_a 1)" 0.99 1.6 "S04: the next once starts when the wait ends"
 out_has "once が signal (KILL) で終わりました" S04
 
 # S05: 表に無い code (exit 4) は失敗
 reset kosako/a
 plan kosako_a "1.5 4" "300 0"
 plan cleanup "0.05 0"
+[ -z "${CI_RUNNER_TEST_DELAY_S05:-}" ] || printf '%s\n' "$CI_RUNNER_TEST_DELAY_S05" > "$tmp/stub/delay-kosako_a-1"
 start_serve
 wait_count kosako_a START 2 S05
 stop_serve S05
-between "$(gap_end_start kosako_a 1)" 0.9 1.6 "S05: an unknown code is a failure"
+between "$(scheduled_interval kosako_a 1 NEXT)" 0.99 1.01 "S05: an unknown code is a failure"
+between "$(gap_finish_start kosako_a 1)" 0.99 1.6 "S05: the next once starts when the wait ends"
 
 # S06: exit 2 は 3 秒 (CONFIG_RETRY) の後に起こし直す。倍にしない。repo は外さない
 reset kosako/a
 plan kosako_a "0.1 2" "0.1 2" "300 0"
 plan cleanup "0.05 0"
+[ -z "${CI_RUNNER_TEST_DELAY_S06:-}" ] || printf '%s\n' "$CI_RUNNER_TEST_DELAY_S06" > "$tmp/stub/delay-kosako_a-1"
 start_serve
 wait_count kosako_a START 3 S06
 stop_serve S06
-between "$(gap_end_start kosako_a 1)" 2.9 3.6 "S06: exit 2 waits CONFIG_RETRY"
-between "$(gap_end_start kosako_a 2)" 2.9 3.6 "S06: exit 2 does not double"
+between "$(scheduled_interval kosako_a 1 NEXT)" 2.99 3.01 "S06: exit 2 waits CONFIG_RETRY"
+between "$(scheduled_interval kosako_a 2 NEXT)" 2.99 3.01 "S06: exit 2 does not double"
+between "$(gap_finish_start kosako_a 1)" 2.99 3.6 "S06: the second once starts when CONFIG_RETRY ends"
+between "$(gap_finish_start kosako_a 2)" 2.99 3.6 "S06: the third once starts when CONFIG_RETRY ends"
 
 # S07: exit 3 は 0.5 秒 (BUSY_RETRY)。失敗の倍を使わない
 reset kosako/a
