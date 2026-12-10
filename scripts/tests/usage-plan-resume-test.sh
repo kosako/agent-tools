@@ -1,17 +1,21 @@
 #!/bin/sh
 # 週の設定 (#941) を、resume の現在地に 1 行添える句を検査する。personal-resume-project の SKILL.md で、次を固定する。
-# - 「## 副作用と組み合わせ」: status-only の read-only の宣言に、`personal-usage-plan show` で週の設定を読むことが入っている。
-# - 「### 2. 直近の状況を集める」: 週の設定を読む項目。読む command と、exit 0 のときだけ `summary` を使うこと、`set` と
-#   `clear` を呼ばずに status-only でも読むこと、exit 0 以外と script が無い・起動できないときは何も足さず、質問にせず、
-#   作業を止めないこと、段の意味と効く範囲の正本を参照すること。
-# - 「### 3. 現在地をまとめて提示する」: exit 0 のときだけ `summary` の 1 行を添えること、読めないときは何も足さず質問にも
-#   しないこと、着手の authorization と割当の決定に使わないこと、session の中のユーザーの指示が優先すること、使い切りでも
-#   何も起動せず、使い切る run の提案もしないこと。
+# - 「## 副作用と組み合わせ」の副作用の項目: status-only の read-only の宣言に、`personal-usage-plan show` で週の設定を
+#   読むことが入っている。
+# - 「### 2. 直近の状況を集める」の週の設定の項目: 読む command、exit 0 のときだけ `summary` を使うこと、`set` と `clear` を
+#   呼ばずに status-only でも読むこと、exit 0 以外と script が無い・起動できないときは何も足さず、質問にせず、作業を止めない
+#   こと、段の意味と効く範囲の正本の参照。
+# - 「### 3. 現在地をまとめて提示する」の週の設定の項目: exit 0 のときだけ `summary` の 1 行を添えること、読めないときは何も
+#   足さず質問にもしないこと、着手の authorization と割当の決定に使わないこと、session の中のユーザーの指示が優先すること、
+#   使い切りでも何も起動せず、使い切る run の提案もしないこと。
+# - 「### 4. 着手の合意を取る」の割当の要約の文: Codex を worker にする条件に、週の設定で実装を Codex に寄せているときがある。
+# - 上の 3 つの節の top-level の項目の数 (項目の追加・分割・削除を捕まえる)。
 # - file の全体に `personal-usage-plan` の `set` と `clear` の command が無く、「## 実行モード (continuation gate)」は
 #   週の設定に触れない。
-# 句は、key の文から続いた文のつながりを、key を含む項目 (helper の bullets。子の項目は親と分ける) の中だけで見る。
-# 項目と節の 2 と 3 は、句ごとに文の全体で照合する (文の前後に条件や否定を足した変更を通さないため)。文書を単位に分ける
-# 読み方は lib/markdown_units.rb が持つ (#685)。文言の検知で、振る舞いの保証ではない。
+# 項目は、helper の items (子の項目と字下げした続きの行を含む) の全文を、行の頭の `- ` を外し、空白と改行を除いて、この file
+# の期待の全文と一致で比べる (項目の末尾や文の頭に条件を足した変更、文の順の入れ替え、子の項目の追加を通さないため)。手順 4 の
+# 文は、括弧の中に「。」があるので、key の文から 2 文のつながり (helper の sentence_runs) を、期待の全文と一致で比べる。文書を
+# 単位に分ける読み方は lib/markdown_units.rb が持つ (#685)。文言の検知で、振る舞いの保証ではない。
 # 引数で repo root を差し替えられる (変異での確認用)。
 set -eu
 
@@ -25,63 +29,78 @@ MU = MarkdownUnits
 rel = "shared/skills/personal-resume-project/SKILL.md"
 text = File.read(File.join(root, rel), encoding: "UTF-8")
 
+EFFECTS = "## 副作用と組み合わせ"
+COLLECT = "### 2. 直近の状況を集める"
+SHOW = "### 3. 現在地をまとめて提示する"
+START = "### 4. 着手の合意を取る"
+GATE = "## 実行モード (continuation gate)"
+
+# 節ごとの top-level の項目の数。
+ITEM_COUNTS = { EFFECTS => 2, COLLECT => 6, SHOW => 6 }.freeze
+
+# 期待の全文。行の頭の `- ` を外した形で書き、比べるときは空白と改行を除く。
+EXPECTED_ITEMS = [
+  [EFFECTS, "副作用の項目", "副作用: status-only では read-only",
+   "副作用: status-only では read-only (packet の一覧と herdr の状態の読み取り、品質ループの宣言があるかの読み取り、" \
+   "`personal-usage-plan show` で週の設定を読むことを含む)。continuation / new-work も明示された scope に限り、" \
+   "外部 knowledge write は別 authorization を要する。"],
+  [COLLECT, "週の設定を読む項目", "週の設定 (#941) も読みます。",
+   "週の設定 (#941) も読みます。配備済みの `personal-usage-plan show` (`<tool home>/agent-tools/scripts/`) を起動し、" \
+   "exit 0 のときだけ、stdout に出た JSON の `summary` を使います。読み取りだけで `set` と `clear` は呼ばないので、" \
+   "status-only でも行います。exit 0 以外 (exit 3 の設定なしを含む) と、script が無い・起動できないときは、何も足さずに" \
+   "次へ進みます (質問にせず、作業を止めない)。段の意味と効く範囲の正本は、`personal-project-operating-loop` の「割当」と" \
+   "`docs/usage-plan.md` です。"],
+  [SHOW, "週の設定の 1 行の項目", "週の設定は、手順 2 で `show` が exit 0 だったときだけ",
+   "週の設定は、手順 2 で `show` が exit 0 だったときだけ、`summary` の 1 行を添える。exit 0 以外のときと、script が" \
+   "無い・起動できないときは何も足さず、質問にもしない。この 1 行は現在地の表示で、着手の authorization にも、割当の" \
+   "決定にも使わない (割当は `personal-project-operating-loop` の「割当」が決める)。表示した設定と、その session で" \
+   "ユーザーが出した指示が食い違うときは、ユーザーの指示に従う。使い切りの tool があっても、ここでは何も起動せず、" \
+   "枠を使い切る run を回すかの提案もしない (提案は、割当の規則のとおり作業の区切りで行う)。"],
+].freeze
+
+# 手順 4 の割当の要約の文。括弧の中に「。」があるので、key の文から 2 文のつながりで比べる。
+START_KEY = "new-work で別の agent に worker を割り当てる場面"
+START_EXPECTED =
+  "new-work で別の agent に worker を割り当てる場面 (委譲) が生じたときも、`personal-project-operating-loop` の「割当」" \
+  "(実装の既定は Claude、Codex の worker は人の明示、Claude の枠の枯渇、週の設定で実装を Codex に寄せているときのどれか。" \
+  "残量は枯渇の確認にだけ使う) に従います。"
+
 section = lambda do |heading|
   body = MU.section(text, heading)
   errors << "#{rel} に「#{heading}」の節が無い" if body.nil?
   body
 end
 
-# 節の項目 (行の頭の `- ` を外した形) のうち、key を含む文から始まる n 個の文のつながりのどれかに、sentences がすべて
-# 文の全体としてある。つながりと文は、頭に「。」を付けて比べる (文の頭に条件を足した変更も通さない)。
-whole_check = lambda do |heading, label, key, n, sentences|
+# 項目の全文 (行の頭の `- ` を外し、空白と改行を除いた形)。
+whole = ->(item) { MU.squash(item.sub(/\A[ \t]*-[ \t]+/, "")) }
+
+ITEM_COUNTS.each do |heading, want|
   body = section.call(heading)
   next if body.nil?
-  units = MU.bullets(body).map { |b| b.sub(/\A[ \t]*-[ \t]+/, "") }
-  runs = MU.containing(units, key).flat_map { |u| MU.sentence_runs(u, key, n) }.map { |r| "。#{r}" }
-  want = sentences.map { |s| "。#{s}" }
-  if runs.empty?
-    errors << "#{rel} の「#{heading}」に、#{label} (#{key.inspect}) を含む文が無い"
-  elsif runs.none? { |r| MU.missing(r, want).empty? }
-    errors << "#{rel} の「#{heading}」の#{label}の、#{key.inspect} から #{n} 文に、文の全体として " \
-              "#{MU.missing(runs[0], want).map { |s| s.delete_prefix("。").inspect }.join("、")} が無い"
+  got = MU.items(body).size
+  errors << "#{rel} の「#{heading}」の top-level の項目が #{got} 個ある (#{want} 個のはず)" if got != want
+end
+
+EXPECTED_ITEMS.each do |heading, label, key, expected|
+  body = section.call(heading)
+  next if body.nil?
+  hits = MU.containing(MU.items(body), key)
+  if hits.size != 1
+    errors << "#{rel} の「#{heading}」に、#{label} (#{key.inspect} を含む項目) が #{hits.size} 個ある (1 個のはず)"
+  elsif whole.call(hits[0]) != MU.squash(expected)
+    errors << "#{rel} の「#{heading}」の#{label}の全文が、期待と違う: #{whole.call(hits[0]).inspect}"
   end
 end
 
-# 副作用の宣言: status-only の read-only の括弧の中に、週の設定を読むことがある。
-effects = "## 副作用と組み合わせ"
-body = section.call(effects)
-if body
-  clause = "副作用: status-only では read-only (packet の一覧と herdr の状態の読み取り、品質ループの宣言があるかの読み取り、" \
-           "`personal-usage-plan show` で週の設定を読むことを含む)。"
-  if MU.containing(MU.bullets(body), clause).empty?
-    errors << "#{rel} の「#{effects}」の status-only の宣言に、#{clause.inspect} が無い"
+start = section.call(START)
+if start
+  runs = MU.containing(MU.paragraphs(start), START_KEY).flat_map { |p| MU.sentence_runs(p, START_KEY, 2) }
+  if runs.size != 1
+    errors << "#{rel} の「#{START}」に、割当の要約の文 (#{START_KEY.inspect} を含む文) が #{runs.size} 個ある (1 個のはず)"
+  elsif runs[0] != MU.squash(START_EXPECTED)
+    errors << "#{rel} の「#{START}」の割当の要約の文が、期待と違う: #{runs[0].inspect}"
   end
 end
-
-# 手順 2: 読む command、exit 0 のときだけ使うこと、書かないこと、読めないときは今までどおりなこと、正本の参照。
-collect_key = "週の設定 (#941) も読みます。"
-whole_check.call("### 2. 直近の状況を集める", "週の設定を読む項目", collect_key, 5, [
-  collect_key,
-  "配備済みの `personal-usage-plan show` (`<tool home>/agent-tools/scripts/`) を起動し、" \
-  "exit 0 のときだけ、stdout に出た JSON の `summary` を使います。",
-  "読み取りだけで `set` と `clear` は呼ばないので、status-only でも行います。",
-  "exit 0 以外 (exit 3 の設定なしを含む) と、script が無い・起動できないときは、何も足さずに次へ進みます" \
-  " (質問にせず、作業を止めない)。",
-  "段の意味と効く範囲の正本は、`personal-project-operating-loop` の「割当」と `docs/usage-plan.md` です。",
-])
-
-# 手順 3: exit 0 のときだけ添える、読めないときは足さない、authorization と割当に使わない、ユーザーの指示が優先、
-# 使い切りでも起動も提案もしない。
-show_key = "週の設定は、手順 2 で `show` が exit 0 だったときだけ、`summary` の 1 行を添える。"
-whole_check.call("### 3. 現在地をまとめて提示する", "週の設定の 1 行の項目", show_key, 5, [
-  show_key,
-  "exit 0 以外のときと、script が無い・起動できないときは何も足さず、質問にもしない。",
-  "この 1 行は現在地の表示で、着手の authorization にも、割当の決定にも使わない" \
-  " (割当は `personal-project-operating-loop` の「割当」が決める)。",
-  "表示した設定と、その session でユーザーが出した指示が食い違うときは、ユーザーの指示に従う。",
-  "使い切りの tool があっても、ここでは何も起動せず、枠を使い切る run を回すかの提案もしない" \
-  " (提案は、割当の規則のとおり作業の区切りで行う)。",
-])
 
 # 書かない: file のどこにも、週の設定を書く command が無い。
 if text.match?(/personal-usage-plan[ \t\n]+(set|clear)\b/)
@@ -89,11 +108,10 @@ if text.match?(/personal-usage-plan[ \t\n]+(set|clear)\b/)
 end
 
 # 実行モード (continuation gate) は週の設定に触れない (着手の authorization に使わないため)。
-gate = "## 実行モード (continuation gate)"
-gate_body = section.call(gate)
+gate_body = section.call(GATE)
 if gate_body
   ["週の設定", "usage-plan"].each do |word|
-    errors << "#{rel} の「#{gate}」に、#{word.inspect} がある" if MU.squash(gate_body).include?(word)
+    errors << "#{rel} の「#{GATE}」に、#{word.inspect} がある" if MU.squash(gate_body).include?(word)
   end
 end
 
