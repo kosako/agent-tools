@@ -499,14 +499,16 @@ browser_use  beta  false}"
     exit "${FAKE_RC_FEATURES:-0}" ;;
   exec*)
     cat > /dev/null
-    # FAKE_CODEX_EVENTS があれば、その file の event を出し、孫の process (pid を FAKE_CODEX_CHILD_PID に書く) を
-    # 残して FAKE_CODEX_SLEEP 秒待ち、FAKE_CODEX_RC で終わる (#302 の打ち切りの確かめ)。
+    # FAKE_CODEX_EVENTS があれば、孫の process (pid を FAKE_CODEX_CHILD_PID に書く) を残してから、その file の event を
+    # 出し、FAKE_CODEX_SLEEP 秒待ち、FAKE_CODEX_RC で終わる (#302 の打ち切りの確かめ)。孫は event より先に起こす。
+    # event を出した後に起こすと、probe が印の行で group を止めたときに pid の file がまだ書かれておらず、孫の検査が
+    # 誤って落ちる (#955)。
     if [ -n "${FAKE_CODEX_EVENTS:-}" ]; then
-      cat "$FAKE_CODEX_EVENTS"
       if [ -n "${FAKE_CODEX_CHILD_PID:-}" ]; then
         sleep 60 &
         echo $! > "$FAKE_CODEX_CHILD_PID"
       fi
+      cat "$FAKE_CODEX_EVENTS"
       [ -z "${FAKE_CODEX_SLEEP:-}" ] || sleep "$FAKE_CODEX_SLEEP"
       # FAKE_CODEX_EVENTS_AFTER があれば、待った後にその event を出す (止める形と最後まで流す形を分ける確かめ。#802)
       [ -z "${FAKE_CODEX_EVENTS_AFTER:-}" ] || cat "$FAKE_CODEX_EVENTS_AFTER"
