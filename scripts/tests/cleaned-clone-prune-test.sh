@@ -3,7 +3,7 @@
 # directory) を作り、期待値の表 (docs/cleaned-clone-prune.md の E01〜E30) の行ごとに、その行を見る case を置く。表に無い決めごと
 # (device の違い、lstat できない entry、--days の両端など) は X の行として同じ docs に載せる。時刻は script を library として
 # 読み込み、CleanedClonePrune.now を差し替えて固定する (now = 2026-12-10 12:00:00 UTC)。判定の後・削除の前の差し替え (E29) は、
-# test の driver が remove_candidate を差し替えて差し込む。network access なし。
+# test の driver が remove_candidate などを差し替えて差し込む。network access なし。
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -67,9 +67,18 @@ module Swap
         end
       end
       File.singleton_class.prepend(hook)
+    when "swap-clones-moved"
+      Swap.move_clones(clones, outside)
     else
       abort "driver: unknown swap #{kind}"
     end
+  end
+
+  # <clones dir> を同じ親の moved-clones へ移し、元の path に target への symlink を置く。target が moved-clones なら、
+  # 同じ置き場 (.cleaned と entry の inode は変わらない) を symlink 越しに指す。
+  def self.move_clones(clones, target)
+    File.rename(clones, File.join(File.dirname(clones), "moved-clones"))
+    File.symlink(target, clones)
   end
 end
 
@@ -102,15 +111,38 @@ when "none"
 when /\Aswap-/
   swapped = false
   hook = Module.new do
-    define_method(:remove_candidate) do |cleaned, cleaned_stat, entry|
+    define_method(:remove_candidate) do |place, entry|
       if !swapped && entry.name == seam_entry.b
         swapped = true
-        Swap.run(seam, cleaned, entry.name, seam_outside, entry.stat)
+        Swap.run(seam, place.cleaned, entry.name, seam_outside, entry.stat)
       end
-      super(cleaned, cleaned_stat, entry)
+      super(place, entry)
     end
   end
   CleanedClonePrune.singleton_class.prepend(hook)
+when "clones-before-cleaned"
+  # <clones dir> の最初の lstat の後、.cleaned の検査の前に、置き場を symlink に差し替える。
+  hook = Module.new do
+    define_method(:check_cleaned) do |clones, cleaned|
+      Swap.move_clones(clones, seam_outside)
+      super(clones, cleaned)
+    end
+  end
+  CleanedClonePrune.singleton_class.prepend(hook)
+when "clones-during-list"
+  # .cleaned の一覧を読んだ直後に、置き場を symlink に差し替える。
+  swapped = false
+  hook = Module.new do
+    define_method(:children) do |path, *rest|
+      names = super(path, *rest)
+      if !swapped && File.basename(path) == ".cleaned"
+        swapped = true
+        Swap.move_clones(File.dirname(path), seam_outside)
+      end
+      names
+    end
+  end
+  Dir.singleton_class.prepend(hook)
 when "list-swap"
   # .cleaned の一覧を読んだ直後に、.cleaned を別の directory に差し替える。
   swapped = false
@@ -514,6 +546,36 @@ expect_out "E29 continue after a swap" 1 \
   "deleted: $OLD2 (15 日)" \
   "prune: applied (消した 1、残した 0、失敗 1)"
 must_be_gone "E29 continue after a swap" "$cleaned/$OLD2"
+
+# <clones dir> の最初の lstat の後、.cleaned の検査の前に、置き場を別の置き場への symlink に差し替える (review の must の場面)
+fresh
+mkentry "$OLD"
+mkdir -p "$root/other-clones/.cleaned/$OLD"
+printf 'other\n' > "$root/other-clones/.cleaned/$OLD/file"
+run_seam clones-before-cleaned - "$root/other-clones" --apply "$clones"
+expect_out "E29 clones dir to another place before the .cleaned check" 1 \
+  "prune: stopped (<clones dir> が .cleaned の検査の間に差し替わった)"
+must_exist "E29 clones dir to another place before the .cleaned check" "$root/other-clones/.cleaned/$OLD/file"
+must_exist "E29 clones dir to another place before the .cleaned check" "$root/moved-clones/.cleaned/$OLD/file"
+
+# 列挙の直後に、置き場を移して元の path に symlink を置く (.cleaned と entry の inode は変わらないので、置き場の照合だけが気づく)
+fresh
+mkentry "$OLD"
+run_seam clones-during-list - "$root/moved-clones" --apply "$clones"
+expect_out "E29 clones dir moved during listing" 1 "prune: stopped (<clones dir> が列挙の間に差し替わった)"
+must_exist "E29 clones dir moved during listing" "$root/moved-clones/.cleaned/$OLD/file"
+
+# 消す直前に、置き場を移して元の path に symlink を置く。残りの entry も同じ照合で failed になる
+fresh
+mkentry "$OLD"
+mkentry "$OLD2"
+run_seam swap-clones-moved "$OLD" "$root/moved-clones" --apply "$clones"
+expect_out "E29 clones dir moved before deletion" 1 \
+  "failed: $OLD (<clones dir> が判定の後に差し替わった)" \
+  "failed: $OLD2 (<clones dir> が判定の後に差し替わった)" \
+  "prune: applied (消した 0、残した 0、失敗 2)"
+must_exist "E29 clones dir moved before deletion" "$root/moved-clones/.cleaned/$OLD/file"
+must_exist "E29 clones dir moved before deletion" "$root/moved-clones/.cleaned/$OLD2/file"
 
 # ---- E30: 途中で消せなくても戻さず、failed にして残りを続ける ----------------------------------------
 if [ "$is_root" = no ]; then

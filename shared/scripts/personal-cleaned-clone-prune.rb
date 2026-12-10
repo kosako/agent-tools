@@ -23,23 +23,29 @@
 # 5. lstat できない、symlink、directory でない、device が `.cleaned` と違う (mount point) なら残す。
 # 6. ここまで通ったものだけを消す候補にする。
 #
+# <clones dir> の device と inode は、最初の lstat で控える。`.cleaned` の検査の後と、`.cleaned` の列挙の後に、<clones dir> を lstat し
+# 直し、同じ device と inode の、symlink でない directory でなければ、何も消さずに止まる (exit 1)。置き場を別の場所への symlink に
+# 差し替えると、差し替え先の `.cleaned` と entry を控えてしまうため。
+#
 # `.cleaned` が無ければ消すものは無い (exit 0)。`.cleaned` が symlink か directory でない、lstat できない、<clones dir> の一覧に
 # `.cleaned` という名前がそのまま無い (大文字小文字だけ違う名前に当たった)、列挙できない、列挙の間に差し替わったときは、何も消さずに
 # 止まる (exit 1)。全部の entry を列挙して判定し終えてから消し始める。
 #
 # 既定は dry-run で何も消さない。`--apply` のときだけ、走った時点でもう一度判定した候補を消す (dry-run の一覧は使わない)。消す直前に、
-# `.cleaned` と entry の両方が、判定のときと同じ device と inode の、symlink でない directory であることを見る。違えば消さずに
-# failed にする。消すのは `FileUtils.remove_entry_secure` で、中の symlink は辿らずに link として消す。途中で失敗しても戻さず、その
-# entry を failed にして残りを続ける。次の実行では、残った entry を名前と種類からもう一度判定する。
+# <clones dir>・`.cleaned`・entry のどれもが、控えたときと同じ device と inode の、symlink でない directory であることを、この順に
+# 見る。違えば消さずに failed にし、残りの entry も同じ照合を通してから続ける (置き場が差し替わったままなら、残りも failed になる)。
+# 消すのは `FileUtils.remove_entry_secure` で、中の symlink は辿らずに link として消す。途中で失敗しても戻さず、その entry を
+# failed にして残りを続ける。次の実行では、残った entry を名前と種類からもう一度判定する。
 #
 # 境界: 使うのは directory の列挙、lstat、unlink、rmdir だけ。clone の中で git も shell も実行せず、file の中身を読まず、chdir もしない
 # (personal-codex-worker の後始末と同じ。worker が書き換えうる `.git` や設定を読ませない)。例外は `.cleaned` が誰でも書ける
 # directory のとき。sticky bit つきなら、remove_entry_secure が消す前に entry の中の directory の owner と mode を自分に変え、entry を
 # 開いて同じものかを確かめる。sticky bit が無ければ ArgumentError で消さずに failed にする。
 #
-# 強度ラベル (偽らない): device と inode の照合で、判定の後の明らかな差し替えを拒む。Ruby の標準では `*at` の system call を
-# 使えないので、照合と削除の間に別の process が path を差し替える競合は完全には防げない。退避先に同時に書き込む process が
-# 無いこと (worker は終わり、clone は退避済み) を前提にする。entry の中のより深い mount point は見ない。時計が正しいことも前提にする。
+# 強度ラベル (偽らない): <clones dir>・`.cleaned`・entry の device と inode の照合で、判定の間と後の明らかな差し替えを拒む。
+# Ruby の標準では `*at` の system call を使えないので、照合と削除の間に別の process が path を差し替える競合は完全には防げない。
+# 置き場に同時に書き込む process が無いこと (worker は終わり、clone は退避済み) を前提にする。entry の中のより深い mount point は
+# 見ない。時計が正しいことも前提にする。
 #
 # 出力 (stdout、1 entry 1 行): dry-run は `would-delete: <名前> (<経った日数> 日)` か `keep: <名前> (<理由>)`、`--apply` は
 # `deleted: <名前> (<経った日数> 日)`・`keep: …`・`failed: <名前> (<理由>)`。最後の行は `prune: dry-run (消す候補 N、残す M)` か
@@ -47,7 +53,7 @@
 # 1 行だけを出す (exit 2 のときは stderr に usage を 1 行)。名前が UTF-8 として読めないか、表示できない文字・`"`・`\` を含む
 # ときは `String#dump` の形で出す。経った日数は、経った秒を 86,400 で割って切り捨てる。理由に path は載せない。
 #
-# exit: 0 = 終わった (消すものが無いときを含む) / 1 = `.cleaned` の検査で止まった、または消せない entry があった /
+# exit: 0 = 終わった (消すものが無いときを含む) / 1 = <clones dir> か `.cleaned` の検査で止まった、または消せない entry があった /
 # 2 = 引数の誤り。
 
 require "fileutils"
@@ -77,11 +83,13 @@ module CleanedClonePrune
 
   # 引数の誤り (exit 2)。
   class Usage < StandardError; end
-  # `.cleaned` の検査で止まる (exit 1)。
+  # <clones dir> か `.cleaned` の検査で止まる (exit 1)。
   class Stop < StandardError; end
 
   # 判定の結果。verdict は :delete か :keep。stat は消す候補の判定に使った lstat。
   Entry = Struct.new(:name, :verdict, :reason, :days, :stat)
+  # 置き場の path と、控えた lstat。cleaned_stat は `.cleaned` が無ければ nil。
+  Place = Struct.new(:clones, :clones_stat, :cleaned, :cleaned_stat)
 
   module_function
 
@@ -93,16 +101,14 @@ module CleanedClonePrune
   def main(argv, out: $stdout, err: $stderr)
     started = now
     options = parse_args(argv.map(&:b))
-    clones = check_clones_dir(options[:dir])
+    clones, clones_stat = check_clones_dir(options[:dir])
     cleaned = File.join(clones, CLEANED)
     cleaned_stat = check_cleaned(clones, cleaned)
-    entries = []
-    unless cleaned_stat.nil?
-      entries = list_cleaned(cleaned, cleaned_stat).map do |name|
-        classify(cleaned, cleaned_stat, name, started, options[:days])
-      end
-    end
-    options[:apply] ? apply(cleaned, cleaned_stat, entries, out) : report(entries, out)
+    raise Stop, "<clones dir> が .cleaned の検査の間に差し替わった" unless same_dir?(clones, clones_stat)
+
+    place = Place.new(clones, clones_stat, cleaned, cleaned_stat)
+    entries = cleaned_stat.nil? ? [] : judge(place, started, options[:days])
+    options[:apply] ? apply(place, entries, out) : report(entries, out)
   rescue Usage => e
     out.puts "prune: stopped (引数の誤り: #{e.message})"
     err.puts USAGE
@@ -151,17 +157,27 @@ module CleanedClonePrune
 
     base = parts.last
     raise Usage, "<clones dir> の名前が <名前>-clones の形でない" unless base.end_with?(SUFFIX) && base.length > SUFFIX.length
-    raise Usage, "<clones dir> が symlink でない directory でない" unless real_dir?(dir)
-    raise Usage, "<clones dir> から -clones を除いた main worktree が symlink でない directory でない" unless real_dir?(dir.delete_suffix(SUFFIX))
+    stat = dir_stat(dir)
+    raise Usage, "<clones dir> が symlink でない directory でない" if stat.nil?
+    raise Usage, "<clones dir> から -clones を除いた main worktree が symlink でない directory でない" if dir_stat(dir.delete_suffix(SUFFIX)).nil?
 
-    dir
+    [dir, stat]
   end
 
-  # lstat で directory (symlink は directory にならない)。確かめられなければ false。
-  def real_dir?(path)
-    File.lstat(path).directory?
+  # lstat が directory (symlink は directory にならない) ならその stat、違うか確かめられなければ nil。
+  def dir_stat(path)
+    stat = File.lstat(path)
+    stat.directory? ? stat : nil
   rescue SystemCallError
-    false
+    nil
+  end
+
+  # `.cleaned` の直下の名前を列挙し、<clones dir> が列挙の間に差し替わっていないことを見てから、entry を 1 つずつ判定する。
+  def judge(place, started, days)
+    names = list_cleaned(place.cleaned, place.cleaned_stat)
+    raise Stop, "<clones dir> が列挙の間に差し替わった" unless same_dir?(place.clones, place.clones_stat)
+
+    names.map { |name| classify(place.cleaned, place.cleaned_stat, name, started, days) }
   end
 
   # `.cleaned` の lstat。無ければ nil。
@@ -255,7 +271,7 @@ module CleanedClonePrune
     EXIT_OK
   end
 
-  def apply(cleaned, cleaned_stat, entries, out)
+  def apply(place, entries, out)
     deleted = 0
     kept = 0
     failed = 0
@@ -263,7 +279,7 @@ module CleanedClonePrune
       if entry.verdict == :keep
         out.puts "keep: #{display(entry.name)} (#{entry.reason})"
         kept += 1
-      elsif (reason = remove_candidate(cleaned, cleaned_stat, entry))
+      elsif (reason = remove_candidate(place, entry))
         out.puts "failed: #{display(entry.name)} (#{reason})"
         failed += 1
       else
@@ -275,12 +291,13 @@ module CleanedClonePrune
     failed.zero? ? EXIT_OK : EXIT_STOPPED
   end
 
-  # 消す直前に、`.cleaned` と entry が判定のときと同じ device と inode の、symlink でない directory であることを見てから消す。
-  # 消せたら nil、消さなかった・消せなかったら理由を返す。
-  def remove_candidate(cleaned, cleaned_stat, entry)
-    return ".cleaned が判定の後に差し替わった" unless same_dir?(cleaned, cleaned_stat)
+  # 消す直前に、<clones dir>・`.cleaned`・entry が控えたときと同じ device と inode の、symlink でない directory であることを、
+  # この順に見てから消す。消せたら nil、消さなかった・消せなかったら理由を返す。
+  def remove_candidate(place, entry)
+    return "<clones dir> が判定の後に差し替わった" unless same_dir?(place.clones, place.clones_stat)
+    return ".cleaned が判定の後に差し替わった" unless same_dir?(place.cleaned, place.cleaned_stat)
 
-    path = File.join(cleaned, entry.name)
+    path = File.join(place.cleaned, entry.name)
     return "判定の後に差し替わった" unless same_dir?(path, entry.stat)
 
     FileUtils.remove_entry_secure(path)

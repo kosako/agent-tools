@@ -14,7 +14,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:ab427f78768ffbfdfc3612b1ebf2913d3d17564b1ba24c0660f7b6dcabe7a0b1
+  approved_build_id: sha256:1e55d271960c5dbdec136e5fca0ab9910159ca1e68ce2c7b5fda9da44119493f
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-cleaned-clone-prune.rb

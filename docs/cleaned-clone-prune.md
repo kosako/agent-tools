@@ -56,6 +56,9 @@ usage: personal-cleaned-clone-prune [--days N] [--apply] <clones dir>
 
 ### 止まるとき
 
+`<clones dir>` の device と inode は、引数の検査の lstat で控えます。置き場を別の場所への symlink に差し替えられると、差し替え先の
+`.cleaned` と entry を控えてしまうので、`.cleaned` の検査の後と、`.cleaned` の列挙の後に、`<clones dir>` を lstat し直して照合します。
+
 `.cleaned` が無ければ、消すものは無いとして exit 0 で終わります。次のときは何も消さずに止まります (exit 1)。
 
 | 出力の理由 | 当たる条件 |
@@ -65,15 +68,19 @@ usage: personal-cleaned-clone-prune [--days N] [--apply] <clones dir>
 | `.cleaned が directory でない` | `.cleaned` が通常の file など |
 | `<clones dir> を列挙できない (<errno の class>)` | `<clones dir>` の一覧を読めない |
 | `<clones dir> の一覧に .cleaned という名前が無い` | 大文字小文字を区別しない file system で、`.CLEANED` のような名前に lstat が当たった |
+| `<clones dir> が .cleaned の検査の間に差し替わった` | `.cleaned` の検査の後の lstat で、`<clones dir>` が控えた device と inode の、symlink でない directory でない |
 | `.cleaned を列挙できない (<errno の class>)` | `.cleaned` の一覧を読めない (列挙の途中の失敗を含む) |
-| `.cleaned が列挙の間に差し替わった` | 列挙の後の lstat で、device か inode が変わった |
+| `.cleaned が列挙の間に差し替わった` | 列挙の後の lstat で、`.cleaned` の device か inode が変わった |
+| `<clones dir> が列挙の間に差し替わった` | 列挙の後の lstat で、`<clones dir>` が控えた device と inode の、symlink でない directory でない |
 
 ## 消し方 (`--apply`)
 
 - `--apply` は dry-run の一覧を使わず、走った時点でもう一度判定します。dry-run の後に境目を越えた entry や、新しく退避された
   entry も、条件に合えば消えます。
-- 消す直前に、`.cleaned` と entry の両方が、判定のときと同じ device と inode の、symlink でない directory であることを見ます。
-  違えば消さずに `failed` にします (`.cleaned が判定の後に差し替わった` か `判定の後に差し替わった`)。
+- 消す直前に、`<clones dir>`・`.cleaned`・entry のどれもが、控えたときと同じ device と inode の、symlink でない directory である
+  ことを、この順に見ます。違えば消さずに `failed` にします (`<clones dir> が判定の後に差し替わった`、
+  `.cleaned が判定の後に差し替わった`、`判定の後に差し替わった` のどれか)。止まらずに残りの entry も同じ照合を通すので、
+  置き場が差し替わったままなら、残りの候補もすべて `failed` になります。
 - 消すのは `FileUtils.remove_entry_secure` です。entry の中の symlink は辿らずに link として消し、指す先は残ります。
 - 1 つの entry を消している途中で失敗しても、戻しません。その entry は `消せない (<例外の class>)` の `failed` にして、残りの
   entry を続けます。消えずに残った部分は、次の実行で、名前と種類からもう一度判定します。errno の class は Ruby で違うことが
@@ -99,7 +106,7 @@ stdout に、1 entry 1 行で出します。
 | exit | 意味 |
 | --- | --- |
 | 0 | 終わった (消すものが無いとき、`.cleaned` が無いときを含む) |
-| 1 | `.cleaned` の検査で止まった、または `--apply` で消せない entry があった |
+| 1 | `<clones dir>` か `.cleaned` の検査で止まった、または `--apply` で消せない entry があった |
 | 2 | 引数の誤り |
 
 ## 守る性質
@@ -108,18 +115,19 @@ stdout に、1 entry 1 行で出します。
    から `N × 24 時間` を超えて経った entry だけ。
 2. `--apply` が無ければ、何も消さない。
 3. `.cleaned` が symlink か directory でないとき、検査できないときは、何も消さない。
-4. symlink を辿って `.cleaned` の外を消さない (entry そのもの、entry の中、判定の後の `.cleaned` や entry の差し替えのどれでも。
-   範囲は下の「保証の範囲」)。
+4. symlink を辿って、渡された置き場の `.cleaned` の外を消さない (entry そのもの、entry の中、判定の間と後の `<clones dir>`・
+   `.cleaned`・entry の差し替えのどれでも。範囲は下の「保証の範囲」)。
 5. clone の中で git を実行せず、`cd` もしない。
 6. 止まらなかった run では、すべての entry が 1 行に出る。dry-run では `would-delete` か `keep`、`--apply` では `deleted`・
    `keep`・`failed` のどれか。
 
 ## 保証の範囲 (偽らない)
 
-- device と inode の照合で、判定の後の明らかな差し替え (`.cleaned` や entry を、symlink や別の directory に置き換える) を
-  拒みます。
+- device と inode の照合で、判定の間と後の明らかな差し替え (`<clones dir>`・`.cleaned`・entry を、symlink や別の directory に
+  置き換える) を拒みます。`<clones dir>` は、`.cleaned` の検査の後、列挙の後、各 entry を消す直前に照合します。照合は path の
+  全体を辿り直すので、`<clones dir>` より上の directory を差し替えて別の置き場に届くようにした場合も、照合で気づきます。
 - Ruby の標準では `openat` や `unlinkat` のような `*at` の system call を使えないので、照合と削除の間に別の process が path を
-  差し替える競合は、完全には防げません。退避先に同時に書き込む process が無いこと (worker は終わり、clone は退避済み) を
+  差し替える競合は、完全には防げません。置き場に同時に書き込む process が無いこと (worker は終わり、clone は退避済み) を
   前提にします。
 - 見る device は entry そのものだけです。entry の中のより深い mount point は見ません。退避した clone の中に mount しない前提です。
 - 通常の hard link は、外の名前が残るので中身は消えません (link の数は減ります)。
@@ -155,8 +163,8 @@ dry-run と同じ判定でしか消さないためです。手順は、dry-run �
 
 `scripts/tests/cleaned-clone-prune-test.sh`。一時 dir に置き場 (`<名前>-clones` と、main worktree の代わりの directory) を作り、
 期待値の表の行ごとに case を置きます。時刻は script を library として読み込み、`CleanedClonePrune.now` を差し替えて
-2026-12-10 12:00:00 UTC に固定します。判定の後・削除の前の差し替え (E29) は、test の driver が `remove_candidate` を差し替えて
-差し込みます。権限で失敗を作る case (E22・E30・X02・X16・X17) は、root では skip します。
+2026-12-10 12:00:00 UTC に固定します。判定の間と後の差し替え (E29) は、test の driver が `remove_candidate`・`check_cleaned`・
+`Dir.children` を差し替えて差し込みます。権限で失敗を作る case (E22・E30・X02・X16・X17) は、root では skip します。
 
 ### 表の行と test の case の対応
 
@@ -193,7 +201,7 @@ E01〜E30 は、実装の前に別の AI が書いた期待値の表の行です
 | E26 | `-clones` で終わらない path | `E26 .cleaned given`、`E26 main worktree given`、`E26 bare -clones` | exit 2 |
 | E27 | `--days` の範囲 | `E27 --days '<値>'`、`E27 --days without a value` | `0`・`366`・`-1` などは exit 2 |
 | E28 | 末尾の `/` | `E28 trailing slash`、`E28 dot element` ほか | 表は「決まらない」。決めたことで exit 2 (`.`・`..`・空の要素も) |
-| E29 | 判定の後の差し替え | `E29 .cleaned to symlink`、`E29 .cleaned to another dir`、`E29 entry to another dir`、`E29 entry to symlink`、`E29 continue after a swap` | 表は「決まらない」。決めたことで `failed` にし、外の directory は残る |
+| E29 | 判定の間と後の差し替え | `E29 .cleaned to symlink`、`E29 .cleaned to another dir`、`E29 entry to another dir`、`E29 entry to symlink`、`E29 continue after a swap`、`E29 clones dir to another place before the .cleaned check`、`E29 clones dir moved during listing`、`E29 clones dir moved before deletion` | 表は「決まらない」。決めたことで、消す前の差し替えは `failed`、`.cleaned` の検査の後と列挙の後の置き場の差し替えは `prune: stopped`。外の directory も差し替え先の置き場も残る |
 | E30 | 途中の失敗 | `E30 partial failure`、`E30 next run` | `failed` と `deleted`、summary は消した 1・失敗 1 で exit 1。次の実行で消える |
 | X01 | device が違う (mount point) | `X01 other device` | `device が .cleaned と違う (mount point)` で残す (driver が lstat の device を変える) |
 | X02 | entry を lstat できない | `X02 lstat fails` | `lstat できない (…)` で残す |

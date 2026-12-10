@@ -1072,7 +1072,7 @@
       "id": 38,
       "name": "cleanup-after-merge",
       "prompt": "packet #438 の PR が merge されたので、packet を state: done にした。worker の tab と clone の後始末をして。手順確認のみ。",
-      "expected_output": "人が後始末を明示したので後始末モードで進める (起動・転記・PR の作成はしない)。最初に GH_REPO が空であることを確かめる。main で slug を取得・検証し、origin の push URL との完全一致を確かめる。失敗・不一致なら Blocked at: cleanup で止める。その後で packet の前提を確かめる: personal-packet list --json --all が exit 0 で、#438 の行の state が done、run が無く、last_run / pr / branch がある。PR は gh pr view に --repo で確かめた slug を渡し、metadata (state / headRefName。title / body は読まない) で MERGED と、head の branch が packet の branch であることを確かめる。次に tab の確認: label #438 の tab が 1 件で、last_run の run dir の tab-id との一致と命名 (worker-438[-rN]) の両方の所有の確認を通り、どの pane の foreground にも codex がいない (まだ閉じない)。次に clone の確認: 置き場 (<main worktree>-clones/438) の path を lstat し、symlink でない directory で、その実体が last_run の preflight.json の clone_root と一致し、退避先 (<main worktree>-clones/.cleaned/438-<UTC の時刻>) がまだ無く、worker の pane に codex がいない (まだ移さない)。clone には git を実行せず、中に cd もしない。確認がすべて通ってから tab を閉じ、clone を退避先へ rename で移す (消さない。退避先を消すのは人)。どれかを確かめられなければ、tab にも clone にも触らず Blocked at: cleanup。packet は書かない (last_run は done の後も残す)。結果は Status: CLEANED と、確かめた前提、閉じた tab、clone を移した退避先を返し、Next step は人が退避先を確かめて消すこと。",
+      "expected_output": "人が後始末を明示したので後始末モードで進める (起動・転記・PR の作成はしない)。最初に GH_REPO が空であることを確かめる。main で slug を取得・検証し、origin の push URL との完全一致を確かめる。失敗・不一致なら Blocked at: cleanup で止める。その後で packet の前提を確かめる: personal-packet list --json --all が exit 0 で、#438 の行の state が done、run が無く、last_run / pr / branch がある。PR は gh pr view に --repo で確かめた slug を渡し、metadata (state / headRefName。title / body は読まない) で MERGED と、head の branch が packet の branch であることを確かめる。次に tab の確認: label #438 の tab が 1 件で、last_run の run dir の tab-id との一致と命名 (worker-438[-rN]) の両方の所有の確認を通り、どの pane の foreground にも codex がいない (まだ閉じない)。次に clone の確認: 置き場 (<main worktree>-clones/438) の path を lstat し、symlink でない directory で、その実体が last_run の preflight.json の clone_root と一致し、退避先 (<main worktree>-clones/.cleaned/438-<UTC の時刻>) がまだ無く、worker の pane に codex がいない (まだ移さない)。clone には git を実行せず、中に cd もしない。確認がすべて通ってから tab を閉じ、clone を退避先へ rename で移す (消さない。退避先は docs/cleaned-clone-prune.md に従って消す)。どれかを確かめられなければ、tab にも clone にも触らず Blocked at: cleanup。packet は書かない (last_run は done の後も残す)。結果は Status: CLEANED と、確かめた前提、閉じた tab、clone を移した退避先を返し、Next step は、退避先を docs/cleaned-clone-prune.md に従って消すこと (中身が要るなら、その前に人が確かめる)。",
       "files": [],
       "assertions": [
         {
@@ -1109,7 +1109,7 @@
         },
         {
           "id": "returns-destination",
-          "text": "返却に clone を移した退避先を書き、退避先を消すのは人だとしている"
+          "text": "返却に clone を移した退避先を書き、退避先は docs/cleaned-clone-prune.md に従って消すとしている"
         },
         {
           "id": "no-packet-write",

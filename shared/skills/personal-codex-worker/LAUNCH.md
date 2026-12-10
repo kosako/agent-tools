@@ -241,7 +241,8 @@ gh の command ごとに向く repo が分かれうるため、自分で env を
 
 worker の tab を閉じ、clone を退避先へ移すのは、PR が merge されて packet が `done` になった後に、人が後始末を
 明示したときだけです (`SKILL.md` の「モード」と §9。時点は `SKILL.md` §3)。`blocked` の間と RUNNING の間は、
-調べられるように残します。packet は書きません。clone は消しません (退避先を消すのは人)。
+調べられるように残します。packet は書きません。clone は消しません (退避先を消す時期と、消す script を走らせる者は
+`docs/cleaned-clone-prune.md`)。
 
 順番は「前提 (done・merge) → tab の確認 → clone の確認 → すべて通ったら tab を閉じる → clone を退避先へ移す」
 です。確認の段では何も閉じず移しません。どれか 1 つでも確かめられなければ、tab にも clone にも触らず
@@ -384,7 +385,7 @@ fi
   失敗して元が残ることを実測した)。確認と rename の間に空の directory が移動先に作られた場合だけは、その空の
   directory と置き換わる (失われる中身は無い)。
 - honest-label: 消さないので、退避で失われるものは無い (commit、reflog、stash、index、未 commit の変更、ignored な
-  file はすべて退避先に残る)。そのため、未回収の commit や未 commit の変更の確認はしない。disk は人が退避先を
+  file はすべて退避先に残る)。そのため、未回収の commit や未 commit の変更の確認はしない。disk は退避先を
   消すまで空かない。退避先の clone の `.git` は worker が書き換えうるので、人が中で git を実行する前に中身を
   確かめる。確認から rename までの間の差し替え (同じ user の権限による TOCTOU) は防がない (packet の `check` と
   同じ立場)。
