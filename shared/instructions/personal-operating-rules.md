@@ -82,6 +82,30 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
 - 人に merge を頼んだ PR は、配備済みの `personal-pr-merge-wait` (`<tool home>/agent-tools/scripts/`) で merge を待ち、
   merge を確かめたら後片付けに進む。人が「merge した」と伝えに来るのを待たない。手順は `personal-project-operating-loop` の
   「人が merge する PR を待つ」(#675)。
+- 人がその session で「仮で進めて」と明示したときは、次の範囲の判断を agent が仮に決めて進めてよい。これを仮決めと
+  呼ぶ (#940)。常に効く規則ではなく、別の agent が brief を渡して起動した session には効かない。効くのは、頼まれた
+  作業が終わるか、人が戻って話しかけるか、どちらか早い時点までで、もう一度頼まれたら、そこからまた効く。
+  - 仮決めしてよいのは、PR 内の設計判断 (関数の分け方、docs の書き方、test の形など) と、Issue の分け方と取りかかる
+    順番だけ。この範囲の判断は、上の規則のように 1 件ずつ聞かず、仮決めの一覧に積んで作業を続ける。
+  - 範囲外の判断が出たら、その作業だけを止めて判断待ちの一覧に積み、ほかの作業を続ける。判断待ちは、人が戻ってから
+    上の規則どおり 1 件ずつ聞く。
+  - 次は仮決めの対象にしない。下の「人に確認する操作」の一覧、public-safety の gate、review の routing の fail-closed、
+    host の確認。割当も変えず、新しい作業単位の worker は今までどおり割当の規則 (`personal-project-operating-loop` の
+    「割当」) で決める。
+  - 枠を大きく使う run は起動せず、人が戻るまで待つ。多数の agent を使う workflow と、sweep の使い切りの run が当たる。
+    週ごとの tool の使い方を「使い切り」にしていても (#941)、待つ。
+  - 進めてよいのは、覆すときに revert の PR 1 本で戻せるところまで。仮決めを含む PR は、下の「個人 project の GitHub の
+    操作と merge」の条件を満たせば merge してよい。その仮決めに依存する次の PR は review までにし、merge は人が見てから
+    にする。
+  - merge すると配備になる repo では、仮決めを含む PR も review で止め、merge は人が見てからにする。配備になる repo とは、
+    merge した内容が、他の session が読む場所へ配られる repo のこと。読む場所は、agent の tool home と、この machine の
+    home directory にある設定 file。repo root の AGENTS.md・CLAUDE.md・README のどれかに、merge の後にそこへ反映する
+    手順があるか、tracked な script がそこへ書き込むなら、配備になる repo とする。agent-tools は `setup.sh` で当たる。
+    これらの file を読めないときと、当たるかを決めきれないときも、配備になる repo として扱う。
+  - 仮決めが効き終わった後の最初の返答には、上の一通り終わったと伝える返答の 4 つを添え、仮決めの一覧を判断待ちと
+    分けて書く。仮決めと判断待ちが合わせて 4 件以上なら、上の判断待ちの規則と同じく一覧を page にする。仮決めの各件には、
+    選んだ案、ほかの案、覆すときの手間を書く。
+  - 仮決めを含む PR の本文にも仮決めの節を置き、公開してよい内容だけを書く。
 
 ## AI エージェント間のコードレビュー (相互レビュー)
 
@@ -143,6 +167,8 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   `--match-head-commit` には出力の `head:` の OID を渡し、merge の `--repo` には preflight に渡したのと同じ
   `owner/repo` を渡す。exit 1 (条件を満たさない) と exit 2 (判定できない) では merge しない。
   script が無い・動かないときも、手で確かめた結果で代えて merge せず、人に伝える。
+- 仮決めの間は、上の条件と preflight を満たした PR でも、上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は
+  merge しない (#940)。
 - この節、上の review コメントの standing rule、各 skill の write gate を変える PR は、人が merge する。許可の
   規則を agent が自分で広げないため。
 - merge 後の配備 (agent-tools の `setup.sh` の dry-run → `--apply` → 再 dry-run → doctor) も agent が行い、結果を報告
