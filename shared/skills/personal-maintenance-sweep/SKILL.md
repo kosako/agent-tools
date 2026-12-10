@@ -14,7 +14,8 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
 
 - 副作用: 監査と反証は read-only で、repo の file を書き換えない。repo の設定は `personal-repo-baseline --check` で
   読むだけで、直さない (手順 0b)。CI の workflow と run の記録は `personal-ci-check` で読むだけ (手順 3 の `ci` の
-  単位)。参照元の pin の後の更新は `personal-upstream-pin-check` で読むだけ (手順 3 の `upstream` の単位)。issues モードでは GitHub に書く (所見の
+  単位)。参照元の pin の後の更新は `personal-upstream-pin-check` で読むだけ (手順 3 の `upstream` の単位)。
+  週の設定は `personal-usage-plan show` で読むだけで、書かない (手順 2)。issues モードでは GitHub に書く (所見の
   Issue の作成、追跡 Issue の作成と本文の更新とコメント、label の作成)。fix モードではさらに、run dir の下の
   linked worktree で docs を直し、branch を push し、PR を作り、review の依頼 / 結果 / follow-up をコメントする
   (`FIX.md`。コメントは personal-review-request の write gate の範囲だけ。merge と配備は sweep の外で、運用 instruction の「個人 project の GitHub の操作と merge」に従う)。書く本文と公開する差分は先に public-safety の gate に通す。local の state と
@@ -197,7 +198,8 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
 - 判定は次の順に当てる: 設定が不正なら開始しない → 有効な 5h の値が開始の条件に満たない tool があれば
   開始しない → 読めない値 (読み取り口が無い・失敗した・古い・従量課金) があれば規模を広げない (依頼の範囲、無ければ
   最小のプリセット) → 使える量 (週の残り − 床 − reset までの日数 × 1 日分の通常使用量) が監査役と検証役の
-  両方に収まる、いちばん大きいプリセットを選ぶ。
+  両方に収まる、いちばん大きいプリセットを選ぶ。最後の段では、依頼の範囲が無く、判定に入れる tool のどれかが
+  週の設定で節約なら、small までにする。
 - 選んだ規模と理由を local の state に残す。残量の数字は local にだけ書き、public な場所に書かない。
 - 使い切りの run では、プリセットと上の判定の代わりに、[BUDGET.md](BUDGET.md) の「使い切りのモード」の判定の順番と
   wave の単位の数で決める。台帳 (観点 × 領域の組と、割り当ての順番) もここで決めて state に残す。

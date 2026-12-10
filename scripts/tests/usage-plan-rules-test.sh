@@ -75,9 +75,10 @@ else
                  ["範囲が `simple` なら、下の単純な作業の 3 条件をすべて満たすと orchestrator が判定した作業単位だけにし、迷ったら寄せない",
                   "`all` は判断の要る実装も含む広い寄せ方",
                   "寄せる先が Claude なら、規則 3 の既定と同じ"])
-  run_check.call(where, items, "段が決めることの句", "tool ごとの段 (`drain` = 使い切り、`save` = 節約) が決めるのは、省ける使い方をするかだけ", 5,
+  run_check.call(where, items, "段が決めることの句", "tool ごとの段 (`drain` = 使い切り、`save` = 節約) が決めるのは、省ける使い方をするかだけ", 6,
                  ["Claude の節約では、多数の agent を使う workflow と、追加の subagent の review を控える",
                   "Codex の節約では、grill の事前相談、Codex の worker、Codex に頼む期待値の表を控える",
+                  "sweep を通常の予算で回すときは、動かす tool のどちらかが節約なら、small より大きいプリセットを選ばない (sweep の使い切りのモードは変えない)",
                   "cross-review はどちらでも続ける",
                   "使い切りでは、省ける使い方を控えず、作業の区切りで `show` の `near_reset` にその tool があれば、枠を使い切る run を回すかを session ごとに 1 回だけ提案する"])
   # 行 25・29: 規則 1・2、cross-review、write gate、今ある起動の条件を変えない。使い切りの提案も起動の根拠にしない。
