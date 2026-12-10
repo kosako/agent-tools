@@ -203,6 +203,8 @@ assert(git(MAIN, "rev-parse", "refs/heads/#{name}") == head, "branch imported in
 assert(git_events.include?(["-C", MAIN, "fetch", "--no-tags", "--", CLONE, "refs/heads/#{name}:refs/heads/#{name}"]), "fetch uses explicit unforced refspec")
 assert(check_events.map(&:first) == %w[personal-ja-style-check personal-public-safety-gate personal-public-safety-gate gh gh gh personal-work-marker-check], "gate and destination order")
 assert(check_events.grep(Array).select { |e| e.first == "personal-public-safety-gate" }.map(&:last) == %w[--paths --stdin], "path gate precedes content gate")
+# 題名と本文は「題名、空行、本文」で渡すので、1 行目を題名として見る (#947)。
+assert(check_events.find { |e| e.first == "personal-ja-style-check" } == %w[personal-ja-style-check --stdin --json --title-line], "style check sees the first line as the title")
 assert(File.file?(File.join(RUN, "snapshot-verify.txt")), "snapshot diagnostic retained")
 # Review state and several NUL-delimited records, including multiple coauthors.
 head = commit("二つ目\n\nCo-Authored-By: Human <human@example.invalid>\n#{TRAILER}")

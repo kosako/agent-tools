@@ -320,7 +320,7 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
 - 起票の直前に、その所見の fingerprint と起票する意図を state の `filing` に保存する。Issue の番号を得たら、
   同じ更新で `filing` から除き、番号と fingerprint を `filed` に書く。再開時に印が残っていれば、
   `RECORD.md` の手順で既存の Issue を照合してから起票する。
-- 本文の形は [RECORD.md](RECORD.md)。投稿の前に `personal-ja-style-check` (指摘だけ。直すか理由を持つ) と public-safety の
+- 本文の形は [RECORD.md](RECORD.md)。投稿の前に `personal-ja-style-check --title-line` (指摘だけ。直すか理由を持つ) と public-safety の
   gate に通し、gate を通らなければ投稿しない。
 - label を付ける。「論点なし」の印が付いた所見には、本文に no-contention の marker を書く ([RECORD.md](RECORD.md))。
 - 使い切りの run では、起票は終わりの処理で、すべての batch を回収してから行う。上限は一言の指定、無ければ `issue_cap`
@@ -341,7 +341,7 @@ AI を使わない `upstream` の単位 (観点 `upstream` × 領域 `.github/up
   直す。累積差分に `diff --check`、repo の gate、壊れた参照の検査を当て、累積差分と `base` 以降の各 commit の差分と全
   commit の message と PR の題名・本文を public-safety の gate に通してから push と PR (`base` から直線の履歴であることを
   先に確かめ、merge commit があれば止める。review の修正で commit を足したら、追加の push の前にやり直す)。commit の
-  message と PR の題名・本文は、書いたら先に `personal-ja-style-check` に通す (指摘だけ。直すか理由を持つ。#556)。git の
+  message と PR の題名・本文は、書いたら先に `personal-ja-style-check --title-line` に通す (指摘だけ。直すか理由を持つ。#556)。git の
   command は cwd の `HEAD` ではなく branch の ref を基準にし、作業ツリーを読む検査は worktree で
   走らせる。check-injection の exit 3 は、`base` の結果と比べて branch にだけある finding の行 (行番号を含む) が
   無ければ続行する。
