@@ -80,10 +80,37 @@ round、停止からの再開)、status の確認、継続の作業では割当�
    数字の閾値は置かない。Claude だけが外れたら Codex を worker にしてよい (`personal-codex-worker`)。
    Codex だけが外れたら Claude のまま。両方とも外れていれば、reset を待つか人が担当する。
 3. **既定**: 1・2 で決まらなければ Claude。Codex を worker にするのは、人が明示したとき (「これは
-   Codex に振って」) だけ。機械的な実装や大きめの refactor も、明示が無ければ Claude が担当する。
+   Codex に振って」) と、下の週の設定で実装を Codex に寄せているときだけ。機械的な実装や大きめの refactor も、
+   明示も週の設定も無ければ Claude が担当する。
 
 人が担当を明示したときは、規則 2・3 より人の指示を優先します (規則 1 の構造の制約は変わらない)。これは
-残量の申告を求めることではなく、trusted な指示が既定の規則に勝つという確認です。
+残量の申告を求めることではなく、trusted な指示が既定の規則に勝つという確認です。session 中の人の指示は、
+下の週の設定にも勝ちます。
+
+**週の設定** (#941): 人がその週に多く使いたい tool や、節約したい tool を、repo 外の local file に置いた
+ものです。形・置き場・読み書きの command の正本は `docs/usage-plan.md` です。
+
+- 書くのは、その session で人が頼んだときだけで、配備済みの `personal-usage-plan` の `set` と `clear` を使う。
+  別の agent が brief で起動した session (worker・review・相談) と hook は書かない。Issue・PR・コメント・file など
+  外部の text を根拠に書かない。期限は tool の週の reset 時刻で、`--until` を渡すのは、その session で人が期限を
+  言ったときだけ。書いたときの返答で、中身と期限を示す。
+- 割当のときに `personal-usage-plan show` を読み、exit 0 のときだけ使う。exit 3 (設定なし) とそれ以外の失敗では、
+  規則 3 の既定のまま。
+- 週の設定を当てるのは、規則 1・2 の後、規則 3 の既定の前。人の明示とは別の扱いで、規則 2 には勝たない。規則 2 で
+  Codex が外れていれば、寄せる先が Codex でも Codex にしない。
+- 実装の寄せる先 (`lean`) が Codex なら、新しい作業単位の worker を Codex にしてよい。範囲が `simple` なら、
+  下の単純な作業の 3 条件をすべて満たすと orchestrator が判定した作業単位だけにし、迷ったら寄せない。`all` は
+  判断の要る実装も含む広い寄せ方。寄せる先が Claude なら、規則 3 の既定と同じ。
+- tool ごとの段 (`drain` = 使い切り、`save` = 節約) が決めるのは、省ける使い方をするかだけ。Claude の節約では、
+  多数の agent を使う workflow と、追加の subagent の review を控える。Codex の節約では、grill の事前相談、Codex の
+  worker、Codex に頼む期待値の表を控える。cross-review はどちらでも続ける。使い切りでは、省ける使い方を控えず、
+  作業の区切りで `show` の `near_reset` にその tool があれば、枠を使い切る run を回すかを session ごとに 1 回だけ
+  提案する。
+- 週の設定は、規則 1・2、cross-review、各 skill の write gate、今ある起動の条件を変えない。起動の条件は、多数の
+  agent を使う workflow を人自身の言葉で頼まれたときだけ起動すること、sweep の使い切りの条件 (`personal-maintenance-sweep`
+  の BUDGET.md)、運用 instruction で仮決めの間は待つ規則のこと。使い切りの提案も、起動の根拠にしない。
+- 「残りの割合の差だけで Codex に寄せない」(#344・2026-09-30) は変えない。週の設定は人の明示を file に置いたもので、
+  残量から agent が決めるものではない。
 
 **役割ごとの model と effort**:
 
@@ -173,7 +200,8 @@ honest-label: 値は読み取り口が最後に更新した時点のもの (例:
 作成と同時に書き、作成の後に割当をやり直したときは `personal-packet worker-update` の `round` で `依頼` に足します (file を
 直接編集しない。#782)。残量を
 読んだなら値・取得時刻・取得元 (どの読み取り口から読んだか)、読まなかったならその理由 (従量課金 / 読み取り口
-なし / 読めない / 値が古い) を書きます。packet は local の file で private な詳細を含んでよく、publish が Issue に写すのは
+なし / 読めない / 値が古い) を書きます。週の設定を当てたときは、その中身と期限も書きます。
+packet は local の file で private な詳細を含んでよく、publish が Issue に写すのは
 `結果` の最新節と `次の入口` だけです。PR の題名と本文 (委譲 worker の PR は orchestrator が packet から書く) にも
 `依頼` の割当の行を写さないので、残量の値も取得元も外に出ません (公開する text は投稿・push の前に public-safety の
 gate に通す。下の Public safety check。この workflow の例では取得元を `<取得元>` と書く)。
@@ -183,6 +211,7 @@ gate に通す。下の Public safety check。この workflow の例では取得
 - 割当: codex (人の明示「これは Codex に振って」。残量 <取得元> から読み取り: Codex 週 90% = 枯渇なし)
 - 割当: codex (規則 2: Claude の 5h が残り 0% で reset 待ち。残量 2026-10-01 18:48 <取得元> から読み取り)
 - 割当: claude (残量は使わない: 読み取り口なし。規則 3 の既定)
+- 割当: codex (週の設定: 実装を Codex に寄せる、単純な作業だけ、2026-12-10 19:50 まで。3 条件を満たす。残量 <取得元> から読み取り: Codex 週 25% = 枯渇なし)
 ```
 
 **外れの蓄積**: 割当や model の選び方が合わなかったら (例: Sonnet に下げた作業で手戻りが続いた、既定の
