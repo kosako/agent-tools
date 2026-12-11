@@ -206,6 +206,9 @@ worktree であること・`HEAD` が `base` で detached であること・clea
   `personal-ja-style-check --title-line --stdin` に通し、指摘を直すか理由を持ちます (指摘だけで止めない。#556。運用
   instruction の「日本語の文章」)。1 行目が題名なので `--title-line` を付けます。同じ file を同じ gate (上の `gate` の path) の `--stdin` にも通しておくと、push の前の gate で
   止まってから書き直す手間が減ります。
+- 直した docs (Markdown) は、commit の前に、fix の worktree (`$fixdir`) で `personal-ja-style-check --base "$base"` に通し、変更で
+  増えた指摘を直すか理由を持ちます (指摘だけで止めない。#925。運用 instruction の「日本語の文章」)。`base` は worktree を
+  作った基準の版です。既存の指摘は、直す節の外なら書き直しません (fix の範囲を広げないため)。
 
 ## PR
 

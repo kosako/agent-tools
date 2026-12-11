@@ -8,8 +8,9 @@ network にも触れません。指摘の有無にかかわらず走り終えれ
 表示するだけで、件数にも exit 3 にも数えません (#925)。
 
 対象は、agent が書く文章のうち user が毎日読むもの (session の返答、Issue / PR の本文とコメント、commit message、
-作業ログ) です。repo の docs と skill の本文は、仕様の条件を細かく書く文章なので対象にしていません。かけると、書式の
-決まりに当たる指摘が大半になります。
+作業ログ) と、repo の docs と skill の本文です。docs と skill の本文は一括で直さず、変更するときに直すので、`--base` で
+変更で増えた指摘だけを見ます (#925)。file の全体にかけると、既存の指摘が大半になるためです。見方は、下の「変更で
+増えた指摘だけを見る」にあります。
 
 ## 運用
 
@@ -27,6 +28,10 @@ network にも触れません。指摘の有無にかかわらず走り終えれ
   message と PR の題名と本文)。
   `scripts/tests/ja-style-wiring-test.sh` が、これらの文言と雛形の形 (雛形を検査にかけて `bold-label` / `em-dash` が
   出ない) を確かめます。
+- docs と skill の本文の組み込み (#925): 運用 instruction の「日本語の文章」が、変えたら commit の前に `--base` に通すことを
+  宣言します。`personal-codex-worker` は、worker の brief で同じことを頼み、orchestrator の `check` が clone で `--base` を
+  かけて、増えた finding の数を `docs_style_findings` に出します。`personal-maintenance-sweep` は、FIX.md で直した docs を
+  commit の前に通します。書き手が通し忘れたときに拾う CI の step は置きません (止めない step の出力は読まれないため)。
 - `personal-review-request` の 3 つのコメントは、#676 から `personal-post-check` 経由でこの検査をかけます
   ([post-check](post-check.md)。finding が残ると exit 3 で、読んで直すか `--style-reviewed` を付けてかけ直す)。
 
@@ -155,7 +160,8 @@ personal-ja-style-check --base "$(git merge-base origin/main HEAD)"
   - `shared/skills/personal-production-rail/references/policies/` で始まる path
   - `evals` という名前の directory を含む path
   - 名前が `NOTICE.md` の path
-- 作業ツリーの側の file は、symlink を辿らずに 1 回だけ開き、開いた file の種類と大きさを見てから、上限つきで読みます。
+- 作業ツリーの側の file は、symlink を辿らずに 1 回だけ開きます。開いた file の種類を見てから、上限より 1 byte 多くまで
+  読み、読んだ量で上限を超えたかを決めます。
   通常の file でないもの (symlink、submodule の directory) は読まず、比べた file の数にも入れません。FIFO は git が
   untracked として選ばず、選ばれる形に置き換わっても、開くときに待ちません。
 - 基準の版の内容は、改名なら元の path、それ以外は同じ path のものです。そこに通常の file の blob が無ければ、空として

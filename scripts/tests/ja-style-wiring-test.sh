@@ -15,6 +15,8 @@
 # - personal-maintenance-sweep の RECORD.md の所見の Issue の節に、題名と本文を先に通す句と command の行があり、その
 #   command が gate の command より前にある。FIX.md の検証の節に commit message を通す句、PR の節に題名と本文を通す句と
 #   command の行がある。SKILL.md の手順 7 と 7b の要約にも通す句がある。
+# - docs と skill の本文を変えたら `personal-ja-style-check --base` に通す句 (#925 の 5 番目の PR): 運用 instruction の
+#   「日本語の文章」、personal-codex-worker の brief の「文章の規則:」と §7 (check が数える)、sweep の FIX.md の検証の節。
 # 節は見出しの level で次の見出しまでを取り、code block の中の見出し (雛形の `## 主張` など) では区切らない。
 # 文書を単位 (節、sh の block、一覧の項目、雛形の block) に分ける読み方と、受ける整形の範囲は lib/markdown_units.rb が持つ。
 # この test は、文書を直接 正規表現で読まない。
@@ -68,6 +70,8 @@ check.call(rules, ja, "通す宣言",
            "投稿・記録の前に、本文を配備済みの `personal-ja-style-check --stdin` (`<tool home>/agent-tools/scripts/`) に通し、指摘を直すか、そのままにする理由を持つ。")
 check.call(rules, ja, "gate ではない宣言",
            "この検査は指摘があっても exit 0 で終わり、gate ではない。公開前の public-safety の gate (下の「public safety」) とは別の検査として並べて使う。")
+check.call(rules, ja, "docs と skill の本文を --base に通す句 (#925)",
+           "日本語で書く repo の docs と skill の本文 (Markdown) を変えたら、commit の前に `personal-ja-style-check --base` に、default branch との merge-base を渡して通す。変更で増えた指摘を直すか、そのままにする理由を持ち、既存の指摘はその節を書き直すときに直す (#925)。")
 
 # 長さの原則と、語と言い回しの原則 (#925)。節の中の項目 (`-` の 1 項目) のうち、最初の句を含むものがちょうど 1 つあり、
 # 残りの句がすべて同じ項目にある (別の項目や節の外に移ると、原則の組が崩れるため)。
@@ -150,6 +154,7 @@ else
     {
       "避ける型" => "運用 instruction の「日本語の文章」の型 (ダッシュの区切り、太字の見出しの箇条書き、長い文の連続、打ち消しの連続と慣用) を避けて書く。",
       "commit の前に通す" => "commit の前に message を配備済みの `personal-ja-style-check --title-line --stdin` (`~/.codex/agent-tools/scripts/personal-ja-style-check`) に通し、指摘を直すか理由を持つ (指摘だけで gate ではなく、指摘があっても exit 0。#556)。",
+      "docs を --base に通す" => "docs と skill の本文 (Markdown) を変えたら、commit の前に `personal-ja-style-check --base \"$(git merge-base origin/main HEAD)\"` にも通し、変更で増えた指摘を直すか理由を持つ (#925)。",
     }.each do |label, phrase|
       errors << "#{worker} の文章の規則の bullet に#{label}の句が無い" unless squash.call(rule).include?(squash.call(phrase))
     end
@@ -159,6 +164,8 @@ check.call(worker, "## 7. PR (orchestrator の操作)", "check 経由で題名�
            "`check` は題名と本文を `personal-ja-style-check --stdin --json --title-line` に通す。")
 check.call(worker, "## 7. PR (orchestrator の操作)", "指摘を読む句",
            "文体の指摘は直すか、そのままにする理由を持つ。")
+check.call(worker, "## 7. PR (orchestrator の操作)", "docs の増えた指摘を数える句 (#925)",
+           "docs と skill の本文 (Markdown) の変更で増えた指摘も、clone で `personal-ja-style-check --base` をかけて数える (#925)。")
 check.call("shared/skills/personal-codex-worker/LAUNCH.md", "## 9. 回収 (fetch) と trailer 検査と PR", "投稿前の検査",
            "受け入れ後に題名と本文を書き、push の前に `personal-post-check` に通す。")
 
@@ -201,6 +208,8 @@ elsif style_at > gate_at
 end
 check.call("#{sweep}/FIX.md", "## 検証 (累積差分に対して)", "commit message を通す句",
            "commit の前にその file を `personal-ja-style-check --title-line --stdin` に通し、指摘を直すか理由を持ちます (指摘だけで止めない。#556。運用 instruction の「日本語の文章」)。1 行目が題名なので `--title-line` を付けます。")
+check.call("#{sweep}/FIX.md", "## 検証 (累積差分に対して)", "直した docs を --base に通す句 (#925)",
+           "直した docs (Markdown) は、commit の前に、fix の worktree (`$fixdir`) で `personal-ja-style-check --base \"$base\"` に通し、変更で増えた指摘を直すか理由を持ちます (指摘だけで止めない。#925。運用 instruction の「日本語の文章」)。")
 check.call("#{sweep}/FIX.md", "## PR", "題名と本文を通す句",
            "題名と本文は、書いたら `personal-ja-style-check --title-line --stdin` に通し、指摘を直すか理由を持ってから、「検証」の公開する内容の gate に入れます (指摘だけで止めない。#556。運用 instruction の「日本語の文章」)。")
 command.call("#{sweep}/FIX.md", "## PR", "command の行", %q!{ printf '%s\n\n' "$title" && cat "$body_file"; } | "$style" --title-line --stdin!)

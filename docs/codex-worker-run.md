@@ -604,13 +604,16 @@ personal-codex-worker-run check --repo <main worktree の root> --issue <N> --ti
 成功時は exit 0、stdout は次の JSON 1行です。
 
 ```json
-{"status":"READY","issue":7,"branch":"feat/7-example","base_oid":"<base OID>","head_oid":"<head OID>","commits":2,"slug":"owner/repo","style_findings":0,"marker":"ok","run_dir":"<last_run>"}
+{"status":"READY","issue":7,"branch":"feat/7-example","base_oid":"<base OID>","head_oid":"<head OID>","commits":2,"slug":"owner/repo","style_findings":0,"docs_style_findings":0,"marker":"ok","run_dir":"<last_run>"}
 ```
 
 `head_oid` は main に取り込んだ branch の tip です。以後の検査もこの OID に固定します。
 `base_oid` は fetch 済みの `origin/main` と head の merge-base です。
 `commits` はその範囲の commit 数で、0件は成功しません。
 `style_findings` は題名と本文の文体の指摘数です。指摘だけでは止めません。文体の検査の参考 (note) は数えません (#925)。
+`docs_style_findings` は、docs と skill の本文 (Markdown) で、変更で増えた文体の指摘数です。clone で
+`personal-ja-style-check --base <base_oid> --json` をかけて数えます (#925)。参考は数えず、指摘だけでは止めません。
+検査が exit 0 以外のときと、出力の `base` が `base_oid` と違うか形が合わないときは、`style` で止まります。
 `marker` は個人 project の目印が通れば `ok`、対象外または判定不能なら `skipped` です。
 `--accept-warnings` を付け、gate の警告を受け入れて成功した場合は `"accepted_warnings":true` も返します。
 警告が無い場合は、この項目を返しません。
@@ -633,6 +636,7 @@ personal-codex-worker-run check --repo <main worktree の root> --issue <N> --ti
 | fetched-head | fetch | `clone-head`: 取り込んだ branch の先端が、clone の状態を読んだときの HEAD と同じか (読んだ後に branch が動いたら止まる) |
 | merge-commits | public-safety | `merge-commit` / `publish-material`: merge commit の有無 |
 | style | public-safety | `style`: 文体検査の実行または応答の失敗 |
+| docs-style | public-safety | `style`: clone での docs と skill の本文の文体検査 (`--base`) の実行、応答の失敗、`base` の食い違い (#925) |
 | publish-gate | public-safety | `publish-material` / `publish-gate` / `gate-warning`: 公開する材料と gate |
 | destination | public-safety | `destination`: slug と origin の push URL すべて |
 | marker | public-safety | `marker`: 個人 project の PR の目印 |
@@ -652,6 +656,7 @@ NUL 区切りの git 出力は Ruby の string で読みます。
 merge commit は、その差分の検査を省かないため、公開前に止めます。
 
 文体検査には `personal-ja-style-check --stdin --json --title-line` を使います (1 行目の題名を題名として見る。#947)。
+docs と skill の本文の文体検査は、clone の root で `personal-ja-style-check --base <base_oid> --json` を使います (#925)。
 public-safety gate には、各 commit が追加・copy・rename した path を NUL 区切りで先に渡します。
 各 commit を見るので、後の commit で消した path も対象です。名前の検査は `--paths` で行います。
 続けて、累積差分、各 commit の差分、全 message、branch 名、題名と本文を `--stdin` に渡します。
