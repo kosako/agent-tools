@@ -95,6 +95,16 @@ FAKE
         exit 2
       fi
     fi
+    if [ "$name" = personal-ja-style-check ] && [ "${1-}" = --base ]; then
+      if [ -n "${FAKE_DOCS_STYLE_FAIL+set}" ]; then
+        echo "docs style diagnostic" >&2
+        exit 2
+      fi
+      if [ -n "${FAKE_DOCS_STYLE_BASE+set}" ]; then
+        printf '%s\n' '{"tool":"personal-ja-style-check","version":"2","base":"0000000000000000000000000000000000000000","inputs":[]}'
+        exit 0
+      fi
+    fi
     exec "$0-real" "$@"
   WRAPPER
 end
@@ -198,10 +208,12 @@ head = commit
 result = invoke_check
 assert(result == { "status" => "READY", "issue" => 7, "branch" => name, "base_oid" => BASE,
   "head_oid" => head, "commits" => 1, "slug" => "owner/project", "style_findings" => 0,
-  "marker" => "ok", "run_dir" => RUN }, "READY fields")
+  "docs_style_findings" => 0, "marker" => "ok", "run_dir" => RUN }, "READY fields")
 assert(git(MAIN, "rev-parse", "refs/heads/#{name}") == head, "branch imported into main")
 assert(git_events.include?(["-C", MAIN, "fetch", "--no-tags", "--", CLONE, "refs/heads/#{name}:refs/heads/#{name}"]), "fetch uses explicit unforced refspec")
-assert(check_events.map(&:first) == %w[personal-ja-style-check personal-public-safety-gate personal-public-safety-gate gh gh gh personal-work-marker-check], "gate and destination order")
+assert(check_events.map(&:first) == %w[personal-ja-style-check personal-ja-style-check personal-public-safety-gate personal-public-safety-gate gh gh gh personal-work-marker-check], "gate and destination order")
+# docs と skill の本文の検査は、clone で merge-base を基準に、題名と本文の検査の後にかける (#925)。
+assert(check_events.select { |e| e.first == "personal-ja-style-check" }.last == ["personal-ja-style-check", "--base", BASE, "--json"], "docs style check gets the merge-base")
 assert(check_events.grep(Array).select { |e| e.first == "personal-public-safety-gate" }.map(&:last) == %w[--paths --stdin], "path gate precedes content gate")
 # 題名と本文は「題名、空行、本文」で渡すので、1 行目を題名として見る (#947)。
 assert(check_events.find { |e| e.first == "personal-ja-style-check" } == %w[personal-ja-style-check --stdin --json --title-line], "style check sees the first line as the title")
@@ -490,7 +502,7 @@ assert(git(MAIN, "rev-parse", "refs/heads/#{name}") == head, "warning stop alrea
 result = invoke_check(0, { "FAKE_GATE_WARNING" => "1" }, args: ["--accept-warnings"])
 assert(result["status"] == "READY" && result["accepted_warnings"] == true && result["head_oid"] == head,
        "accepted warning retries the same imported head")
-assert(check_events.map(&:first) == %w[personal-ja-style-check personal-public-safety-gate personal-public-safety-gate gh gh gh personal-work-marker-check],
+assert(check_events.map(&:first) == %w[personal-ja-style-check personal-ja-style-check personal-public-safety-gate personal-public-safety-gate gh gh gh personal-work-marker-check],
        "accepted warning still checks destination and marker")
 assert(File.read(File.join(RUN, "gate-publish.err")).include?("public-safety-gate: warning:"), "accepted warning retained")
 failure("public-safety", "gate-warning", { "FAKE_GATE_WARNING" => "1" })
@@ -621,6 +633,18 @@ end
 end
 assert(!File.exist?(File.join(MAIN, "INJECTED")) && !File.exist?(File.join(MAIN, "BACKTICK")) &&
   !File.exist?(File.join(MAIN, "BODY-INJECTED")), "path values never execute")
+# T30 (#925): docs と skill の本文 (Markdown) の変更で増えた finding は docs_style_findings に数え、止めない。
+# 参考は数えない。検査が exit 0 以外か、出力の base が merge-base と違えば style で止める。
+commit_path("docs/added.md", "前の文 — 後の文。\n")
+result = invoke_check(0)
+assert(result["status"] == "READY" && result["docs_style_findings"] == 1 && result["style_findings"] == 0,
+       "docs style findings counted without blocking")
+commit_path("docs/note.md", "写しを作る。\n")
+result = invoke_check(0)
+assert(result["docs_style_findings"] == 1, "docs style notes are not counted")
+failure("public-safety", "style", { "FAKE_DOCS_STYLE_FAIL" => "1" })
+assert(check_events.none? { |a| a.first == "personal-public-safety-gate" || a.first == "gh" }, "docs style failure stops before the gate")
+failure("public-safety", "style", { "FAKE_DOCS_STYLE_BASE" => "1" })
 # D07
 failure("public-safety", "destination", { "FAKE_GH_REMOVE_ORIGIN" => "1", "FAKE_GH_MAIN" => MAIN })
 puts "codex-worker-check: #{$count} assertions passed"

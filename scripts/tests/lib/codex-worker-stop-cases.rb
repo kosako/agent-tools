@@ -112,7 +112,7 @@ module CodexWorkerStopCases
       "herdr" => "launch-path", "wait" => "executor-exit", "backup" => "clone",
       "transcription" => "transcription", "pane-log" => "transcription", "commits" => "clone",
       "fetch" => "fetch", "trailer" => "trailer", "merge-commits" => "public-safety",
-      "style" => "public-safety", "publish-gate" => "public-safety", "destination" => "public-safety", "marker" => "public-safety",
+      "style" => "public-safety", "docs-style" => "public-safety", "publish-gate" => "public-safety", "destination" => "public-safety", "marker" => "public-safety",
       "packet-again" => "launch-record", "clone-state" => "fetch", "fetched-head" => "fetch", "clone-again" => "fetch"
     }.to_a + [["snapshot", "clone"], ["snapshot", "fetch"]]
     raise "stage の context を見直す" unless stages == expected_stages.sort
@@ -148,7 +148,7 @@ module CodexWorkerStopCases
     add.call("backup_changes commits_this_run", ["collect"], "clone")
     add.call("check", ["check"], "fetch")
     add.call("check_trailers", ["check"], "trailer")
-    add.call("publish_git check_merges check_style check_publish_gate check_destination check_marker", ["check"], "public-safety")
+    add.call("publish_git check_merges check_style check_docs_style check_publish_gate check_destination check_marker", ["check"], "public-safety")
     cases = Set.new
     generic_io = false
     methods.each do |method, body|

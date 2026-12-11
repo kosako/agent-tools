@@ -112,16 +112,17 @@ module CodexWorkerRun
     end
 
     # 外部の出力や例外本文は返却に混ぜない。command は常に argv で起動する。
-    def capture(argv, input = "")
+    # chdir は、repo の外で走らせる command (clone での docs の文体の検査) だけが渡す。
+    def capture(argv, input = "", chdir: nil)
       out, err, status = Open3.capture3([argv.first, argv.first], *argv.drop(1),
-                                       stdin_data: input, chdir: @repo || Dir.pwd)
+                                       stdin_data: input, chdir: chdir || @repo || Dir.pwd)
       [out, status.exitstatus, err]
     rescue SystemCallError
       [nil, nil, ""]
     end
 
-    def command(argv, code, input = "")
-      out, rc = capture(argv, input)
+    def command(argv, code, input = "", chdir: nil)
+      out, rc = chdir ? capture(argv, input, chdir: chdir) : capture(argv, input)
       stop(code) unless rc == 0
       out
     end
@@ -1028,6 +1029,17 @@ module CodexWorkerRun
       @style_findings = inputs.first["findings"].size
     end
 
+    # docs と skill の本文 (Markdown) で、変更で増えた finding を数える (#925)。clone は clean で head にいる (clone-state)。
+    # 参考は数えない。指摘があっても止めない。検査が exit 0 以外、または base と形が合わない出力は style で止める。
+    def check_docs_style
+      out = command([sibling("personal-ja-style-check"), "--base", @base, "--json"], "style", "", chdir: @clone)
+      result = json(out, "style")
+      inputs = result.is_a?(Hash) && result["base"] == @base && result["inputs"]
+      stop("style") unless inputs.is_a?(Array) &&
+        inputs.all? { |input| input.is_a?(Hash) && input["findings"].is_a?(Array) }
+      @docs_style_findings = inputs.sum { |input| input["findings"].size }
+    end
+
     def check_publish_gate
       commits = publish_git("rev-list", "--reverse", @range).lines.map(&:chomp)
       paths = commits.map do |oid|
@@ -1092,6 +1104,7 @@ module CodexWorkerRun
       stage("fetched-head", "fetch") { stop("clone-head") unless @head == @clone_head }
       stage("merge-commits", "public-safety") { check_merges }
       stage("style", "public-safety") { check_style }
+      stage("docs-style", "public-safety") { check_docs_style }
       stage("publish-gate", "public-safety") { check_publish_gate }
       stage("destination", "public-safety") { check_destination }
       marker = stage("marker", "public-safety") { check_marker }
@@ -1103,7 +1116,8 @@ module CodexWorkerRun
       end
       result = { "status" => "READY", "issue" => @issue, "branch" => @branch,
                  "base_oid" => @base, "head_oid" => @head, "commits" => @commit_count,
-                 "slug" => @slug, "style_findings" => @style_findings, "marker" => marker, "run_dir" => @run }
+                 "slug" => @slug, "style_findings" => @style_findings, "docs_style_findings" => @docs_style_findings,
+                 "marker" => marker, "run_dir" => @run }
       result["accepted_warnings"] = true if @accepted_warnings
       puts JSON.generate(result)
       0
@@ -1245,7 +1259,9 @@ module CodexWorkerRun
         当てた lens と直した・直さなかった理由を、最終 message の「判断」に短く書きます。
         日本語は短い文で書きます。文をダッシュで区切らず、太字の見出しに本文を続ける箇条書きを避けます。
         commit 前に message を ~/.codex/agent-tools/scripts/personal-ja-style-check --title-line --stdin に通します。
-        指摘を直すか、そのままにする理由を持ちます。
+        docs と skill の本文 (Markdown) を変えたら、commit 前に clone の root で
+        ~/.codex/agent-tools/scripts/personal-ja-style-check --base "$(git merge-base origin/main HEAD)" にも通します。
+        どちらも、指摘を直すか、そのままにする理由を持ちます。既存の指摘は、その節を書き直すときだけ直します。
 
         ## session の記録
 

@@ -91,7 +91,10 @@ module World
       when File.join(DEPLOY, "personal-packet") then packet(argv.drop(1), input)
       when File.join(DEPLOY, "personal-codex-worker-preflight") then preflight(argv.drop(1))
       when File.join(DEPLOY, "personal-public-safety-gate"), File.join(DEPLOY, "personal-work-marker-check") then ok
-      when File.join(DEPLOY, "personal-ja-style-check") then ok(JSON.generate("inputs" => [{ "findings" => [] }]))
+      when File.join(DEPLOY, "personal-ja-style-check")
+        # --base は docs と skill の本文の検査 (#925)。出力の base は渡された基準の版。
+        base = argv.include?("--base") ? argv[argv.index("--base") + 1] : nil
+        ok(JSON.generate(base ? { "base" => base, "inputs" => [] } : { "inputs" => [{ "findings" => [] }] }))
       when "herdr" then herdr(argv.drop(1))
       when "git" then git(argv.drop(1))
       when "gh" then gh(argv.drop(1))
@@ -189,7 +192,8 @@ end
 
 # 差し替えるのは、外部の command の起動と、隣の script の置き場だけ。
 CodexWorkerRun::Launcher.class_eval do
-  def capture(argv, input = "")
+  # chdir は clone での docs の文体の検査だけが渡す (#925)。差し替えでは使わない。
+  def capture(argv, input = "", chdir: nil)
     World.command(argv, input)
   end
 

@@ -32,7 +32,9 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   指摘を直すか、そのままにする理由を持つ。この検査は指摘があっても exit 0 で終わり、gate ではない。公開前の
   public-safety の gate (下の「public safety」) とは別の検査として並べて使う。指摘をゼロにすることを目標にせず、
   機械的に書き換えない。流れごとの通し方は各 skill が持つ (`personal-review-request` / `personal-session-handoff` / `personal-codex-worker`)。
-  repo の docs と skill の本文は対象にしない。
+  日本語で書く repo の docs と skill の本文 (Markdown) を変えたら、commit の前に `personal-ja-style-check --base` に、
+  default branch との merge-base を渡して通す。変更で増えた指摘を直すか、そのままにする理由を持ち、既存の指摘は
+  その節を書き直すときに直す (#925)。
 
 ## セッションとドキュメント
 
