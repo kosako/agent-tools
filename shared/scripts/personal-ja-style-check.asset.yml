@@ -14,7 +14,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:533071f3e6bbd950adfe45fb6f4ff04ddf7a0ce3704ae3d959dc9387df054e16
+  approved_build_id: sha256:92d864044d67afaa7a77881affc92a6dbd3a8a1d96f2838fc3e9533a2176b74a
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-ja-style-check.rb
@@ -30,7 +30,9 @@ summary: >-
   「在る」「居る」の漢字、--title-line を付けたときの長い題名。指摘を出すだけで、文章を直さず、何も書かず、network にも
   触れない。gate ではなく、走り終えれば指摘の有無にかかわらず exit 0 (止めるかは読んだ agent か人が決める。公開前の
   public-safety の gate とは別の検査)。入力は --stdin か UTF-8 の file (1 MiB まで、複数可)。text の出力は 1 指摘 1 行で、
-  最後の行は finding の件数の行。--json で入力ごとの findings・notes・stats を出す (version 2)。Markdown を前提に、
+  最後の行は finding の件数の行。--json で入力ごとの findings・notes・stats を出す (version 2)。--base <rev> は、
+  git の作業ツリーで基準の版から変わった Markdown を選び、基準の版と比べて変更で増えた指摘だけを出す (git は読むだけ)。Markdown を前提に、
   fenced code block の中は見ず、inline code・<code>・URL は 1 文字の記号にしてから見る。見出しと表の行は文として
-  数えない。exit 2 = usage・入力を読めない (file が無い、通常の file でない、1 MiB を超える)・想定外の例外
+  数えない。exit 2 = usage・入力を読めない (file が無い、通常の file でない、1 MiB を超える)・--base の失敗 (git の作業ツリーの
+  外、基準の版を解決できない、git の失敗)・想定外の例外
   (docs/ja-style-check.md)。

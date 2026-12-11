@@ -37,6 +37,7 @@ personal-ja-style-check --stdin < draft.md
 personal-ja-style-check --json --stdin < draft.md
 personal-ja-style-check --title-line --stdin < commit-message.txt
 personal-ja-style-check docs-draft.md notes.md
+personal-ja-style-check --base "$(git merge-base origin/main HEAD)"
 ```
 
 - `--stdin`: 標準入力を 1 つの入力として見る。file と一緒には使えない。
@@ -44,6 +45,8 @@ personal-ja-style-check docs-draft.md notes.md
 - `--json`: 入力ごとの findings・notes・stats を JSON で出す。
 - `--title-line`: 入力ごとに 1 行目を題名として見る (`long-title`)。`personal-post-check` は題名を渡されたときに付けます。
   commit message では、呼び出し側が付けます。
+- `--base <rev>`: 基準の版と比べて、変更で増えた指摘だけを出す (下の「変更で増えた指摘だけを見る」)。入力の指定と
+  `--title-line` とは一緒に使えない。
 
 ## 規則 (finding)
 
@@ -126,9 +129,48 @@ version 1 からの違いは `notes` だけで、`findings` と `stats` は変�
 `style_findings` は `findings` の数で、参考を数えません。
 
 - exit 0: 走り終えた (指摘の有無は問わない)。
-- exit 2: usage (引数なし、`--stdin` と file の併用、知らない option)、入力を読めない (file が無い、通常の file でない、
-  1 MiB を超える)、想定外の例外。stderr の message に入力の text は載せません。
+- exit 2: usage (引数なし、`--stdin` と file の併用、知らない option、`--base` の値が無い・空・`-` で始まる、`--base` と
+  入力の指定か `--title-line` の併用)、入力を読めない (file が無い、通常の file でない、1 MiB を超える)、`--base` の
+  失敗 (下の節)、想定外の例外。stderr の message に入力の text は載せません。
 - 壊れた UTF-8 の byte は置き換え文字にして検査し、`stats.scrubbed` を true にします。
+
+## 変更で増えた指摘だけを見る
+
+docs と skill の本文は一括で直さず、変更するときに直します (#925)。`--base <rev>` は、基準の版と今の作業ツリーを比べ、
+変更で増えた指摘だけを出します。既存の指摘は、その節を書き直すときに直します。
+
+```sh
+personal-ja-style-check --base "$(git merge-base origin/main HEAD)"
+```
+
+- 今の directory が属する git の作業ツリーで、repository の root から全体を見ます。repository を選ぶ git の env
+  (`GIT_DIR`、`GIT_WORK_TREE`、`GIT_INDEX_FILE`、`GIT_COMMON_DIR`、`GIT_OBJECT_DIRECTORY`、
+  `GIT_ALTERNATE_OBJECT_DIRECTORIES`、`GIT_NAMESPACE`) が 1 つでも設定されていれば、値が空でも exit 2 です。
+- 基準の版は、呼び出し側が明示します。`<rev>^{commit}` で commit に解決し、解決できなければ exit 2 です (tag は指す
+  commit に、tree は exit 2)。
+- 対象は、基準の版との差分 (staged と unstaged の両方) で追加・変更・改名された path と、ignore されていない untracked の
+  path のうち、名前が `.md` で終わるものです。削除された path は見ません。次の path は除きます。外から取り込んだ文章、
+  test の fixture、build の出力です。
+  - `generated/` で始まる path
+  - `shared/skills/personal-production-rail/references/policies/` で始まる path
+  - `evals` という名前の directory を含む path
+  - 名前が `NOTICE.md` の path
+- 作業ツリーの側は symlink を辿らずに見て、通常の file でないもの (symlink、directory、submodule、FIFO) は読まず、比べた
+  file の数にも入れません。
+- 基準の版の内容は、改名なら元の path、それ以外は同じ path のものです。そこに通常の file の blob が無ければ、空として
+  比べます (追加、コピー、作り直した untracked、基準の版の側が symlink・submodule・directory)。改名は git の判定
+  (`--find-renames` の既定の 50%) で決め、repo の `diff.renames` の設定に依りません。
+- 両側に今の規則をそのまま当て、finding と参考のそれぞれで (規則, 抜き出し) の組を数えます。作業ツリーの側の指摘を出力の
+  順に見て、基準の版に同じ組が残っていれば 1 つ消して出さず、残っていなければ出します。行番号は作業ツリーの側の行です。
+  どちらの側も 1 MiB を超えたら exit 2 です。
+- 出力の形は file の入力と同じで、入力の名前は repository の root からの path です。text では path の制御文字 (改行を
+  含む) を `?` にします。最後の行の K は比べた file の数で、対象が無ければ `0 finding(s) in 0 input(s)` です。`--json` は
+  top-level に、解決した基準の版の OID を `base` として加えます (repository の形のまま 40 字か 64 字)。`stats` は作業ツリーの
+  側の値で、`findings` と `notes` は増えた分だけです。version は "2" のままです。
+- git は読むだけで、index も書かない設定 (`GIT_OPTIONAL_LOCKS=0`) で走らせます。repo の設定で command が動かないよう、
+  `core.fsmonitor` を外し、外部の diff と textconv を使いません。git が失敗したときは exit 2 で、stderr には決まった
+  message だけを出します。
+- `long-title` は `--title-line` の規則なので、`--base` では対象外です。
 
 ## 読み方 (Markdown)
 
@@ -184,3 +226,9 @@ finding の閾値は、agent-tools の実際の文章 (session の返答・Issue
 - 文は行末でも切るので、折り返した行にまたがる「の」のつながりや括弧は見落とします。
 - 慣用の一覧と自家製の和語の一覧は、実際に出たものだけです。増やすときは実例と一緒に足します。
 - 自動の修正、文章の種類ごとの閾値、session の返答への hook は持ちません (効き目を見てから決める)。
+- `--base` は (規則, 抜き出し) の組で比べます。同じ組が基準に 1 件、作業ツリーに 2 件あれば、件数として 1 件を出し、出す
+  行は出力の順で後ろの方の指摘です。先頭の文を書き換えた `long-run` は、増えた指摘として出ます。40 字の抜き出しが別の文と
+  同じなら相殺されます。`verb-repeat` は、回数だけが増えたときは相殺されます。
+- `--base` で、add する前に file を移すと、元の path は削除、新しい path は untracked になるので、追加として比べます
+  (既存の指摘も増えた指摘として出る)。`git mv` か add の後に走らせると、改名として比べます。
+- `--base` の作業ツリーとの比較では、repo に設定した filter (clean) が `git diff` と同じく動きます。
