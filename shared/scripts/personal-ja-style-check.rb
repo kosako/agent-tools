@@ -20,10 +20,14 @@
 # 止めるかは読んだ人 (agent) が決める。公開前の検査 (public-safety の gate) とは別の検査で、並べて使う。
 #
 # 使い方: personal-ja-style-check [--json] [--title-line] (--stdin | <file>...)
+#         personal-ja-style-check [--json] --base <rev>
 # - --stdin: 標準入力の text を 1 つの入力として見る。file と一緒には使えない。
 # - <file>: UTF-8 の text file (1 MiB まで)。複数可。
 # - --json: 入力ごとの findings・notes・stats を JSON で stdout に出す。
 # - --title-line: 入力ごとに 1 行目を題名として見る (long-title)。
+# - --base <rev>: 今の directory の git の作業ツリーで、基準の版から変わった Markdown (まだ add していないものを
+#   含む) を選び、基準の版と比べて変更で増えた指摘だけを出す (#925)。入力の指定と --title-line とは一緒に使えない。
+#   docs と skill の本文を、変更するときに直すための入口 (docs/ja-style-check.md)。
 # 既定の出力は `<入力>:<行>: [<規則>] <説明> | <抜き出し>` を 1 指摘 1 行で stdout に出す。参考の行は
 # `[<規則>] (参考) <説明>` の形で、同じ入力の finding の後に出す。参考が 1 件以上あれば参考の件数の行を出し、
 # 最後の行には finding の件数の行を出す。
@@ -35,12 +39,14 @@
 # 見出し・表・区切り線・code block で段落が切れ、「続く」の判定はそこで途切れる。
 #
 # exit: 0 = 走り終えた (指摘の有無は問わない) / 2 = usage・入力を読めない (file が無い・通常の file でない・
-# 1 MiB を超える)・想定外の例外。stderr の message に入力の text は載せない。
+# 1 MiB を超える)・--base で git の作業ツリーの外・基準の版を解決できない・git が失敗した・想定外の例外。
+# stderr の message に入力の text は載せない。
 #
 # C locale でも読む text を UTF-8 として扱う (#432。personal-public-safety-gate と同じ固定)。
 Encoding.default_external = Encoding::UTF_8 unless Encoding.default_external == Encoding::UTF_8
 
 require "json"
+require "open3"
 
 module JaStyleCheck
   VERSION = "2"
@@ -473,20 +479,32 @@ module JaStyleCheck
     end
   end
 
-  USAGE = "usage: personal-ja-style-check [--json] [--title-line] (--stdin | <file>...)"
+  USAGE = "usage: personal-ja-style-check [--json] [--title-line] (--stdin | <file>...) | [--json] --base <rev>"
 
   def self.run(argv)
     json = false
     use_stdin = false
     title_line = false
+    base = nil
     files = []
-    argv.each do |arg|
+    i = 0
+    while i < argv.size
+      arg = argv[i]
       if arg == "--json"
         json = true
       elsif arg == "--stdin"
         use_stdin = true
       elsif arg == "--title-line"
         title_line = true
+      elsif arg == "--base"
+        # 値は次の引数 1 つ。無い・空・`-` で始まる・2 回目は usage。
+        value = argv[i + 1]
+        if base || value.nil? || value.empty? || value.b.start_with?("-")
+          $stderr.puts USAGE
+          return 2
+        end
+        base = value.b
+        i += 1
       elsif arg.b.start_with?("-")
         # option の判定は byte で見る (壊れた UTF-8 の引数に正規表現を当てると ArgumentError になる)。
         $stderr.puts USAGE
@@ -495,6 +513,15 @@ module JaStyleCheck
         # ARGV は locale の encoding で来る (C locale なら ASCII-8BIT)。byte は変えずに UTF-8 として扱う (#432)。
         files << arg.dup.force_encoding(Encoding::UTF_8)
       end
+      i += 1
+    end
+    if base
+      # --base は、作業ツリーの Markdown を自分で選ぶ。入力の指定と題名の行とは一緒に使えない。
+      if use_stdin || !files.empty? || title_line
+        $stderr.puts USAGE
+        return 2
+      end
+      return BaseDiff.run(base, json)
     end
     if use_stdin == !files.empty?
       $stderr.puts USAGE
@@ -556,15 +583,164 @@ module JaStyleCheck
     $stdout.puts "ja-style-check: #{total} finding(s) in #{results.size} input(s)"
   end
 
-  def self.print_json(results)
-    payload = {
-      "tool" => "personal-ja-style-check",
-      "version" => VERSION,
-      "inputs" => results.map do |(name, doc)|
-        { "name" => name, "stats" => doc.stats, "findings" => doc.findings.map(&:to_h), "notes" => doc.notes.map(&:to_h) }
-      end,
-    }
+  # base は --base のときだけ渡す (file と --stdin の出力には key を足さない)。
+  def self.print_json(results, base: nil)
+    payload = { "tool" => "personal-ja-style-check", "version" => VERSION }
+    payload["base"] = base if base
+    payload["inputs"] = results.map do |(name, doc)|
+      { "name" => name, "stats" => doc.stats, "findings" => doc.findings.map(&:to_h), "notes" => doc.notes.map(&:to_h) }
+    end
     $stdout.puts JSON.generate(payload)
+  end
+
+  # --base <rev>: 基準の版と作業ツリーの Markdown を比べ、変更で増えた指摘だけを出す (#925)。
+  # docs と skill の本文は一括で直さず、変更するときに直すので、既存の指摘は出さない。
+  # git は読むだけで、index も書かない。repo の設定で command を起動しないよう、fsmonitor を外し、外部の diff と
+  # textconv を使わない (作業ツリーとの比較で repo の filter が動くことは、git diff と同じ)。
+  module BaseDiff
+    # repository を選ぶ git の env。値が空でも、設定されていれば止める (別の repo や index を読まないため)。
+    GIT_REPO_ENV = %w[GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+                      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE].freeze
+    GIT_ENV = { "GIT_OPTIONAL_LOCKS" => "0" }.freeze
+    GIT_GLOBAL = ["--no-lazy-fetch", "--no-replace-objects", "-c", "core.fsmonitor=false"].freeze
+    # 対象から除く path。外から取り込んだ文章 (vendored の policy、NOTICE)、test の fixture、build の出力。
+    EXCLUDED_PREFIXES = ["generated/", "shared/skills/personal-production-rail/references/policies/"].freeze
+    EXCLUDED_DIR = "evals"
+    EXCLUDED_NAME = "NOTICE.md"
+    REGULAR_MODES = %w[100644 100755].freeze
+    CONTROL = /[\x00-\x1f\x7f]/.freeze
+
+    # 増えた指摘だけを持つ結果。print_text と print_json は findings・notes・stats だけを読む。
+    Result = Struct.new(:findings, :notes, :stats)
+
+    def self.run(base, json)
+      set = GIT_REPO_ENV.select { |key| ENV.key?(key) }
+      raise InputError, "repository を選ぶ git の env が設定されている (#{set.join(", ")})" unless set.empty?
+
+      root = git(Dir.pwd, "rev-parse", "--show-toplevel", error: "git の作業ツリーの中で走らせる").chomp("\n")
+      raise InputError, "git の作業ツリーの中で走らせる" if root.empty?
+      oid = git(root, "rev-parse", "--verify", "--quiet", "--end-of-options", base + "^{commit}",
+                error: "基準の版を commit に解決できない").chomp("\n").force_encoding(Encoding::UTF_8)
+
+      results = targets(root, oid).map do |(path, base_path)|
+        compared = compare(root, oid, path, base_path)
+        compared && [path, compared]
+      end.compact
+      if json
+        named = results.map { |(path, res)| [JaStyleCheck.display_name(utf8(path)), res] }
+        JaStyleCheck.print_json(named, base: oid)
+      else
+        JaStyleCheck.print_text(results.map { |(path, res)| [text_name(path), res] })
+      end
+      0
+    end
+
+    # 比べる path と、基準の版で読む path の組を、path の byte の順に返す。
+    def self.targets(root, oid)
+      pairs = {}
+      tokens = git(root, "diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", "--no-textconv",
+                   "--diff-filter=ACMRT", oid, "--", error: "git diff が失敗した").split("\0")
+      i = 0
+      while i < tokens.size
+        status = tokens[i]
+        if status.start_with?("R")
+          # 改名は元の path の内容と比べる。
+          pairs[tokens[i + 2]] = tokens[i + 1]
+          i += 3
+        elsif status.start_with?("C")
+          # コピーは新しい path の追加として扱う (基準の版に同じ path が無ければ空)。
+          pairs[tokens[i + 2]] = tokens[i + 2]
+          i += 3
+        else
+          pairs[tokens[i + 1]] = tokens[i + 1]
+          i += 2
+        end
+      end
+      git(root, "ls-files", "-z", "--others", "--exclude-standard", error: "git ls-files が失敗した").split("\0").each do |path|
+        pairs[path] ||= path
+      end
+      pairs.select { |path, _| target?(path) }.sort_by { |path, _| path }
+    end
+
+    def self.target?(path)
+      return false unless path.end_with?(".md")
+      return false if EXCLUDED_PREFIXES.any? { |prefix| path.start_with?(prefix) }
+      parts = path.split("/")
+      return false if parts[0...-1].include?(EXCLUDED_DIR)
+      parts.last != EXCLUDED_NAME
+    end
+
+    # 作業ツリーの側が通常の file でなければ nil (比べた数に入れない)。
+    def self.compare(root, oid, path, base_path)
+      bytes = worktree_bytes(root, path)
+      return nil unless bytes
+
+      text, scrubbed = JaStyleCheck.decode(bytes)
+      base_text, base_scrubbed = JaStyleCheck.decode(base_blob(root, oid, base_path))
+      doc = Document.new(text, scrubbed: scrubbed)
+      before = Document.new(base_text, scrubbed: base_scrubbed)
+      Result.new(increased(doc.findings, before.findings), increased(doc.notes, before.notes), doc.stats)
+    end
+
+    # 作業ツリーの file を 1 回だけ開き、開いた file の種類と大きさを見てから、上限つきで読む。
+    # 最後の要素が symlink なら開かない (NOFOLLOW)。FIFO は開くときに待たない (NONBLOCK)。通常の file でなければ nil。
+    # 種類を見てから開き直すと、その間に symlink や大きな file に置き換わったときに、それを読んでしまうため。
+    def self.worktree_bytes(root, path)
+      File.open(File.join(root, path), File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+        stat = file.stat
+        return nil unless stat.file?
+        bytes = file.read(MAX_INPUT_BYTES + 1) || "".b
+        raise InputError, "#{text_name(path)}: #{MAX_INPUT_BYTES} byte を超える" if bytes.bytesize > MAX_INPUT_BYTES
+        bytes
+      end
+    rescue Errno::ENOENT, Errno::ENOTDIR, Errno::ELOOP
+      nil
+    rescue InputError
+      raise
+    rescue SystemCallError, IOError
+      raise InputError, "#{text_name(path)}: 読めない"
+    end
+
+    # 基準の版の内容。その path に通常の file の blob が無ければ空 (追加、symlink、submodule、directory)。
+    def self.base_blob(root, oid, path)
+      out = git(root, "--literal-pathspecs", "ls-tree", "-z", "--full-tree", oid, "--", path,
+                error: "git ls-tree が失敗した")
+      entry = out.split("\0").find { |line| line.split("\t", 2)[1] == path }
+      return "".b unless entry
+      mode, type, blob = entry.split("\t", 2)[0].split(" ")
+      return "".b unless REGULAR_MODES.include?(mode) && type == "blob"
+      size = git(root, "cat-file", "-s", blob, error: "git cat-file が失敗した").to_i
+      raise InputError, "#{text_name(path)}: 基準の版の内容が #{MAX_INPUT_BYTES} byte を超える" if size > MAX_INPUT_BYTES
+      git(root, "cat-file", "blob", blob, error: "git cat-file が失敗した")
+    end
+
+    # (規則, 抜き出し) の組で、基準の版に残っている分を出力の順に消し、残りを増えた指摘として返す。
+    def self.increased(current, before)
+      left = Hash.new(0)
+      before.each { |f| left[[f.rule, f.snippet]] += 1 }
+      current.reject do |f|
+        key = [f.rule, f.snippet]
+        next false unless left[key].positive?
+        left[key] -= 1
+        true
+      end
+    end
+
+    def self.utf8(path)
+      path.dup.force_encoding(Encoding::UTF_8)
+    end
+
+    # text の 1 指摘 1 行を保つため、path の制御文字 (改行を含む) を ? にする。
+    def self.text_name(path)
+      JaStyleCheck.display_name(utf8(path)).gsub(CONTROL, "?")
+    end
+
+    # git を argv で起動し、stdout を byte で返す。失敗は決まった message で exit 2 にする (git の出力は載せない)。
+    def self.git(dir, *args, error:)
+      out, _err, status = Open3.capture3(GIT_ENV, "git", *GIT_GLOBAL, *args, chdir: dir, binmode: true)
+      raise InputError, error unless status.success?
+      out
+    end
   end
 end
 
