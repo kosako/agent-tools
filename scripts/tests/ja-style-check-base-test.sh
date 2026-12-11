@@ -250,6 +250,15 @@ File.mkfifo(File.join(r, "fifo.md"))
 j, st, = jrun(r)
 check "T15 symlink and fifo are not read nor counted", st.success? && j["inputs"].empty?
 
+# submodule (gitlink) の path は作業ツリーでは directory なので、読まずに飛ばす。
+# FIFO は git が untracked として選ばないので、上の FIFO は「止まらずに終わる」ことを見る。
+r = new_repo
+inner = commit(r)
+FileUtils.mkdir_p(File.join(r, "sub.md"))
+git!(r, "update-index", "--add", "--cacheinfo", "160000,#{inner},sub.md")
+j, st, = jrun(r)
+check "T15 a submodule path is not read nor counted", st.success? && j["inputs"].empty?
+
 # --- T16 基準の版の側だけ symlink
 r = new_repo
 # link の先の文字列 (blob の中身) を、作業ツリーの側と同じ文にする。中身を本文として読むと相殺されて見落とす。
@@ -320,14 +329,24 @@ commit(r)
 write(r, "big.md", PLAIN)
 out, _err, st = run(r, "--base", "HEAD")
 check "T23 base side over 1 MiB is exit 2", st.exitstatus == 2 && out.empty?
-write(r, "big.md", "c" * (max + 1))
-write(r, "edge.md", "b" * max)
-_out, _err, st = run(r, "--base", "HEAD")
-check "T23 work tree side over 1 MiB is exit 2", st.exitstatus == 2
 File.delete(File.join(r, "big.md"))
 git!(r, "rm", "-q", "--cached", "big.md")
+write(r, "edge.md", "b" * max)
 j, st, = jrun(r)
 check "T23 exactly 1 MiB on both sides is compared", st.success? && by_name(j).key?("edge.md")
+# 作業ツリーの側だけが上限を超える (基準の版の側は小さい)。
+r = new_repo
+write(r, "a.md", PLAIN)
+commit(r)
+write(r, "a.md", "c" * (max + 1))
+out, _err, st = run(r, "--base", "HEAD")
+check "T23 work tree side over 1 MiB is exit 2", st.exitstatus == 2 && out.empty?
+# 上限を超える file を指す symlink は、開かずに飛ばす (大きさで止めない)。
+File.binwrite(File.join(tmp, "huge.txt"), "d" * (max + 1))
+File.delete(File.join(r, "a.md"))
+File.symlink(File.join(tmp, "huge.txt"), File.join(r, "a.md"))
+j, st, = jrun(r)
+check "T23 a symlink to a large file is skipped, not read", st.success? && j["inputs"].empty?
 
 # --- T24 壊れた UTF-8 と改行
 r = new_repo

@@ -672,22 +672,33 @@ module JaStyleCheck
 
     # 作業ツリーの側が通常の file でなければ nil (比べた数に入れない)。
     def self.compare(root, oid, path, base_path)
-      full = File.join(root, path)
-      stat = begin
-        File.lstat(full)
-      rescue Errno::ENOENT, Errno::ENOTDIR
-        return nil
-      rescue SystemCallError
-        raise InputError, "#{text_name(path)}: 読めない"
-      end
-      return nil unless stat.file?
-      raise InputError, "#{text_name(path)}: #{MAX_INPUT_BYTES} byte を超える" if stat.size > MAX_INPUT_BYTES
+      bytes = worktree_bytes(root, path)
+      return nil unless bytes
 
-      text, scrubbed = JaStyleCheck.decode(File.binread(full))
+      text, scrubbed = JaStyleCheck.decode(bytes)
       base_text, base_scrubbed = JaStyleCheck.decode(base_blob(root, oid, base_path))
       doc = Document.new(text, scrubbed: scrubbed)
       before = Document.new(base_text, scrubbed: base_scrubbed)
       Result.new(increased(doc.findings, before.findings), increased(doc.notes, before.notes), doc.stats)
+    end
+
+    # 作業ツリーの file を 1 回だけ開き、開いた file の種類と大きさを見てから、上限つきで読む。
+    # 最後の要素が symlink なら開かない (NOFOLLOW)。FIFO は開くときに待たない (NONBLOCK)。通常の file でなければ nil。
+    # 種類を見てから開き直すと、その間に symlink や大きな file に置き換わったときに、それを読んでしまうため。
+    def self.worktree_bytes(root, path)
+      File.open(File.join(root, path), File::RDONLY | File::NOFOLLOW | File::NONBLOCK) do |file|
+        stat = file.stat
+        return nil unless stat.file?
+        bytes = file.read(MAX_INPUT_BYTES + 1) || "".b
+        raise InputError, "#{text_name(path)}: #{MAX_INPUT_BYTES} byte を超える" if bytes.bytesize > MAX_INPUT_BYTES
+        bytes
+      end
+    rescue Errno::ENOENT, Errno::ENOTDIR, Errno::ELOOP
+      nil
+    rescue InputError
+      raise
+    rescue SystemCallError, IOError
+      raise InputError, "#{text_name(path)}: 読めない"
     end
 
     # 基準の版の内容。その path に通常の file の blob が無ければ空 (追加、symlink、submodule、directory)。

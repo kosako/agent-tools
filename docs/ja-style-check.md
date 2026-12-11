@@ -155,8 +155,9 @@ personal-ja-style-check --base "$(git merge-base origin/main HEAD)"
   - `shared/skills/personal-production-rail/references/policies/` で始まる path
   - `evals` という名前の directory を含む path
   - 名前が `NOTICE.md` の path
-- 作業ツリーの側は symlink を辿らずに見て、通常の file でないもの (symlink、directory、submodule、FIFO) は読まず、比べた
-  file の数にも入れません。
+- 作業ツリーの側の file は、symlink を辿らずに 1 回だけ開き、開いた file の種類と大きさを見てから、上限つきで読みます。
+  通常の file でないもの (symlink、submodule の directory) は読まず、比べた file の数にも入れません。FIFO は git が
+  untracked として選ばず、選ばれる形に置き換わっても、開くときに待ちません。
 - 基準の版の内容は、改名なら元の path、それ以外は同じ path のものです。そこに通常の file の blob が無ければ、空として
   比べます (追加、コピー、作り直した untracked、基準の版の側が symlink・submodule・directory)。改名は git の判定
   (`--find-renames` の既定の 50%) で決め、repo の `diff.renames` の設定に依りません。
@@ -232,3 +233,5 @@ finding の閾値は、agent-tools の実際の文章 (session の返答・Issue
 - `--base` で、add する前に file を移すと、元の path は削除、新しい path は untracked になるので、追加として比べます
   (既存の指摘も増えた指摘として出る)。`git mv` か add の後に走らせると、改名として比べます。
 - `--base` の作業ツリーとの比較では、repo に設定した filter (clean) が `git diff` と同じく動きます。
+- `--base` が symlink を辿らないのは、path の最後の要素だけです。走っている間に途中の directory が symlink に置き換わる
+  競合は防ぎません (作業ツリーは呼び出した側のもの)。
