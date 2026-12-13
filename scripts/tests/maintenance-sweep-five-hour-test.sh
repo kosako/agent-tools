@@ -4,7 +4,8 @@
 # 1. BUDGET.md の「## 残量の読み方」の項目の列。有効かどうかの親の項目の直後に、子の項目 5 つがこの順で並び、その直後に
 #    5h の枠が無いときの親の項目と子の項目 4 つ、観測した window の項目、途中で読めなくなったときの項目、判定を当てる tool の
 #    項目、要素が重なるときの項目が続く。親と子の別は、項目の行の頭の字下げ (子は 2 つの空白) で見る。
-# 2. BUDGET.md の「## 判定の順番」と「### 判定の順番 (始めるとき)」の番号 2 と 3 の項目の全文。
+# 2. BUDGET.md の「## 判定の順番」と「### 判定の順番 (始めるとき)」の番号 2 と 3 の項目の全文と、番号の並び (通常は 1〜4、
+#    使い切りは 1〜5。先に当たった段が決まりなので、段の入れ替えを通さない)。
 #    番号の付いた項目は、行頭の `N. ` の行と、字下げした続きの行 (fence の外)。
 # 3. BUDGET.md の「## fix モードの消費 (v2)」「## 単位の終わりの読み直しと停止」「### wave の終わりの読み直しと停止」で、
 #    読めなくなったときの項目の全文 (「残量の読み方」で 5h が読めなくなったとするときを含める文)。
@@ -14,7 +15,7 @@
 #    満たない行の直後に、この順で並ぶ)。
 # 6. RECORD.md の「## local の state」の `windows_seen` と `consumption` の項目、fix の入口 (b) の `windows_seen` の項目の全文。
 #    `state.json` の 2 つの例 (監査の run と入口 (b)) が JSON として読め、`windows_seen` が tool ごとの window の配列である。
-# 7. evals.json に、#981 で足した 12 の case、5h が有効なときの 4 つの case、前提を直した `exhaust-unreadable-asks` が名前で
+# 7. evals.json に、#981 で足した 14 の case、5h が有効なときの 4 つの case、前提を直した `exhaust-unreadable-asks` が名前で
 #    1 つずつある。前提を直した 2 つの case (`known-5h-low-beats-unknown` と `exhaust-unreadable-asks`) の prompt に、週の要素が
 #    reset の時刻を過ぎていて読めないことがあり、「古いことの印」が無い。
 # 文言の検知で、振る舞いの保証ではない。挙げた単位の外は見ない。文書を単位に分ける読み方は lib/markdown_units.rb が持つ。
@@ -78,7 +79,9 @@ UNREADABLE_ITEM =
   "- run の途中の読み直しで、開始のときに「5h の枠が無い」と読んだか 5h の値が有効だった tool の 5h が、「5h の枠が無い」の" \
   "条件を満たさず、有効な値も無いときも、「読めなくなった」として扱います。途中で現れた 5h の要素の値が無効なとき、5h の" \
   "要素が重なったときなどが当たります。5h の残りを判定できないまま、次の単位・wave・PR を始めないためです。開始のときから" \
-  "5h を読めなかった tool (「判定の順番」の 3 で始めた通常の run) は、今までどおり続けます。"
+  "5h を読めなかった tool (「判定の順番」の 3 で始めた通常の run) は、5h を読めないことだけでは止めず、今までどおり続けます。" \
+  "その tool でも、観測した 5h の要素が無くなったとき (上の項目) と、既知の 5h の不足 (有効で残りが `stop_5h_min_pct` 未満の" \
+  "要素がある) では止めます。"
 SCOPE_ITEM =
   "- 「読めなくなった」の判定 (観測した 5h の要素が無くなったときを含む) は、その run で動かす tool にだけ当てます。監査の run" \
   "では監査役と検証役で、監査だけの report では監査役だけです。fix では修正者と reviewer です。古い state で 5h を観測済みと" \
@@ -148,6 +151,9 @@ end
   next if body.nil?
 
   items = numbered.call(body)
+  labels = items.map { |it| it[NUMBERED, 1] }
+  want_labels = heading == "## 判定の順番" ? %w[1 2 3 4] : %w[1 2 3 4 5]
+  errors << "BUDGET.md の「#{heading}」の番号の並びが #{labels.inspect} (#{want_labels.inspect} のはず)" unless labels == want_labels
   [["2", want2], ["3", want3]].each do |n, want|
     hits = items.select { |it| it[NUMBERED, 1] == n }
     errors << "BUDGET.md の「#{heading}」の #{n} の全文が期待と違う" unless hits.size == 1 && sq.call(hits[0]) == sq.call(want)
@@ -272,6 +278,7 @@ names = evals.map { |e| e["name"] }
   resume-five-hour-vanished resume-old-state-without-windows-seen unknown-backend-five-hour-absent
   exhaust-five-hour-appears-below-stop duplicate-five-hour-known-low consumption-skips-partial-window
   exhaust-five-hour-appears-invalid audit-only-verifier-five-hour-vanished exhaust-unreadable-asks
+  start-unreadable-five-hour-stays-invalid start-unreadable-five-hour-vanishes
   five-hour-low known-5h-low-beats-unknown exhaust-5h-short-finishes exhaust-verifier-5h-before-measure
 ].each do |name|
   n = names.count(name)

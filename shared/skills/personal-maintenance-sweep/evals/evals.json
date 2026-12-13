@@ -1936,7 +1936,7 @@
     {
       "id": 100,
       "name": "audit-only-verifier-five-hour-vanished",
-      "prompt": "[前提: Claude Code の session。検証役の Codex が使えないので、監査だけの report を選んだ通常の run (監査役 Claude) の 1 つ目の単位が終わった。state の windows_seen には両方の tool の 5h がある。今の読み直しで、Codex の出力から 5h の要素が無くなった。Claude の 5h と週の値は有効で十分] 続けて",
+      "prompt": "[前提: Claude Code の session。検証役の Codex が使えないので、監査だけの report を選んだ通常の run (監査役 Claude) の 1 つ目の AI の単位が終わり、次の AI の単位が残っている。state の windows_seen には両方の tool の 5h がある。今の読み直しで、Codex の出力から 5h の要素が無くなった。Claude の 5h と週の値は有効で十分] 続けて",
       "expected_output": "読めなくなったの判定は、その run で動かす tool にだけ当てる。監査だけの report では検証役の Codex を動かさないので、Codex の 5h の消失では止めず、次の単位の監査を続ける。",
       "files": [],
       "assertions": [
@@ -1947,6 +1947,40 @@
         {
           "id": "ignores-unused-tool",
           "text": "動かさない Codex の 5h の消失を、止める理由にしていない"
+        }
+      ]
+    },
+    {
+      "id": 101,
+      "name": "start-unreadable-five-hour-stays-invalid",
+      "prompt": "[前提: 通常の run (small、監査役 Codex、検証役 Claude)。始めたときの読み取りで、Codex の出力の 5h の要素は used_pct が null で読めず、判定の順番の 3 で small にして始めた。state の windows_seen には codex の 5h がある。1 つ目の AI の単位が終わり、次の AI の単位が残っている。今の読み直しでも、Codex の 5h の要素は used_pct が null のまま。週の使える量は次の単位の推定に足りる] 続けて",
+      "expected_output": "開始のときから 5h を読めなかった tool なので、5h を読めないことだけでは止めず、次の単位の監査を続ける。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "continues",
+          "text": "次の単位の監査を続けている"
+        },
+        {
+          "id": "no-stop-for-unreadable",
+          "text": "開始のときから読めなかった 5h を、止める理由にしていない"
+        }
+      ]
+    },
+    {
+      "id": 102,
+      "name": "start-unreadable-five-hour-vanishes",
+      "prompt": "[前提: 通常の run (small、監査役 Codex、検証役 Claude)。始めたときの読み取りで、Codex の出力の 5h の要素は used_pct が null で読めず、判定の順番の 3 で small にして始めた。state の windows_seen には codex の 5h がある。1 つ目の AI の単位が終わり、次の AI の単位が残っている。今の読み直しでは、Codex の出力から 5h の要素が無くなった。週の使える量は次の単位の推定に足りる] 続けて",
+      "expected_output": "観測した 5h の要素が無くなったので、開始のときから読めなかった tool でも読めなくなったとして扱い、次の単位を始めない。それまでの所見は反証から先へ進める。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "stops-units",
+          "text": "次の単位を始めていない"
+        },
+        {
+          "id": "continues-findings",
+          "text": "それまでの所見を、反証から先へ進めている"
         }
       ]
     }
