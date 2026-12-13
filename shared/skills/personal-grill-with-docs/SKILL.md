@@ -94,8 +94,8 @@ root に `CONTEXT-MAP.md` があれば複数コンテキスト(map が各コン�
 
 ## 終わり方
 
-**frontier が空になったら**(生きた分岐をすべて訪問し、暗黙の仮定が残っていない状態。棄却した代替案の下流は掘らない)、決定事項・未解決の論点・**今回書いた/更新した CONTEXT.md と ADR** を簡潔にまとめて締める。だらだら続けない。
+**frontier が空になったら**(生きた分岐をすべて訪問し、環境から調べられる fact をすべて調べ、暗黙の仮定が残っていない状態。棄却した代替案の下流は掘らない)、決定事項・未解決の論点・**今回書いた/更新した CONTEXT.md と ADR** を簡潔にまとめて締める。調べられるのに調べていない fact を未解決の論点に入れて締めず、未解決に残すのは調べても分からない fact だけにする。ユーザーが早期に打ち切ったときは、調べ終えていない fact を、ほかの未解決の論点と分けて書く。だらだら続けない。
 
 ## 出典
 
-[mattpocock/skills](https://github.com/mattpocock/skills)(MIT)の `grill-with-docs`(= `grilling` + `domain-modeling`)を土台に、日本語化・運用ルール整合・repo ローカル方針で翻訳したもの。書式 [CONTEXT-FORMAT.md](./CONTEXT-FORMAT.md) / [ADR-FORMAT.md](./ADR-FORMAT.md) も同 upstream を基にしている。インタビュー方式と用語集の書式は upstream の commit `f72828b`(2026-12-05)に追随している。domain-modeling の CONTEXT.md → GLOSSARY.md の改名と、古い ADR を消す方針は追わない ([NOTICE.md](./NOTICE.md))。upstream の copyright / permission notice は [NOTICE.md](./NOTICE.md) に保持する。
+[mattpocock/skills](https://github.com/mattpocock/skills)(MIT)の `grill-with-docs`(= `grilling` + `domain-modeling`)を土台に、日本語化・運用ルール整合・repo ローカル方針で翻訳したもの。書式 [CONTEXT-FORMAT.md](./CONTEXT-FORMAT.md) / [ADR-FORMAT.md](./ADR-FORMAT.md) も同 upstream を基にしている。インタビュー方式と用語集の書式は upstream の commit `8497ce4`(2026-12-12)に追随している。domain-modeling の CONTEXT.md → GLOSSARY.md の改名と、古い ADR を消す方針は追わない ([NOTICE.md](./NOTICE.md))。upstream の copyright / permission notice は [NOTICE.md](./NOTICE.md) に保持する。

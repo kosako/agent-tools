@@ -4,10 +4,11 @@
 日本語化・運用ルール整合で翻案した derivative work。upstream は MIT License であり、
 下記の copyright notice と permission notice を保持する。
 
-- 参照 commit: `f72828b1963140a33111a18bb3c4c64ebac305bc`(2026-12-05。調査を待たずに質問を出す規則を消した `grilling` の変更に追随。待てという規則も足さない)
-- 前の参照 commit: `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d`(2026-10-31。「はい」で推奨を採る問い方と、fact の調査を別の context で行う点に追随)
-- その前の参照 commit(v1.2.0 round-by-round frontier 追随時): `6654f6b60cd9d5be8b54c6fafe44346dabeb3b76`(2026-08-24)
-- 追随 Issue: #226、#619、#894
+- 参照 commit: `8497ce434abe59d36dc159ef47d46b4f84912c4f`(2026-12-12。`grilling` の終わる条件に、調べられる fact をすべて調べることを足した変更に追随。調べても分からない fact は未解決に残す)
+- 前の参照 commit: `f72828b1963140a33111a18bb3c4c64ebac305bc`(2026-12-05。調査を待たずに質問を出す規則を消した `grilling` の変更に追随。待てという規則も足さない)
+- その前の参照 commit: `4ae2317ddb22b046e26455e4f9c9b3aaaf62212d`(2026-10-31。「はい」で推奨を採る問い方と、fact の調査を別の context で行う点に追随)
+- さらに前の参照 commit(v1.2.0 round-by-round frontier 追随時): `6654f6b60cd9d5be8b54c6fafe44346dabeb3b76`(2026-08-24)
+- 追随 Issue: #226、#619、#894、#972
 - 参照元の更新の検査: repo の `.github/upstream-pins.json` (`grill-me`)。参照 commit を上げたら、その pin と blob の hash も更新する (#623)
 
 ## MIT License (mattpocock/skills)
