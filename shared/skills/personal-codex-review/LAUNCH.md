@@ -66,8 +66,10 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
    "$launch" collect --run-dir "$run_dir"
    ```
 
-   - `DONE` (exit 0): `result` (`<run dir>/result.md`) を読みます。`pane_closed` が false なら、pane の出力を保存できなかったので
-     pane が残っています。
+   - `DONE` (exit 0): `result` (`<run dir>/result.md`) を読みます。`pane_closed` が false なら、今回の回収で
+     script が pane を閉じたことを確かめられなかった、ということです。pane が残っているとは限りません。`launch.json` の
+     `pane_id` が null の run では、`collect` は pane を操作しません。同じ run を回収し直したときは、前の回収で閉じている
+     ことがあります。空でない `pane.log` があれば、出力は保存済みです。
    - `RUNNING` (exit 3): review はまだ動いています。`Status: RUNNING` で pane id・run dir・nonce を返し、process を止めず、
      同じ対象を起動し直しません。後から、同じ run dir にもう一度 `collect` をかけて回収します。
    - `BLOCKED` で `executor-exit`: `Blocked at: executor-exit`。pane は残っています。
@@ -75,7 +77,7 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
      false なら verdict の無い結果で、再実行せずに `Blocked at: executor-result` で停止します (`SKILL.md` §5)。
    - `launch-path` で止まった run を、直接起動や人手 hand-off で走らせたときも、`done.txt` と結果の file の判定には同じ `collect` を
      使えます。ただし、状態の読み方は run によって違います。
-     - `launch.json` の `pane_id` が null の run (herdr が使えない、pane を分割できなかった): `collect` は pane の command を
+     - `launch.json` の `pane_id` が null の run (herdr が使えない、pane の分割の応答から ID を読めなかった): `collect` は pane の command を
        呼びません。`done.txt` があれば、`DONE` か `BLOCKED` を返します。`done.txt` が無いと `RUNNING` を返しますが、直接起動で
        command が `done.txt` を残さずに戻っていたら、下の「直接起動 (fallback)」のとおり `Blocked at: executor-exit` として
        扱います (codex の process が残りうる)。人手 hand-off で、人がまだ実行していないだけなら、実行を待ちます。

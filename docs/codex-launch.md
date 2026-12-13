@@ -163,7 +163,7 @@ personal-codex-launch collect --run-dir <dir> [--waits <1〜3>] [--timeout-ms <1
 ```
 
 - `launch.json` を読み、`herdr pane wait-output <pane> --match <完了の印> --timeout <ms>` を最大 `--waits` 回繰り返します
-  (既定は 3 回、timeout は 300000)。各回の後に、今回の nonce の `done.txt` があれば抜けます。待ちの command の出力と exit は
+  (既定は 3 回、timeout は 300000)。各回の後に、`done.txt` があれば抜けます。待ちの command の出力と exit は
   判定に使いません (完了の正本は `done.txt`。端末に完了の印が出ただけでは完了にしない)。
 - `review` では、`done.txt` がまだ無いとき、`herdr pane process-info` の foreground に `codex` が居るかを見ます。居ないと
   確かめられて `done.txt` も無ければ `BLOCKED` (`executor-exit`) で、残りの待ちを使いません。居るか、確かめられなければ
@@ -180,9 +180,11 @@ personal-codex-launch collect --run-dir <dir> [--waits <1〜3>] [--timeout-ms <1
   (verdict を出さずに止まった review は、同じ理由で止まるため)。再実行するか (新しい run で 1 回だけ) は、呼び出し側が決めます。
 - 完了の条件を満たしたら、`herdr pane read <pane> --source recent-unwrapped --lines 200` の出力をそのまま `pane.log` に保存します
   (JSON として読み直しません)。空でなければ pane を閉じて `"pane_closed":true`、空なら閉じずに `"pane_closed":false` で、どちらも
-  `DONE` です。`BLOCKED` と `RUNNING` では pane を閉じません。
-- `launch-path` で止まった run (pane が無い) は、人が `run.zsh` を走らせた後に、同じ `collect` で判定できます (pane の command は
-  呼びません)。
+  `DONE` です。`pane_closed` は、`pane_id` が null の run (`collect` は pane を操作しない)、`herdr pane read` の失敗
+  (`pane.log` を書かない)、`pane.log` を保存した後の `herdr pane close` の失敗でも false です。`BLOCKED` と `RUNNING` では pane を
+  閉じません。
+- `launch-path` で止まった run のうち `pane_id` が null のものは、人が `run.zsh` を走らせた後に、同じ `collect` で判定できます
+  (pane の command は呼びません)。
 
 | 状態 | stdout | exit |
 | --- | --- | --- |
