@@ -2,20 +2,21 @@
 # personal-maintenance-sweep の残量の判定で、出力に 5h の要素が無い tool を「5h の枠が無い」と読む規則 (#981) の self-test。
 # 次の単位を、空白をすべて除いた全文で比べる (語とその並びを見る。改行の位置、字下げ、空白の有無は見ない)。
 # 1. BUDGET.md の「## 残量の読み方」の項目の列。有効かどうかの親の項目の直後に、子の項目 5 つがこの順で並び、その直後に
-#    5h の枠が無いときの親の項目と子の項目 4 つ、観測した window の項目、要素が重なるときの項目が続く。親と子の別は、項目の
-#    行の頭の字下げ (子は 2 つの空白) で見る。
-# 2. BUDGET.md の「## 判定の順番」と「### 判定の順番 (始めるとき)」の番号 2 の項目の最後の文と、番号 3 の項目の 2 つ目の文。
+#    5h の枠が無いときの親の項目と子の項目 4 つ、観測した window の項目、途中で読めなくなったときの項目、判定を当てる tool の
+#    項目、要素が重なるときの項目が続く。親と子の別は、項目の行の頭の字下げ (子は 2 つの空白) で見る。
+# 2. BUDGET.md の「## 判定の順番」と「### 判定の順番 (始めるとき)」の番号 2 と 3 の項目の全文。
 #    番号の付いた項目は、行頭の `N. ` の行と、字下げした続きの行 (fence の外)。
 # 3. BUDGET.md の「## fix モードの消費 (v2)」「## 単位の終わりの読み直しと停止」「### wave の終わりの読み直しと停止」で、
-#    読めなくなったときの項目の全文 (観測した 5h の要素が無くなったときを含める文)。
+#    読めなくなったときの項目の全文 (「残量の読み方」で 5h が読めなくなったとするときを含める文)。
 # 4. BUDGET.md の「### wave の単位の数」で、測る前の値の項目の中にある、5h の枠が無い tool の文から続く 3 つの文。
 #    「## 消費の記録」の、残す window の 2 つの文と、honest-label の 5h の文とそれに続く文。
 # 5. SKILL.md の「### 2. 規模を決める (予算)」の残量の項目の全文と、「## 停止と縮小」の表の 2 行 (5h の残りが開始の条件に
 #    満たない行の直後に、この順で並ぶ)。
 # 6. RECORD.md の「## local の state」の `windows_seen` と `consumption` の項目、fix の入口 (b) の `windows_seen` の項目の全文。
 #    `state.json` の 2 つの例 (監査の run と入口 (b)) が JSON として読め、`windows_seen` が tool ごとの window の配列である。
-# 7. evals.json に、#981 で足した 10 の case と、5h が有効なときの 4 つの case が名前で 1 つずつある。前提を直した 2 つの case の
-#    prompt に、週の要素が reset の時刻を過ぎていて読めないことがあり、「古いことの印」が無い。
+# 7. evals.json に、#981 で足した 12 の case、5h が有効なときの 4 つの case、前提を直した `exhaust-unreadable-asks` が名前で
+#    1 つずつある。前提を直した 2 つの case (`known-5h-low-beats-unknown` と `exhaust-unreadable-asks`) の prompt に、週の要素が
+#    reset の時刻を過ぎていて読めないことがあり、「古いことの印」が無い。
 # 文言の検知で、振る舞いの保証ではない。挙げた単位の外は見ない。文書を単位に分ける読み方は lib/markdown_units.rb が持つ。
 # 引数で sweep の skill の directory を差し替えられる (変異での確認用)。network access なし。
 set -eu
@@ -73,6 +74,15 @@ SEEN_ITEM =
   "です。中断した run の再開で手順 2 をやり直すときも、`windows_seen` にある 5h の要素が無ければ、新しい単位・wave・PR を" \
   "始めません (反証から先は続ける)。`windows_seen` の無い state (#981 より前に始めた run) は、両方の tool の 5h を観測済み" \
   "として扱います。"
+UNREADABLE_ITEM =
+  "- run の途中の読み直しで、開始のときに「5h の枠が無い」と読んだか 5h の値が有効だった tool の 5h が、「5h の枠が無い」の" \
+  "条件を満たさず、有効な値も無いときも、「読めなくなった」として扱います。途中で現れた 5h の要素の値が無効なとき、5h の" \
+  "要素が重なったときなどが当たります。5h の残りを判定できないまま、次の単位・wave・PR を始めないためです。開始のときから" \
+  "5h を読めなかった tool (「判定の順番」の 3 で始めた通常の run) は、今までどおり続けます。"
+SCOPE_ITEM =
+  "- 「読めなくなった」の判定 (観測した 5h の要素が無くなったときを含む) は、その run で動かす tool にだけ当てます。監査の run" \
+  "では監査役と検証役で、監査だけの report では監査役だけです。fix では修正者と reviewer です。古い state で 5h を観測済みと" \
+  "読むのも、動かす tool だけです。"
 DUP_ITEM =
   "- 同じ window の要素が 2 つ以上あるときも、5h の要素のどれかが有効で、残りが閾値 (`start_5h_min_pct` か" \
   "`stop_5h_min_pct`) 未満なら、既知の 5h の不足として扱います (下の「判定の順番」の 2 と、読み直しの停止の条件)。"
@@ -86,7 +96,7 @@ if reading
   if v.nil?
     errors << "BUDGET.md の「## 残量の読み方」に、有効かどうかの項目が無い"
   else
-    want = [[VALIDITY_CHILDREN, child], [[ABSENT_PARENT], top], [ABSENT_CHILDREN, child], [[SEEN_ITEM, DUP_ITEM], top]]
+    want = [[VALIDITY_CHILDREN, child], [[ABSENT_PARENT], top], [ABSENT_CHILDREN, child], [[SEEN_ITEM, UNREADABLE_ITEM, SCOPE_ITEM, DUP_ITEM], top]]
     expected = want.flat_map { |list, shape| list.map { |w| [w, shape] } }
     expected.each_with_index do |(w, shape), i|
       have = bullets[v + 1 + i]
@@ -116,28 +126,31 @@ numbered = lambda do |text|
   end
   out
 end
-sentences = ->(text) { MU.sentences(text) }
 
 [
   ["## 判定の順番",
-   "5h の枠が無い tool (上の「残量の読み方」) は、この段を素通りする",
-   "5h の枠が無い tool の 5h は、読めない値に数えない"],
+   "2. 既知の 5h の不足 (どちらかの tool の 5h の値が有効で、残りが `start_5h_min_pct` 未満) なら、開始しない。" \
+   "その window の reset の時刻を伝える。週の値が読めないことより先に当てる (読めない値による縮小で、" \
+   "分かっている不足を押し切らない)。5h の枠が無い tool (上の「残量の読み方」) は、この段を素通りする。",
+   "3. 読めない値 (どちらかの tool の 5h か週の値が読めない) があれば、余りを根拠に広げない。5h の枠が無い tool の 5h は、" \
+   "読めない値に数えない。候補の規模は、依頼の範囲があればそれ、無ければ small。読めない理由を伝える。ただし、週の値が" \
+   "読める tool については、候補の規模の推定消費 (依頼の範囲なら、それを覆う最小のプリセットの値) が使える量に収まることを" \
+   "確かめる。収まらなければ開始しない (依頼の範囲なら、範囲を縮めるかを確認する)。読めない値があることで、分かっている" \
+   "週の不足を飛ばさない。"],
   ["### 判定の順番 (始めるとき)",
-   "5h の枠が無い tool は素通りする",
-   "5h の枠が無い tool の 5h は、読めない値に数えない (通常の 3 と同じ)"],
-].each do |heading, last2, second3|
+   "2. 既知の 5h の不足 (どちらかの tool の 5h の値が有効で、残りが `start_5h_min_pct` 未満) なら、開始しない。その" \
+   "window の reset の時刻を伝える (通常の 2 と同じ)。5h の枠が無い tool は素通りする。",
+   "3. 読めない値 (どちらかの tool の 5h か週の値が読めない) があれば、使い切りを始めず、通常の run に切り替えるかを聞く。" \
+   "5h の枠が無い tool の 5h は、読めない値に数えない (通常の 3 と同じ)。" \
+   "通常の 3 の縮小を黙って当てない (頼まれた予算の方針と違う run が始まるため)。線を判定できないまま使い切らない。"],
+].each do |heading, want2, want3|
   body = section.call(budget, "BUDGET.md", heading)
   next if body.nil?
 
   items = numbered.call(body)
-  item = ->(n) { items.select { |it| it[NUMBERED, 1] == n } }
-  i2 = item.call("2")
-  i3 = item.call("3")
-  if i2.size != 1 || sentences.call(i2[0]).last != sq.call(last2)
-    errors << "BUDGET.md の「#{heading}」の 2 の最後の文が #{last2.inspect} でない"
-  end
-  if i3.size != 1 || sentences.call(i3[0])[1] != sq.call(second3)
-    errors << "BUDGET.md の「#{heading}」の 3 の 2 つ目の文が #{second3.inspect} でない"
+  [["2", want2], ["3", want3]].each do |n, want|
+    hits = items.select { |it| it[NUMBERED, 1] == n }
+    errors << "BUDGET.md の「#{heading}」の #{n} の全文が期待と違う" unless hits.size == 1 && sq.call(hits[0]) == sq.call(want)
   end
 end
 
@@ -145,13 +158,13 @@ end
 [
   ["## fix モードの消費 (v2)",
    "  - 開始のときは読めた値が読めなくなった、または Codex が usage limit で止まった、のどちらかなら同じく止める。" \
-   "その run で観測した 5h の要素が無くなったときも、読めなくなったに当たる (上の「残量の読み方」)。"],
+   "上の「残量の読み方」で 5h が読めなくなったとするとき (観測した 5h の要素が無くなった、など) も、同じく止める。"],
   ["## 単位の終わりの読み直しと停止",
-   "- 開始のときは読めた値が、読み直しで読めなくなった (それ以降は余りを根拠に続けない)。その run で観測した 5h の要素が" \
-   "無くなったときも、これに当たる (上の「残量の読み方」)"],
+   "- 開始のときは読めた値が、読み直しで読めなくなった (それ以降は余りを根拠に続けない)。上の「残量の読み方」で 5h が" \
+   "読めなくなったとするとき (観測した 5h の要素が無くなった、など) も、これに当たる"],
   ["### wave の終わりの読み直しと停止",
-   "- 開始のときは読めた値が、読み直しで読めなくなった。その run で観測した 5h の要素が無くなったときも、これに当たる" \
-   "(「残量の読み方」)"],
+   "- 開始のときは読めた値が、読み直しで読めなくなった。「残量の読み方」で 5h が読めなくなったとするとき (観測した 5h" \
+   "の要素が無くなった、など) も、これに当たる"],
 ].each do |heading, want|
   body = section.call(budget, "BUDGET.md", heading)
   next if body.nil?
@@ -197,8 +210,10 @@ step2 = section.call(skill, "SKILL.md", "### 2. 規模を決める (予算)")
 if step2
   want = "- 残量は operating-loop の「割当」と同じ読み取り口 (`personal-usage-reader`。exit 0 の出力だけを使う) から、" \
          "tool ごと・window ごとに読み、有効かどうかも window ごとに判定する。tool の間で % を比べない。出力に 5h の要素が" \
-         "無い tool は、その run で 5h を観測していなければ「5h の枠が無い」と読み、5h の条件を当てず、読めない値にも数えない。" \
-         "観測した 5h が後で無くなったら、読めなくなったとして扱う。詳しくは [BUDGET.md](BUDGET.md) の「残量の読み方」にある (#981)。"
+         "無い tool を「5h の枠が無い」と読むのは、[BUDGET.md](BUDGET.md) の「残量の読み方」の条件をすべて満たすときだけにする。" \
+         "条件は、tool の出力が使えること、`backend` が `subscription` であること、`limits` が決まった形であること、その run で 5h を" \
+         "観測していないことの 4 つ。枠が無い tool には 5h の条件を当てず、読めない値にも数えない。読み直しで 5h が読めなくなった" \
+         "とき (観測した 5h の要素が無くなった、など) は止める (#981)。"
   hits = MU.bullets(step2).select { |b| sq.call(b) == sq.call(want) }
   errors << "SKILL.md の手順 2 に、残量の項目 (全文) が 1 つでない: #{hits.size}" unless hits.size == 1
 end
@@ -210,8 +225,8 @@ if stop
   want = [
     "| 出力に 5h の要素が無く、その run で 5h を観測していない (「5h の枠が無い」の条件を満たす) | 5h の条件を当てず、" \
     "読めない値にも数えない。週の値で判定する |",
-    "| その run で観測した 5h の要素が、読み直しや再開で無くなった | 読めなくなったとして扱う。新しい単位・wave・PR を" \
-    "始めず、それまでの所見は反証と記録まで進める |",
+    "| 読み直しで 5h が読めなくなった (観測した 5h の要素が無くなった、枠が無いと読んだ tool に無効な 5h の要素が現れた、" \
+    "など。再開では観測した要素が無くなったとき) | 新しい単位・wave・PR を始めず、それまでの所見は反証と記録まで進める |",
   ].map { |r| sq.call(r) }
   if anchor.nil? || rows[anchor + 1, 2] != want
     errors << "SKILL.md の「## 停止と縮小」で、5h の残りの行の直後に #981 の 2 行がこの順で無い"
@@ -229,8 +244,8 @@ if state
     "- `consumption` には、前と後の両方で値が有効な window だけを残す (片方にしか値が無い window は残さない。`BUDGET.md` の" \
     "「消費の記録」)。",
     "- `windows_seen` は上の監査の run と同じ (残量を読むたびに足す。key の無い state は、両方の tool の 5h を観測済みとして" \
-    "読む)。PR を始める前と、review の round の前後に読み直したとき、観測した 5h の要素が無くなっていたら止める" \
-    "(`BUDGET.md` の「fix モードの消費」。#981)。",
+    "読む)。PR を始める前と、review の round の前後に読み直したとき、5h が読めなくなっていたら止める (観測した" \
+    "5h の要素が無くなった、など。`BUDGET.md` の「残量の読み方」と「fix モードの消費」。#981)。",
   ].each do |want|
     n = bullets.count(sq.call(want))
     errors << "RECORD.md の「## local の state」に、項目 #{want[0, 40].inspect} (全文) が 1 つでない: #{n}" unless n == 1
@@ -256,6 +271,7 @@ names = evals.map { |e| e["name"] }
   weekly-only-normal-picks-preset weekly-only-exhaust-starts one-sided-5h-low five-hour-vanished-mid-run
   resume-five-hour-vanished resume-old-state-without-windows-seen unknown-backend-five-hour-absent
   exhaust-five-hour-appears-below-stop duplicate-five-hour-known-low consumption-skips-partial-window
+  exhaust-five-hour-appears-invalid audit-only-verifier-five-hour-vanished exhaust-unreadable-asks
   five-hour-low known-5h-low-beats-unknown exhaust-5h-short-finishes exhaust-verifier-5h-before-measure
 ].each do |name|
   n = names.count(name)
