@@ -185,15 +185,18 @@ usage: check-skill-behavior.sh --cases <cases.json> --results <results.json> [--
 - `expand-vendored-policy.sh`: production-rail が vendor する takt の policy の `{{include:<kind>/<name>}}` を
   展開する (#622)。takt の facet-includes と同じ規則で token を partial の本文に置き換え、入れ子も展開する。
   循環・見つからない partial・形の外れた参照・symlink を通る file (途中の dir を含む) は error。空白は JavaScript の
-  `\s` と同じ集合で読む。取得 (pin を指定した Contents API) は
-  呼び出し側が行い、この script は network に触れない。手順は
+  `\s` と同じ集合で読む。include の展開の後に、独立した 1 行の `{{machine_check:<namespace>/<name>}}` を、
+  `--checks-root` の下の check の定義 (`<id>/check.yaml`) の `guidance.ja` が指す説明の本文で置き換える (#971)。印が
+  あるのに `--checks-root` が無い、印の形が外れる、定義や説明を読めない・空・symlink を通るときは error。取得 (pin を
+  指定した Contents API) は呼び出し側が行い、この script は network に触れない。手順は
   [policies の NOTICE](../shared/skills/personal-production-rail/references/policies/NOTICE.md)。
 
 ```text
-usage: expand-vendored-policy.sh --root DIR --facets-root PATH --entry PATH [--check FILE]
+usage: expand-vendored-policy.sh --root DIR --facets-root PATH --entry PATH [--checks-root PATH] [--check FILE]
 ```
 
-- exit code: 0 は ok、`--check` の不一致は 1、引数・include の誤り・file を読めないときは 2。
+- exit code: 0 は ok、`--check` の不一致は 1、引数・include や印の誤り・check の定義や説明の誤り・file を読めないときは 2
+  (stdout には何も出さない)。
 - self-test: `tests/expand-vendored-policy-test.sh`
 
 - `probe-skill-routing.sh`: skill routing acceptance harness の probe runner (実機)。候補 skill

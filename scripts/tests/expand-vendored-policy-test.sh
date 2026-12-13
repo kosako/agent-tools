@@ -288,6 +288,7 @@ for langs in 'languages:' 'languages: [guidance/ja/j.md]' 'languages: guidance/j
     common: guidance/ja/common.md
     $langs
 "
+  err_has "Y08 $langs" "guidance.ja.languages must map"
 done
 # Y09: 参照元の形。javascript と typescript が同じ file を指し、common の後に出現順で 1 回ずつ並ぶ。en と script は読まない
 yaml_case "Y09 upstream shape" 0 'name: y/c
@@ -322,24 +323,28 @@ yaml_case "common repeated by a language" 0 'guidance:
       javascript: guidance/ja/common.md
 ' 'C\n'
 
-# F01: 決めた場所の regular file が要る
+# F01: 決めた場所の regular file が要る。<id>.yaml の形は、説明が読める場所にあっても定義として読まない
 rm -rf "${root:?}/$checks/f"
-mkdir -p "$root/$checks/f"
+mkdir -p "$root/$checks/f/guidance/ja" "$root/$checks/f/b/guidance/ja"
 printf '%s' "$COMMON_ONLY" > "$root/$checks/f/b.yaml"
+printf 'C\n' > "$root/$checks/f/guidance/ja/common.md"
+printf 'C\n' > "$root/$checks/f/b/guidance/ja/common.md"
 mc_case "F01 only <id>.yaml" 2 '{{machine_check:f/b}}\n'
+err_has "F01 only <id>.yaml" "missing check definition"
 mk_check f/b "$COMMON_ONLY"
 mc_case "F01 missing guidance" 2 '{{machine_check:f/b}}\n'
+err_has "F01 missing guidance" "missing guidance"
 mkdir -p "$root/$checks/f/b/guidance/ja/common.md"
 mc_case "F01 guidance is a dir" 2 '{{machine_check:f/b}}\n'
+err_has "F01 guidance is a dir" "missing guidance"
 # F02: 説明の path の形 (結合の前に見る。行き先に file があっても読まない)
-mk_check f/b "$COMMON_ONLY"
-mk_guide f/b x.md 'X\n'
-mk_guide f/b guidance/ja/common.md 'C\n'
 for p in "$root/$checks/f/b/x.md" "''" ../b/x.md guidance/../x.md guidance//ja/common.md ./x.md guidance/; do
   mk_check f/b "guidance:
   ja:
     common: $p
 "
+  mk_guide f/b x.md 'X\n'
+  mk_guide f/b guidance/ja/common.md 'C\n'
   mc_case "F02 guidance path '$p'" 2 '{{machine_check:f/b}}\n'
   if [ "$p" = "''" ]; then err_has "F02 empty" "guidance.ja.common must be a non-empty string"; else err_has "F02 '$p'" "invalid guidance path"; fi
 done
@@ -409,10 +414,29 @@ printf 'x\nC' > "$tmp/mc-stale"
 run_expand "R02 check differs" 1 "$mc_entry" --checks-root "$checks" --check "$tmp/mc-stale"
 [ ! -s "$tmp/out" ] || fail "R02: --check must not print the expansion"
 # R03: 2 つ目の印の説明を読めなければ、1 つ目を置き換えていても何も出さずに exit 2。--check でも不一致より先に exit 2
-printf '{{machine_check:a/b}}\n{{machine_check:f/missing}}\n' > "$root/$mc_entry"
+# 2 つ目の定義は正しく、説明だけが無い (説明を読む段まで進んで止まる)。
+mk_check r/missing "$COMMON_ONLY"
+printf '{{machine_check:a/b}}\n{{machine_check:r/missing}}\n' > "$root/$mc_entry"
 run_expand "R03 second marker fails" 2 "$mc_entry" --checks-root "$checks"
 [ ! -s "$tmp/out" ] || fail "R03: an error must not print a partial expansion"
+err_has "R03 second marker fails" "missing guidance"
 run_expand "R03 second marker fails with --check" 2 "$mc_entry" --checks-root "$checks" --check "$tmp/mc-stale"
+[ ! -s "$tmp/out" ] || fail "R03 with --check: an error must not print anything"
+err_has "R03 second marker fails with --check" "missing guidance"
+
+# YAML の型の変換の失敗と深い入れ子も、展開の error (exit 2、stdout は空) で、--check の不一致 (exit 1) にしない
+yaml_case "YAML tag that fails to convert" 2 'guidance:
+  ja:
+    common: !!float true
+'
+err_has "YAML tag that fails to convert" "cannot read the check definition"
+deep=$(ruby -e 'print "[" * 20000, "]" * 20000')
+yaml_case "YAML deep nesting" 2 "guidance: $deep
+"
+err_has "YAML deep nesting" "cannot read the check definition"
+printf '{{machine_check:y/c}}\n' > "$root/$mc_entry"
+run_expand "YAML deep nesting with --check" 2 "$mc_entry" --checks-root "$checks" --check "$tmp/mc-stale"
+[ ! -s "$tmp/out" ] || fail "YAML deep nesting with --check: an error must not print anything"
 
 # --- vendor した review.md に include の token が残っていない ---
 vendored="$script_dir/../../shared/skills/personal-production-rail/references/policies/review.md"
