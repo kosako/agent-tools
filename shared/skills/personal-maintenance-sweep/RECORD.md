@@ -335,6 +335,7 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
   "roles": { "auditor": "codex", "verifier": "claude", "reason": "claude=12 codex=1" },
   "preset": "medium",
   "budget": { "<tool>": { "<window>": { "remaining_pct": 48, "resets_at": "…" } } },
+  "windows_seen": { "codex": ["weekly"], "claude-code": ["5h", "weekly"] },
   "units": [
     { "n": 1, "dimension": "ci", "area": ".github/workflows", "status": "audited",
       "ci_check": { "exit": 1, "stderr": "", "since": "2026-09-02T00:15:00Z", "until": "2026-10-02T00:15:00Z",
@@ -369,6 +370,11 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
   personal-upstream-pin-check の結果 (`exit` は exit code、`stderr` は全文)。起動できなかったときは `exit` を null にし、
   `stderr` に理由を書く。再開でかけ直したら上書きする。`stdout` は `units/<n>/result.json` に置く (確かめられずに所見なしで
   `done` にしたときは置かない)。所見は反証にかけないので、保存したら単位は `refuted` になる。消費は残さない。
+- `windows_seen` は、その run で残量を読んだ出力にあった window の一覧 (tool ごと)。読むたびに、出力にあった window を
+  足し、消さない (値が無効だった要素も足す)。観測した 5h の要素が後の読み直しや再開で無くなったら、`BUDGET.md` の
+  「残量の読み方」のとおり読めなくなったとして扱う。この key の無い state は、両方の tool の 5h を観測済みとして読む (#981)。
+- `consumption` には、前と後の両方で値が有効な window だけを残す (片方にしか値が無い window は残さない。`BUDGET.md` の
+  「消費の記録」)。
 - 単位が終わるたびに書き直す。中断しても、`status` が `done` でない単位から再開できる。
 - `filing` は起票を始める所見の印で、同時に 1 件だけ置く。`intent: create_issue` は Issue を作ろうとしていることを示す。
   起票の直前に保存し、Issue の番号を得たら、同じ state の更新でその印を消して `filed` に番号と fingerprint を書く。
@@ -430,9 +436,13 @@ fix モードの入口 (b) (起票済みの所見から。`FIX.md`) の run は�
 
 ```json
 { "run_id": "20261005T100000", "repo": "<owner>/<repo>", "target_commit": "<着手時の base の OID>", "mode": "fix", "entry": "b",
-  "candidates": [ { "issue": 354, "fix": true }, { "issue": 360, "fix": false, "reason": "…" } ] }
+  "candidates": [ { "issue": 354, "fix": true }, { "issue": 360, "fix": false, "reason": "…" } ],
+  "windows_seen": { "codex": ["weekly"], "claude-code": ["weekly"] } }
 ```
 
+- `windows_seen` は上の監査の run と同じ (残量を読むたびに足す。key の無い state は、両方の tool の 5h を観測済みとして
+  読む)。PR を始める前と、review の round の前後に読み直したとき、5h が読めなくなっていたら止める (観測した
+  5h の要素が無くなった、など。`BUDGET.md` の「残量の読み方」と「fix モードの消費」。#981)。
 - `candidates` は候補の選定の結果 (Issue 番号ごとに、直すか直さないかと、直さない理由。`reason` は直さないとき
   だけ) で、修正の記録ではありません。修正の進み具合は今どおり `fixes.json` だけに置きます (`FIX.md` の「記録」)。
 - `latest-run` は更新しません (監査をした最後の run を指したままにする)。上書きすると、中断した監査の run の

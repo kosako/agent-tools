@@ -6,6 +6,8 @@
 # - entry は在るのに指す先が無い symlink・途中の dir (XDG_CONFIG_HOME 自体を含む) が指す先の無い symlink・regular file
 #   でない・JSON として読めない・在ると確かめた後に読む間に消えた = exit 2 で理由を stderr に出し、stdout は空 (既定値に
 #   倒さない)。読む間に消えた競合は、File.read だけを ENOENT にする stub を RUBYOPT で読み込ませて作る (#609 の review)
+# - 5h の閾値の key (#981): 既定値 (開始 30、停止 10)、読んだ値、同じ値は exit 0。0〜100 の数でない値と、停止の閾値が開始の
+#   閾値 (既定値を含む) より大きいときは exit 2
 # 引数で sweep の skill の directory を差し替えられる (変異での確認用)。network access なし。
 set -eu
 
@@ -119,5 +121,35 @@ RB_ENOENT="$tmp/no-such-target"
 expect_ok "stub は対象の外では読む" "$tmp/real" 0
 RB_OPT=
 RB_ENOENT=
+
+# 5h の閾値の key (#981)。5h の要素が出力から消えても、戻ったときに効くよう、key と検証を残している。
+# $1 = label、$2 = XDG_CONFIG_HOME、$3 = 期待する start_5h_min_pct、$4 = 期待する stop_5h_min_pct
+expect_5h() {
+  run_block "$2" || fail "$1: exit 0 のはず (rc=$?): $(cat "$tmp/err")"
+  got=$(ruby -rjson -e 'j = JSON.parse(File.read(ARGV[0])); puts "#{j["start_5h_min_pct"]} #{j["stop_5h_min_pct"]}"' "$tmp/out") ||
+    fail "$1: 出力が JSON でない: $(cat "$tmp/out")"
+  [ "$got" = "$3 $4" ] || fail "$1: 5h の閾値は $3 $4 のはず (got=$got)"
+  [ ! -s "$tmp/err" ] || fail "$1: stderr は空のはず: $(cat "$tmp/err")"
+}
+# $1 = dir の名前、$2 = 設定 file の中身
+put_config() {
+  mkdir -p "$tmp/$1/agent-tools"
+  printf '%s\n' "$2" > "$tmp/$1/agent-tools/maintenance-sweep.json"
+}
+expect_5h "5h の閾値の既定値" "$tmp/empty" 30 10
+put_config fh-set '{"start_5h_min_pct":50,"stop_5h_min_pct":20}'
+expect_5h "5h の閾値を読む" "$tmp/fh-set" 50 20
+put_config fh-equal '{"start_5h_min_pct":20,"stop_5h_min_pct":20}'
+expect_5h "停止の閾値が開始の閾値と同じ" "$tmp/fh-equal" 20 20
+put_config fh-start-high '{"start_5h_min_pct":101}'
+expect_stop "開始の閾値が 100 を超える" "$tmp/fh-start-high" "start_5h_min_pct が 0〜100 の数でない"
+put_config fh-stop-low '{"stop_5h_min_pct":-1}'
+expect_stop "停止の閾値が 0 未満" "$tmp/fh-stop-low" "stop_5h_min_pct が 0〜100 の数でない"
+put_config fh-start-string '{"start_5h_min_pct":"30"}'
+expect_stop "開始の閾値が文字列" "$tmp/fh-start-string" "start_5h_min_pct が 0〜100 の数でない"
+put_config fh-order '{"start_5h_min_pct":20,"stop_5h_min_pct":30}'
+expect_stop "停止の閾値が開始の閾値より大きい" "$tmp/fh-order" "stop_5h_min_pct が start_5h_min_pct より大きい"
+put_config fh-order-default '{"stop_5h_min_pct":40}'
+expect_stop "停止の閾値が既定の開始の閾値より大きい" "$tmp/fh-order-default" "stop_5h_min_pct が start_5h_min_pct より大きい"
 
 echo "ok: maintenance-sweep-config"
