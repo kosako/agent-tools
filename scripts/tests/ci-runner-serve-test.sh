@@ -509,14 +509,19 @@ pgrep -f -- "$tmp/stub/child" >/dev/null || fail "S19: serve must not KILL the c
 pkill -KILL -f -- "$tmp/stub/child" || true
 
 # X: serve の中の例外 -> 共通の出口で子に TERM を送ってから、exit 1 で戻る
+# 例外は、子が START を書いた後に起こす。偽の子は count を書いてから TERM の trap を入れるので、count を見て起こすと、
+# 起動の遅い runner では trap の前に TERM が届き、子が TERM を書かずに終わる (#965)。CI_RUNNER_TEST_DELAY_X で count と
+# trap の間に待ちを入れると、その形を作れる。
 reset kosako/a
 plan kosako_a "300 0"
 plan cleanup "0.05 0"
+[ -z "${CI_RUNNER_TEST_DELAY_X:-}" ] || printf '%s\n' "$CI_RUNNER_TEST_DELAY_X" > "$tmp/stub/delay-kosako_a-0"
 extra='calls = 0
+events = File.join(ENV.fetch("STUB_DIR"), "events.log")
 original = CiRunner.method(:start_due_children)
 CiRunner.define_singleton_method(:start_due_children) do |*a|
   calls += 1
-  raise "boom" if File.exist?(File.join(ENV.fetch("STUB_DIR"), "count-kosako_a")) && calls > 3
+  raise "boom" if calls > 3 && File.exist?(events) && File.read(events).include?(" kosako_a START")
   original.call(*a)
 end'
 start_serve
