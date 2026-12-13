@@ -84,7 +84,7 @@ repo の定期メンテナンスを 1 run 回す手順です。全体を監査�
     run の記録を見る: `pending` の単位は監査の `units/<n>/codex-run`、`audited` の単位は反証の run の `refute-run`
     (`RECORD.md`)。`refuted` と `done` の単位は、回収済みなので見ない (状態を戻さない)。`ci` と `upstream` の単位は
     監査で Codex を起動しないので記録が無く、`pending` なら手順 3 のとおり script をかけ直す。
-    - 記録した run dir に、その run の nonce (run script の先頭に埋めた値) の `done.txt` が無ければ、Codex がまだ
+    - 記録した run dir に `done.txt` が無ければ、Codex がまだ
       動いている (止まったとは限らない) として、`target_commit` に関わらず起動し直さず、run dir を添えて人に返す
       (`CODEX-LAUNCH.md` の「完了の判定」の実行中。止めるかは人が決める)。人が決めるまで、この repo で Codex を
       新しく起動しない (ほかの単位の監査・反証も、`target_commit` が違うときの新しい run も)。ほかの単位の回収

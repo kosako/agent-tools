@@ -46,7 +46,7 @@ ITEM_SAVE =
 ITEM_COUNT =
   '- 回数: 1 grill あたり **起動は合計 3 回まで** (再実行を含む)。' \
   '**同時に動く相談は 1 件**。' \
-  '前の相談が実行中 (今回の nonce の `done.txt` が無い) なら新しく起こしません。'
+  '前の相談が実行中 (run dir に `done.txt` が無い) なら新しく起こしません。'
 CONSULT_ITEMS = [["round 1 の前の項目", ITEM_ROUND1], ["追加の相談の項目", ITEM_EXTRA],
                  ["節約で省く項目", ITEM_SAVE], ["回数の項目", ITEM_COUNT]].freeze
 SKILL_PARAGRAPH =

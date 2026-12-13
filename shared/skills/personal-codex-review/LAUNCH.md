@@ -66,10 +66,10 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
    "$launch" collect --run-dir "$run_dir"
    ```
 
-   - `DONE` (exit 0): `result` (`<run dir>/result.md`) を読みます。`pane_closed` が false なら、script は pane を閉じたことを
-     確かめていません。`launch.json` の `pane_id` が null の run には、pane がもともとありません。pane のある run では pane が
-     残っていて、`pane.log` が空でなければ出力は保存済みで、閉じる操作だけが失敗しています。`pane.log` が無いか空なら、出力は
-     保存できていません。
+   - `DONE` (exit 0): `result` (`<run dir>/result.md`) を読みます。`pane_closed` が false なら、今回の回収で
+     script が pane を閉じたことを確かめられなかった、ということです。pane が残っているとは限りません。`launch.json` の
+     `pane_id` が null の run には pane がもともと無く、同じ run を回収し直したときは、前の回収で閉じていることがあります。
+     空でない `pane.log` があれば、出力は保存済みです。
    - `RUNNING` (exit 3): review はまだ動いています。`Status: RUNNING` で pane id・run dir・nonce を返し、process を止めず、
      同じ対象を起動し直しません。後から、同じ run dir にもう一度 `collect` をかけて回収します。
    - `BLOCKED` で `executor-exit`: `Blocked at: executor-exit`。pane は残っています。

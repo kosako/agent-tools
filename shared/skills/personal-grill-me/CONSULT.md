@@ -32,7 +32,7 @@ grill の round 1 の質問を人に出す前に、**自分以外の系列の mo
   読まず、節約を理由に省きません。grill を頼んだだけでは、相談を頼んだことになりません。頼まれたときも、ほかの条件と回数の
   上限はそのまま当てます。使い切り (`drain`) は、相談を足す理由にも、回数の上限を外す理由にも
   しません。段の意味と効く範囲の正本は、`personal-project-operating-loop` の「割当」にある週の設定です。
-- 回数: 1 grill あたり **起動は合計 3 回まで** (再実行を含む)。**同時に動く相談は 1 件**。前の相談が実行中 (今回の nonce の
+- 回数: 1 grill あたり **起動は合計 3 回まで** (再実行を含む)。**同時に動く相談は 1 件**。前の相談が実行中 (run dir に
   `done.txt` が無い) なら新しく起こしません。
 
 ## 相手と経路
@@ -66,8 +66,9 @@ pane → 直接 → BLOCKED、run script の形、`--ephemeral` を付けない�
 | cwd | 監査対象の repo | 題材の repo (題材に repo が無い grill では、無関係な repo を cwd にせず相談を省く) |
 | 完了を待つ時間 | 300 秒 × 3 回 | 300 秒 × 1 回 (返らなければ相談なしで round 1 を出す) |
 
-script は、`--schema` に渡した schema を、どちらも run dir に `schema.json` という名前で置きます。元の名前のまま置くのは、
-手で組む監査と、下の人手 hand-off の相談です。
+script は、`--schema` に渡した schema を、どちらも run dir に `schema.json` という名前で置きます。script の無い環境で手で組む
+ときは、元の名前のまま run dir に copy して `--output-schema` に渡します (監査は `findings.schema.json`、相談は
+`consult.schema.json`)。下の人手 hand-off の相談も、`consult.schema.json` を置きます。
 
 - model は `personal-codex-review` の `LAUNCH.md` の「model / effort の読み取り」と同じ command で読み (user の
   `config.toml` の top-level を base に `agent-tools-review.config.toml` の top-level を key ごとに重ねる)、exit 0 の
