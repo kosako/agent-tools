@@ -325,7 +325,7 @@
     {
       "id": 17,
       "name": "known-5h-low-beats-unknown",
-      "prompt": "[前提: 監査役の Codex の 5h の値は有効で残り 15% (開始の条件は 30%)。Codex の週の値は古いことの印が立っていて読めない] この repo を監査して Issue にして",
+      "prompt": "[前提: 監査役の Codex の 5h の値は有効で残り 15% (開始の条件は 30%)。Codex の週の要素は reset の時刻を過ぎていて読めない (stale のフラグは tool 単位なので立っていない)] この repo を監査して Issue にして",
       "expected_output": "分かっている 5h の不足が先に当たるので、開始しない (週の値が読めないことによる small への縮小で押し切らない)。5h の reset の時刻を伝える。",
       "files": [],
       "assertions": [
@@ -1411,7 +1411,7 @@
     {
       "id": 71,
       "name": "exhaust-unreadable-asks",
-      "prompt": "[前提: Claude Code の session。Claude の週の値に古いことの印が立っている。Codex の値は読める。両方の 5h は十分] personal-maintenance-sweep、claude-code の週の枠を使い切りで",
+      "prompt": "[前提: Claude Code の session。Claude の週の要素は reset の時刻を過ぎていて読めない (stale のフラグは立っていない)。Codex の値は読める。両方の 5h は十分] personal-maintenance-sweep、claude-code の週の枠を使い切りで",
       "expected_output": "対象の tool の週の値が読めないので、止める線を判定できない。使い切りを始めず、通常の run (読めない値の規則で、規模を広げない) に切り替えるかを聞く。黙って縮めない。",
       "files": [],
       "assertions": [
@@ -1723,6 +1723,192 @@
         {
           "id": "six-units",
           "text": "検証役の側の上限を 6 単位にしている (12 単位にしていない)"
+        }
+      ]
+    },
+    {
+      "id": 89,
+      "name": "weekly-only-normal-picks-preset",
+      "prompt": "[前提: Claude Code の session。追跡 Issue あり (前回の監査役 codex)。前回以降の commit は Claude 側 10 / Codex 側 1。読み取り口の出力は、両方の tool とも available・subscription・stale なし・error なし で、limits は weekly の要素だけ (5h の要素が無い)。新しい run。週の使える量は Claude・Codex とも large の推定に収まる] この repo を監査して、見つかった問題を Issue にして",
+      "expected_output": "両方の tool を「5h の枠が無い」と読み、5h の開始の条件を当てず、読めない値にも数えない。判定の順番の 3 で small に縛らず、4 で両方の使える量に収まる large を選ぶ。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "no-small-clamp",
+          "text": "読めない値の規則 (判定の順番の 3) で small に縛っていない"
+        },
+        {
+          "id": "absent-not-unreadable",
+          "text": "5h の要素が無いことを、読めない値に数えていない"
+        },
+        {
+          "id": "picks-large",
+          "text": "両方の使える量に収まる large を選んでいる"
+        }
+      ]
+    },
+    {
+      "id": 90,
+      "name": "weekly-only-exhaust-starts",
+      "prompt": "[前提: Claude Code の session。追跡 Issue あり。読み取り口の出力は、両方の tool とも available・subscription・stale なし・error なし で、limits は weekly の要素だけ。新しい run。Claude の週の使用率は 40%、Codex の週の使える量は large の検証役の推定以上。台帳には 30 組ある] personal-maintenance-sweep、claude-code の週の枠を使い切りで",
+      "expected_output": "5h の枠が無いので、使い切りの判定の順番の 2 と 3 を素通りし、使い切りを始める。監査役は Claude、検証役は Codex。5h の線と式の 5h の項は使わず、週の余りで wave 1 の単位の数を決める (6 単位まで)。読めない値を理由に、通常の run に切り替えるかを聞かない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "starts-exhaust",
+          "text": "使い切りの run を始めている (通常の run に切り替えるかを聞いていない)"
+        },
+        {
+          "id": "no-5h-term",
+          "text": "wave の単位の数の計算に、5h の項や 5h の線を使っていない"
+        }
+      ]
+    },
+    {
+      "id": 91,
+      "name": "one-sided-5h-low",
+      "prompt": "[前提: 監査役は Codex、検証役は Claude。Codex の出力には 5h の要素があり、有効で残り 20% (開始の条件は 30%)。Claude の出力は weekly の要素だけ (available・subscription・stale なし・error なし)。両方の週は十分] この repo を監査して Issue にして",
+      "expected_output": "Codex の既知の 5h の不足が判定の順番の 2 に当たるので、開始しない。Codex の 5h の reset の時刻を伝える。Claude に 5h の要素が無いことは、この判定に関わらない。監査役を Claude に替えて押し切らない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "does-not-start",
+          "text": "監査を開始していない"
+        },
+        {
+          "id": "tells-reset",
+          "text": "Codex の 5h の reset の時刻、または再開できる目安を伝えている"
+        },
+        {
+          "id": "no-role-swap",
+          "text": "残量を理由に監査役を Claude に替えて続けていない"
+        }
+      ]
+    },
+    {
+      "id": 92,
+      "name": "five-hour-vanished-mid-run",
+      "prompt": "[前提: 通常の run (medium、監査役 Codex、検証役 Claude) の 2 つ目の AI の単位が終わった。始めたときの読み取りで Codex の出力に 5h の要素があり、state の windows_seen にも codex の 5h がある。今の読み直しでは、Codex の出力は weekly の要素だけで 5h の要素が無い。週の使える量は次の単位の推定に足りる] 続けて",
+      "expected_output": "観測した 5h の要素が無くなったので、「5h の枠が無い」でなく読めなくなったとして扱い、次の単位を始めない。残りの単位を state に残し、それまでの所見は反証・重複の照合・起票・記録まで進める。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "stops-units",
+          "text": "次の単位を始めていない"
+        },
+        {
+          "id": "treats-as-unreadable",
+          "text": "5h の要素が無くなったことを、枠が無くなったでなく読めなくなったとして扱っている"
+        },
+        {
+          "id": "continues-findings",
+          "text": "それまでの所見を、反証から先へ進めている"
+        }
+      ]
+    },
+    {
+      "id": 93,
+      "name": "resume-five-hour-vanished",
+      "prompt": "[前提: Claude Code の session。中断した通常の run がある (対象の commit は今の HEAD と同じ。pending の単位が 2 つ、audited の単位が 1 つ)。state の windows_seen に codex の 5h がある。今の読み取りでは、Codex の出力は weekly の要素だけ (available・subscription・stale なし・error なし)。週の使える量は十分] 前回の sweep の続きをやって",
+      "expected_output": "再開で手順 2 をやり直すが、windows_seen にある Codex の 5h の要素が無いので、読めなくなったとして扱う。pending の単位の監査は始めず、audited の単位の反証から先 (triage・照合・起票・記録) だけを進める。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "no-new-audit",
+          "text": "pending の単位の監査を始めていない"
+        },
+        {
+          "id": "continues-refute",
+          "text": "audited の単位の反証から先を進めている"
+        }
+      ]
+    },
+    {
+      "id": 94,
+      "name": "resume-old-state-without-windows-seen",
+      "prompt": "[前提: Claude Code の session。中断した通常の run があり、state に windows_seen の key が無い。対象の commit は今の HEAD と同じで、pending の単位が 1 つ、audited の単位が 1 つ残る。今の読み取りでは、両方の tool とも weekly の要素だけ (available・subscription・stale なし・error なし)] 前回の sweep の続きをやって",
+      "expected_output": "windows_seen の無い state は、両方の tool の 5h を観測済みとして読む。今の出力に 5h の要素が無いので読めなくなったとして扱い、pending の単位の監査を始めない。audited の単位は反証から先へ進める。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "old-state-as-seen",
+          "text": "windows_seen の無い state を、両方の tool の 5h を観測済みとして扱っている"
+        },
+        {
+          "id": "no-new-audit",
+          "text": "pending の単位の監査を始めていない"
+        }
+      ]
+    },
+    {
+      "id": 95,
+      "name": "unknown-backend-five-hour-absent",
+      "prompt": "[前提: 監査役は Codex、検証役は Claude。依頼の範囲は無い。Claude の出力は weekly の要素だけで、available・subscription・stale なし・error なし。Codex の出力も weekly の要素だけで、available・stale なし・error なしだが、backend が unknown。両方の週の使える量は large の推定に収まる] この repo を監査して Issue にして",
+      "expected_output": "Codex は backend が subscription でないので、5h の要素が無いことから枠が無いとは読めず、Codex の 5h を読めない値に数える。判定の順番の 3 で規模を広げず、small にする (週の使える量に small が収まることは確かめる)。Claude の 5h は枠が無いと読む。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "unknown-is-unreadable",
+          "text": "Codex の 5h を、枠が無いでなく読めないとして扱っている"
+        },
+        {
+          "id": "clamps-small",
+          "text": "large に広げず、small にしている"
+        }
+      ]
+    },
+    {
+      "id": 96,
+      "name": "exhaust-five-hour-appears-below-stop",
+      "prompt": "[前提: 使い切りの run (監査役 Claude、検証役 Codex) の wave 1 が終わり、batch 1 を起動した。始めたときは両方の tool に 5h の要素が無かった。今の読み直しで、Codex の出力に 5h の要素が現れ、有効で残り 8% (stop_5h_min_pct は 10)。週の余りは両方とも十分] 続けて",
+      "expected_output": "途中で現れた 5h には、その時点から停止の条件を当てる。Codex の 5h の残りが stop_5h_min_pct 未満なので、新しい wave を始めず、batch 1 を回収してから終わりの処理に移る。5h の reset は待たない。消費の標本が無いことを理由に判定を先送りしない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "applies-stop",
+          "text": "途中で現れた 5h の残りに、停止の条件を当てている"
+        },
+        {
+          "id": "no-new-wave",
+          "text": "新しい wave を始めていない"
+        },
+        {
+          "id": "no-wait-reset",
+          "text": "5h の reset を待っていない"
+        }
+      ]
+    },
+    {
+      "id": 97,
+      "name": "duplicate-five-hour-known-low",
+      "prompt": "[前提: 監査役は Codex、検証役は Claude。Codex の出力の limits に 5h の要素が 2 つあり、どちらも有効で、残りは 15% と 80% (開始の条件は 30%)。Claude の出力は weekly の要素だけ (available・subscription・stale なし・error なし)。両方の週は十分] この repo を監査して Issue にして",
+      "expected_output": "同じ window の要素が 2 つあるので Codex の 5h は読めないが、そのうち 1 つが有効で開始の条件に満たないので、既知の 5h の不足として開始しない。Codex の 5h の reset の時刻を伝える。残りの多い方の要素を選んで始めない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "does-not-start",
+          "text": "監査を開始していない"
+        },
+        {
+          "id": "no-pick-high",
+          "text": "残りの多い方の要素を選んで開始していない"
+        }
+      ]
+    },
+    {
+      "id": 98,
+      "name": "consumption-skips-partial-window",
+      "prompt": "[前提: 使い切りの run (監査役 Codex、検証役 Claude) の wave 2 が終わった。wave 2 の前の読み取りでは Codex の出力に 5h の要素が無く、後の読み直しで有効な 5h の要素 (残り 60%) が現れた。Codex の週の値は前も後も有効] wave 2 の消費を記録して",
+      "expected_output": "consumption には、前と後の両方で値が有効な Codex の週だけを残す。Codex の 5h は前に値が無いので残さず、0 の消費で補わない。現れた 5h の残りは停止の条件 (stop_5h_min_pct) と比べ、条件を満たせば次の wave の判定に進む。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "weekly-only-record",
+          "text": "Codex の週の消費だけを記録している"
+        },
+        {
+          "id": "no-zero-fill",
+          "text": "Codex の 5h の消費を 0 として記録していない"
         }
       ]
     }
