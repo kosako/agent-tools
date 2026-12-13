@@ -180,10 +180,11 @@ personal-codex-launch collect --run-dir <dir> [--waits <1〜3>] [--timeout-ms <1
   (verdict を出さずに止まった review は、同じ理由で止まるため)。再実行するか (新しい run で 1 回だけ) は、呼び出し側が決めます。
 - 完了の条件を満たしたら、`herdr pane read <pane> --source recent-unwrapped --lines 200` の出力をそのまま `pane.log` に保存します
   (JSON として読み直しません)。空でなければ pane を閉じて `"pane_closed":true`、空なら閉じずに `"pane_closed":false` で、どちらも
-  `DONE` です。`pane_closed` は、pane の無い run (`pane_id` が null)、`herdr pane read` の失敗 (`pane.log` を書かない)、
-  `pane.log` を保存した後の `herdr pane close` の失敗でも false です。`BLOCKED` と `RUNNING` では pane を閉じません。
-- `launch-path` で止まった run (pane が無い) は、人が `run.zsh` を走らせた後に、同じ `collect` で判定できます (pane の command は
-  呼びません)。
+  `DONE` です。`pane_closed` は、`pane_id` が null の run (`collect` は pane を操作しない)、`herdr pane read` の失敗
+  (`pane.log` を書かない)、`pane.log` を保存した後の `herdr pane close` の失敗でも false です。`BLOCKED` と `RUNNING` では pane を
+  閉じません。
+- `launch-path` で止まった run のうち `pane_id` が null のものは、人が `run.zsh` を走らせた後に、同じ `collect` で判定できます
+  (pane の command は呼びません)。
 
 | 状態 | stdout | exit |
 | --- | --- | --- |
