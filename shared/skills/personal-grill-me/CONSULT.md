@@ -60,11 +60,14 @@ pane → 直接 → BLOCKED、run script の形、`--ephemeral` を付けない�
 
 | 項目 | 監査 (CODEX-LAUNCH.md) | 相談 |
 | --- | --- | --- |
-| run dir に置く schema | `findings.schema.json` | この skill の `consult.schema.json` (copy して置く) |
+| `--schema` に渡す schema | `findings.schema.json` | この skill の `consult.schema.json` |
 | brief の役割 | 監査役として監査する | 相談役として、論点の地図と候補の質問を批評する (下の「brief」) |
 | 完了の判定の必須 key | `summary` / `findings` / … | `input_revision` / `summary` / `strongest_objection` / `missing_points` / `premise_challenges` / `fact_answers` / `question_critique` / `new_questions` |
 | cwd | 監査対象の repo | 題材の repo (題材に repo が無い grill では、無関係な repo を cwd にせず相談を省く) |
 | 完了を待つ時間 | 300 秒 × 3 回 | 300 秒 × 1 回 (返らなければ相談なしで round 1 を出す) |
+
+script は、`--schema` に渡した schema を、どちらも run dir に `schema.json` という名前で置きます。元の名前のまま置くのは、
+手で組む監査と、下の人手 hand-off の相談です。
 
 - model は `personal-codex-review` の `LAUNCH.md` の「model / effort の読み取り」と同じ command で読み (user の
   `config.toml` の top-level を base に `agent-tools-review.config.toml` の top-level を key ごとに重ねる)、exit 0 の
@@ -125,7 +128,7 @@ brief は file に書き、stdin (`-`) で渡します。先頭に信頼でき�
   `merge_into` は verdict が `merge` のときだけ候補の ID で、自分自身や drop の対象を指さない (他の verdict では空文字)。
   `rewrite` は verdict が `rewrite` のときだけ非空。`new_questions` の `id` は候補と重ならず互いに重複しない。`depends_on` は
   在る ID (候補か新しい質問) だけを指す。違反した提案だけを捨て (報告に残す)、残りを使います。
-- 待機が終わっても process が止まったとは限りません。実行中かどうかは **今回の nonce の `done.txt` の有無** で判定し、無ければ
+- 待機が終わっても process が止まったとは限りません。実行中かどうかは **run dir の `done.txt` の有無** で判定し、無ければ
   実行中として新しい相談を起こしません (pane の有無では判定しない。失敗して終わった pane は調べるために残しますが、`done.txt`
   が在れば同時実行の枠は空きます。再実行は起動の回数に数える)。
   返った結果は、その時点の frontier に対して再評価します (人が答えたあとに返った rewrite / drop を、答えの前の質問に

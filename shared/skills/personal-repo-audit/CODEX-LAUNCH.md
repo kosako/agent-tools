@@ -52,9 +52,10 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
    ```
 
    - `DONE` (exit 0): `result` (`<run dir>/result.json`) を data として読みます (下の「結果の扱い」)。
-   - `RUNNING` (exit 3): 今回の nonce の `done.txt` がまだ無い、ということです (下の「完了の判定」の実行中)。script は process の
+   - `RUNNING` (exit 3): run dir に `done.txt` がまだ無い、ということです (下の「完了の判定」の実行中)。script は process の
      有無では判定しません。pane を閉じず、同じ対象を新しく起動しません。後から、同じ run dir にもう一度 `collect` をかけます。
-   - `BLOCKED` で `executor-exit`: `Blocked at: executor-exit`。
+   - `BLOCKED` で `executor-exit`: `done.txt` の `exit=` が 0 以外か、1 行目が `<今回の完了の印> exit=<code>` の形でない
+     (別の nonce の `done.txt` を含む) ということです。`Blocked at: executor-exit`。
    - `BLOCKED` で `executor-result`: 結果の file が欠けている・空・JSON として読めない・schema の必須の key が無い、のどれかです
      (`retryable` は true)。新しい `launch` で同じ brief を 1 回だけ起動し直し、2 回目も同じなら `Blocked at: executor-result`。
 
@@ -271,9 +272,10 @@ code や docs の本文は埋め込みません (Codex が sandbox の中で自�
 - 続行の条件は、`done.txt` が今回の nonce で `exit=0`、かつ `result.json` が在って空でなく、JSON と
   して読めて、schema の必須の key (`summary` / `findings` / `not_problems` / `decisions` / `scope`) が
   在ること。
-- `exit=` が 0 以外なら `Blocked at: executor-exit`。
-- 待っても (wait は合計 3 回まで) 今回の nonce の `done.txt` が現れないときは、process が止まったとは限らないので
-  **実行中** として扱います。判定は今回の nonce の `done.txt` の有無だけで行い、pane や process の有無では判定
+- `done.txt` があって、`exit=` が 0 以外、または 1 行目が `<今回の完了の印> exit=<code>` の形でない (別の nonce の
+  `done.txt`、形の崩れた行) なら `Blocked at: executor-exit`。
+- 待っても (wait は合計 3 回まで) `done.txt` が現れないときは、process が止まったとは限らないので
+  **実行中** として扱います。実行中かの判定は `done.txt` の有無だけで行い、pane や process の有無では判定
   しません (`personal-grill-me` の `CONSULT.md` の相談と同じ。#421)。直接起動で、呼び出し側の command が
   `done.txt` を残さずに戻ったときも同じです。`Status: RUNNING` で pane (あれば)・run dir・nonce を返して人に渡し、
   その run の `done.txt` が現れるまで、同じ対象の監査 (反証) を新しく起動しません (2 本目が並んで走り、使用量を

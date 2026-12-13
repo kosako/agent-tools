@@ -240,7 +240,7 @@ check.call(record, "## local の state", "run dir は 1 つだけの句", :sente
 # 1 つの文に DONE と RUNNING の 2 つの分岐が並ぶので、条件と処理を続いた 1 つの句で見る (語だけだと、処理を入れ替えても通る)。
 check.call(record, "## local の state", "再開で collect にかけ、RUNNING は起動し直さない句", :sentences,
            "`personal-codex-launch collect --run-dir <run dir>` にかけ",
-           ["`DONE` なら結果を保存して単位を進め", "`RUNNING` (今回の nonce の `done.txt` が無い) なら起動し直さずに人に返します"])
+           ["`DONE` なら結果を保存して単位を進め", "`RUNNING` (run dir に `done.txt` が無い) なら起動し直さずに人に返します"])
 check.call(record, "## local の state", "run dir が無ければ起動していない句", :sentences, "Codex は起動していません", ["見つからなければ"])
 
 # 5. docs

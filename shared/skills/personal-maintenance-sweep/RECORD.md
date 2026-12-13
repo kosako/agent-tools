@@ -313,7 +313,7 @@ ${XDG_STATE_HOME:-$HOME/.local/state}/agent-tools/maintenance-sweep/<owner>/<rep
 記録した directory の下で `launch.json` を持つ directory を探します。
 
 - 見つかれば、それが run dir です。`personal-codex-launch collect --run-dir <run dir>` にかけ、`DONE` なら結果を
-  保存して単位を進め、`RUNNING` (今回の nonce の `done.txt` が無い) なら起動し直さずに人に返します。`BLOCKED` は
+  保存して単位を進め、`RUNNING` (run dir に `done.txt` が無い) なら起動し直さずに人に返します。`BLOCKED` は
   `CODEX-LAUNCH.md` の規則 (`executor-exit` は停止、`executor-result` は新しい起動で 1 回だけ再実行) に従います。
 - 見つからなければ、`launch` が run dir を作る前に止まっています (Codex は起動していません)。新しい directory を
   記録して、起動し直してよい場合です。

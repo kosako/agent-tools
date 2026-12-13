@@ -5,7 +5,7 @@
 #   「消滅」に倒さず、wait が尽きても動いていれば process を止めずに `Status: RUNNING` で返し、その run の
 #   `done.txt` を確かめる前に同じ対象の review を起動し直さない (LAUNCH.md・SKILL.md §5 / §6・RESULT-FORMAT.md)。
 # - personal-review-request: executor の RUNNING では結果を投稿せず、起動し直さない。
-# - personal-repo-audit の CODEX-LAUNCH.md: 実行中かは今回の nonce の `done.txt` の有無だけで判定し、無ければ
+# - personal-repo-audit の CODEX-LAUNCH.md: 実行中かは `done.txt` の有無だけで判定し、無ければ
 #   同じ対象を新しく起動しない。
 # - personal-maintenance-sweep: 監査と反証の run dir を起動の前に記録し (`codex-run` / `refute-run`)、再開では
 #   次の段で Codex を起動する単位 (`pending` / `audited`) だけを、起動し直す前に回収する (`refuted` と `done` は
@@ -115,7 +115,7 @@ run_check.call(request, step3, "RUNNING の判断の主体と回収", "を返し
 launch = "shared/skills/personal-repo-audit/CODEX-LAUNCH.md"
 done_h = "## 完了の判定"
 check.call(launch, done_h, "done.txt だけで判定する規則", :bullets,
-           "判定は今回の nonce の `done.txt` の有無だけで行い、pane や process の有無では判定しません (`personal-grill-me` の `CONSULT.md` の相談と同じ。#421)。")
+           "実行中かの判定は `done.txt` の有無だけで行い、pane や process の有無では判定しません (`personal-grill-me` の `CONSULT.md` の相談と同じ。#421)。")
 check.call(launch, done_h, "起動し直さない規則", :bullets,
            "`Status: RUNNING` で pane (あれば)・run dir・nonce を返して人に渡し、その run の `done.txt` が現れるまで、同じ対象の監査 (反証) を新しく起動しません (2 本目が並んで走り、使用量を二重に使う)。")
 
