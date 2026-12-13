@@ -122,11 +122,14 @@ module ExpandVendoredPolicy
     content = File.read(File.join(root, def_rel), encoding: "UTF-8")
     raise IncludeError, "#{def_rel}: not valid UTF-8" unless content.valid_encoding?
 
-    YamlUtil.load(content, def_rel)
-  # safe_load は明示の tag を見る前に型を変える (Psych 3 の `!!float true` は TypeError)。深い入れ子は SystemStackError に
-  # なりうる (StandardError ではない)。どれも展開の error (exit 2) にして、--check の不一致 (exit 1) と分ける。
-  rescue Psych::Exception, TypeError, ArgumentError, SystemStackError => e
-    raise IncludeError, "#{def_rel}: cannot read the check definition (#{e.class}): #{e.message}"
+    begin
+      YamlUtil.load(content, def_rel)
+    # YAML を読む間に起きた例外は、種類によらず展開の error (exit 2) にして、--check の不一致 (exit 1) と分ける。safe_load は
+    # 明示の tag を見る前に型を変えるので、Psych の版によって TypeError や NoMethodError が出る (Psych 3 の `!!float true`、
+    # `!!omap [x]`)。深い入れ子の SystemStackError は StandardError ではないので、別に挙げる。
+    rescue StandardError, SystemStackError => e
+      raise IncludeError, "#{def_rel}: cannot read the check definition (#{e.class}): #{e.message}"
+    end
   end
 
   def self.guidance_paths(data, def_rel)

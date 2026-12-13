@@ -437,6 +437,16 @@ err_has "YAML deep nesting" "cannot read the check definition"
 printf '{{machine_check:y/c}}\n' > "$root/$mc_entry"
 run_expand "YAML deep nesting with --check" 2 "$mc_entry" --checks-root "$checks" --check "$tmp/mc-stale"
 [ ! -s "$tmp/out" ] || fail "YAML deep nesting with --check: an error must not print anything"
+err_has "YAML deep nesting with --check" "cannot read the check definition"
+# 型の変換で Psych の中の例外になる明示の tag も同じ (Psych 3 の !!omap は NoMethodError。版によっては tag の検査で止まる)。
+# どちらでも exit 2 で、YAML を読む段で止まる
+for tagged in '!!omap [x]' '!!float true' '!!set [x]' '!!binary "%"'; do
+  yaml_case "YAML tag '$tagged'" 2 "guidance:
+  ja:
+    common: $tagged
+"
+  err_has "YAML tag '$tagged'" "cannot read the check definition"
+done
 
 # --- vendor した review.md に include の token が残っていない ---
 vendored="$script_dir/../../shared/skills/personal-production-rail/references/policies/review.md"
