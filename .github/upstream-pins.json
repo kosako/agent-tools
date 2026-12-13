@@ -46,13 +46,13 @@
     {
       "name": "security-audit-skill",
       "repo": "cloudflare/security-audit-skill",
-      "pin": "c1c8a8c1471069fb0e188eeaff69b8e8db6564a8",
+      "pin": "b76cf16b6b6b9d386f37ca15dbc8b4d292c9a7f6",
       "notice": "shared/skills/personal-repo-audit/NOTICE.md",
       "files": {
-        "skills/security-audit/SKILL.md": "92178dad304d3f63e37582a297026a7874e12c62",
-        "skills/security-audit/HUNTING.md": "377d4dcfbe88a049379448cd7892717185401597",
-        "skills/security-audit/AI-AND-LLM.md": "02ba9039eca4cec811fefc77bce0d7349b379aae",
-        "skills/security-audit/SUPPLY-CHAIN-AND-RELEASE.md": "bf96aed0803bc07471483ab129dea86759c3e305"
+        "skills/security-audit/SKILL.md": "89cb93dab31ea15a87e178056bfc1885b59272b6",
+        "skills/security-audit/HUNTING.md": "ac5df6b2ce207f9f6cf782a0b6ee140ed51e3a7f",
+        "skills/security-audit/AI-AND-LLM.md": "a2071c3d5e528454ad62490367a880aa56777aa1",
+        "skills/security-audit/SUPPLY-CHAIN-AND-RELEASE.md": "b58abcb65668809637029ef1a8ba35d3028dd8c8"
       }
     }
   ]
