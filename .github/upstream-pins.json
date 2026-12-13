@@ -4,10 +4,10 @@
     {
       "name": "takt-policies",
       "repo": "nrslib/takt",
-      "pin": "b3990700bc5ff51a4ba7e7f232b15407d8276cd6",
+      "pin": "26c5bec91ca4e1dc576776de8021c8052c7c87bc",
       "notice": "shared/skills/personal-production-rail/references/policies/NOTICE.md",
       "files": {
-        "builtins/ja/facets/policies/ai-antipattern.md": "f283beacd1f47ae5f8d2a5bcf15026db65add467",
+        "builtins/ja/facets/policies/ai-antipattern.md": "c15d2edc725c952dfb4561d6feb3aed6b5d266ba",
         "builtins/ja/facets/policies/coding.md": "59b9ff10c78cd71cd476b60c247127d48a9e9a40",
         "builtins/ja/facets/policies/existing-system-respect.md": "638af69285d35cad319a2c5cf5cc838de2ea21db",
         "builtins/ja/facets/policies/design-planning.md": "eed7d8a49e03739a8a8826c86fd851dbf0e6838c",
@@ -17,7 +17,11 @@
         "builtins/ja/facets/partials/knowledge/applicable-inputs.md": "9a6bcaac7eb14519b265b83538f3a0180edec19c",
         "builtins/ja/facets/partials/policies/evidence-based-judgment.md": "449d9fd90b983c91d6c7d4e3f3c1ec293af203d0",
         "builtins/ja/facets/partials/policies/finding-validity.md": "0c43b606f7266f5fd27f2570dd19bc3aa2710521",
-        "builtins/ja/facets/partials/policies/reviewer-evidence.md": "9b1631c21fbcb40bd0b9623d66cb10e12f241142"
+        "builtins/ja/facets/partials/policies/reviewer-evidence.md": "9b1631c21fbcb40bd0b9623d66cb10e12f241142",
+      "builtins/checks/ai-antipattern/redundant-optional-call/check.yaml": "90120fd579b47e03f3a7e7a03de7a02add107b8c",
+      "builtins/checks/ai-antipattern/redundant-optional-call/guidance/ja/common.md": "4b94ae732fb7064d5d0fe9bfefa0e70d6afa3e67",
+      "builtins/checks/ai-antipattern/redundant-optional-call/guidance/ja/js-ts.md": "e44dbbedcea8ccec00596e9e7d94c0c781bc828d",
+      "builtins/checks/ai-antipattern/redundant-optional-call/guidance/ja/python.md": "ff61c9917ba210bb0cfd2b5671fd1eadea425eac"
       }
     },
     {

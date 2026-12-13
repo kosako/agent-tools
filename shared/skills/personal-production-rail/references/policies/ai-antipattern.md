@@ -72,31 +72,37 @@ AIは同じパターンを、間違いも含めて繰り返すことが多い。
 
 ## 冗長な条件分岐パターン検出
 
-AIは条件分岐で同一関数を引数の差異のみで呼び分けるコードを生成しがちである。
+条件で引数だけが変わる同じ呼び出しは、引数を組み立てて一度だけ呼ぶ。評価順序、引数の省略、既定値、オーバーロード、引数の個数に依存する挙動を保つ。
 
-| パターン | 例 | 判定 |
-|---------|-----|------|
-| 引数の有無のみの分岐 | `if (x) f(a, b, c) else f(a, b)` | REJECT |
-| オプション有無の分岐 | `if (x) f(a, {opt: x}) else f(a)` | REJECT |
-| 戻り値を使わない冗長な else | `if (x) { f(a, x); return; } f(a);` | REJECT |
+片方が早期 return する形、分岐に前処理や複数文がある形、末尾のオプションオブジェクト以外が変わる形は、コードを読んで判断する。分岐ごとの副作用や戻り値も確認する。
+
+### JavaScript・TypeScript の判定例
+
+同じ関数を同じ共通引数で呼び、片方だけに条件と対応する末尾のオプションオブジェクトを渡す分岐は、オプションの有無を引数リストで表す。
 
 ```typescript
-// REJECT - 両ブランチが同一関数を呼び出し、第3引数の有無のみが異なる
 if (options.format !== undefined) {
   await processFile(input, output, { format: options.format });
 } else {
   await processFile(input, output);
 }
 
-// OK - 三項演算子で統一
-const formatOpt = options.format !== undefined ? { format: options.format } : undefined;
-await processFile(input, output, formatOpt);
+// 呼び出し回数と引数の省略を維持する
+const format = options.format;
+const formatArgs: [] | [{ format: string }] = format === undefined ? [] : [{ format }];
+await processFile(input, output, ...formatArgs);
 ```
 
-検証アプローチ:
-1. if/else ブロックで同一関数を呼び出している箇所を探す
-2. 差異がオプション引数の有無のみなら、三項演算子やスプレッド構文で統一
-3. 分岐ごとに異なる前処理がある場合は、変数に結果を格納してから単一呼び出しに統一
+### Python の判定例
+
+両分岐が共通引数で同じ関数を呼び、一方だけキーワード引数を渡すなら、その引数をまとめて渡せるか確認する。
+
+```python
+kwargs = {"encoding": encoding} if encoding is not None else {}
+write_text(path, text, **kwargs)
+```
+
+既定値を使う分岐ではキーワード引数を省略する。分岐固有の前処理と副作用があれば、その順序を保つ。
 
 ## コールバック + 外部変数キャプチャの濫用
 
