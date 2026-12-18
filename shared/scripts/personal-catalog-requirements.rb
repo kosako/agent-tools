@@ -165,8 +165,8 @@ module CatalogRequirements
       @live = nil # 起動して、まだ回収していない gh の PID
       readers = []
       begin
-        # 起動と PID の記録の間で割り込まれると、起動した gh を見失うので、その間は thread の割り込みを保留する (signal の
-        # SIGINT は保留できないので守らない)。
+        # 起動と PID の記録の間で割り込まれると、起動した gh を見失うので、その間は thread の割り込みを保留する (best effort。
+        # 非同期の割り込みは前提の外)。
         Thread.handle_interrupt(Object => :never) do
           @live = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
                                                                         pgroup: true)
@@ -407,9 +407,10 @@ module CatalogRequirements
   end
 
   # --out を書き、stdout に結果を出す (block)。前提: 実行の間、ほかの process が --out の親の directory と --out の名前を
-  # 変えない。signal (SIGINT、SIGTERM など) で止めたときの後片付けは守らない (Ruby の既定の SIGINT は handle_interrupt で
-  # 保留できず、作った物が残ることがある)。前提の外の変更のうち、次は見つけて止める: 親の path が検査の後に別の directory を
-  # 指すようになった (symlink の張り替えを含む)、親が repo の中へ動いた、書く前に --out の名前が現れた。
+  # 変えない。非同期の割り込み (signal の SIGINT や SIGTERM、Thread#raise、Timeout.timeout) で止めたときの後片付けと報告は
+  # 守らない (作った物が残ることがある。保留の形は best effort)。前提の外の変更のうち、次は見つけて止める: 親の path が
+  # 検査の後に別の directory を指すようになった (symlink の張り替えを含む)、親が repo の中へ動いた、書く前に --out の名前が
+  # 現れた。
   #
   # 渡された親の path から 1 回だけ入り (chdir)、検査した実体と同じで、repo の外にあることを確かめ直す。その後の、書き込み、
   # 名前の取得、rename、stdout への出力、失敗したときの後片付けは、すべてその中で相対の名前で行う (path から入り直さない)。
@@ -436,8 +437,8 @@ module CatalogRequirements
   end
 
   # 今の directory (--out の親) の中で、name に文書を置いてから block を呼ぶ。物を作る操作と、作ったことの印 (tmp、
-  # claimed、renamed) を付けることの間と、後片付けの間は、thread の割り込み (Thread#raise、Timeout など) を保留する (印の無い
-  # 物を残さない。signal の SIGINT は保留できないので守らない)。権限は umask によらずそろえる
+  # claimed、renamed) を付けることの間と、後片付けの間は、thread の割り込みを保留する (best effort。非同期の割り込みは前提の
+  # 外で、既定の SIGINT や Timeout の throw はこの保留を通らない)。権限は umask によらずそろえる
   # (directory は 0700、文書は 0600)。
   def publish(name, docs, manifest)
     tmp = nil

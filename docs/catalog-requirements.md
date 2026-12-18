@@ -16,17 +16,17 @@ personal-catalog-requirements --out <絶対 path の、まだ無い directory>
 `--out` は、親の directory があり、repo の外を指す path にします。repo の作業ツリーと git の directory (linked worktree では共有の
 `.git`) の中は使えません。もうある場所は、空の directory でも使いません。
 
-実行の間、ほかの process が `--out` の親の directory と `--out` の名前を変えないことを前提にします。signal (Ctrl-C の SIGINT、
-SIGTERM など) で止めたときの後片付けも守りません。作った物が残ることがあるので、使う側は `manifest.json` と文書がそろっている
-かを確かめてから使います。前提の外の変更のうち、
-次の 3 つは見つけて止めます。親の path が検査の後に別の directory を指すようになった (symlink の張り替えを含む)、親が repo の中へ
+実行の間、ほかの process が `--out` の親の directory と `--out` の名前を変えないことを前提にします。非同期の割り込み (Ctrl-C の
+SIGINT や SIGTERM などの signal、同じ process の中の `Thread#raise` や `Timeout.timeout`) で止めたときの後片付けと報告も
+守りません。作った物が残ることがあるので、使う側は `manifest.json` と文書がそろっているかを確かめてから使います。この script は
+CLI で、sweep は別の process として起動します。前提の外の変更のうち、次の 3 つは見つけて止めます。親の path が検査の後に別の directory を指すようになった (symlink の張り替えを含む)、親が repo の中へ
 動いた、書く前に `--out` の名前が現れた、の 3 つです。
 
 書くときは、渡された親の path から 1 回だけ入り、検査したときと同じ directory で、repo の外にあることを確かめ直します。その後の
 書き込み、名前の取得、移動、stdout への出力、失敗したときの後片付けは、すべてその中で行います。文書は一時の directory にそろえ、
 `--out` の名前を先に作って (権限は自分だけ) 取ってから、一時の directory をその名前へ移します。後片付けは best effort で、消せ
-なかった物があれば stderr の行に書きます。Ruby の thread の割り込み (`Thread#raise`、Timeout など) で止めたときは、作った物を
-消してから止めます。物を作る操作と作ったことを覚える操作の間と、後片付けの間は、その割り込みを待たせるためです。
+なかった物があれば stderr の行に書きます。物を作る操作と作ったことを覚える操作の間と、後片付けの間は、Ruby の thread の割り込みを
+待たせます。これは best effort で、上の前提のとおり、割り込みで止めたときの後片付けは守る範囲の外です。
 
 | 物 | 作る所 | 消す所 |
 | --- | --- | --- |
