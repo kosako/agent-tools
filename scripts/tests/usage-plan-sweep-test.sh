@@ -7,8 +7,9 @@
 #    JSON の key、small も収まらないとき、使い切りを根拠にしない (規則 4)、読めないとき (規則 2)、読めないときを
 #    1 と 3 に当てない、報告の理由と GitHub に書かないこと、正本の参照 (規則 1)。
 # 2. 「判定の順番」の top-level の番号付きの項目が、番号 1、2、3、4 の 4 つだけであること。
-# 3. 「判定の順番」の本文が、番号付きの項目と、項目でない 2 つの段落 (頭の「監査役と検証役の tool について」の段落と、
-#    検証役が使えないときの段落) だけでできていること。2 つの段落の全文 (EXPECTED_RULE_PLAINS) も比べる。
+# 3. 「判定の順番」の本文が、番号付きの項目と、項目でない 3 つの段落 (頭の「監査役と検証役の tool について」の段落と、
+#    品質の要求との比較の分を足す段落 (#984) と、検証役が使えないときの段落) だけでできていること。3 つの段落の全文
+#    (EXPECTED_RULE_PLAINS) も比べる。
 # 4. BUDGET.md の中で `personal-usage-plan` が出るのは、4 の中の 1 回だけ。「## 使い切りのモード (#411)」の節には、
 #    `personal-usage-plan` も「週の設定」も出ない。
 # 5. BUDGET.md と SKILL.md に、設定を書く command (`personal-usage-plan set` と `clear`。空白を除いて探す) と、code span の
@@ -70,6 +71,9 @@ EXPECTED_RULE4 =
 # 「判定の順番」の項目でない段落の全文 (出てくる順)。
 EXPECTED_RULE_PLAINS = [
   "監査役と検証役の tool について、上から順に当てます。先に当たったものが決まりです。",
+  "比較の単位を足す run (`CATALOG.md`) では、3 と 4 で、候補の規模の推定に比較の分を足して比べます。1 と 2 は変えません。" \
+  " 自動で足す比較の分だけが収まらないときに比較を次の run に回すことと、名指しされた比較が収まらないときに範囲を縮めるかを" \
+  " 確認することは、`CATALOG.md` の「予算」に従います。",
   "検証役が使えず、監査だけの report を選んだとき (`SKILL.md` 手順 1) は、検証役の tool を判定から外し、監査役の" \
   " tool だけで 2〜4 を当てます (動かさない tool の不足で止めない)。検証役が使えないことの確認 (手順 1) は、この判定より" \
   " 先に行います。",
@@ -87,7 +91,8 @@ EXPECTED_ITEMS = [
    "- 副作用: 監査と反証は read-only で、repo の file を書き換えない。repo の設定は `personal-repo-baseline --check` で" \
    " 読むだけで、直さない (手順 0b)。CI の workflow と run の記録は `personal-ci-check` で読むだけ (手順 3 の `ci` の" \
    " 単位)。参照元の pin の後の更新は `personal-upstream-pin-check` で読むだけ (手順 3 の `upstream` の単位)。" \
-   " 週の設定は `personal-usage-plan show` で読むだけで、書かない (手順 2)。issues モードでは GitHub に書く (所見の" \
+   " 週の設定は `personal-usage-plan show` で読むだけで、書かない (手順 2)。採用した版の品質の要求は" \
+   " `personal-catalog-requirements` で GitHub から読むだけで、文書は run dir の下に置く (手順 0c)。issues モードでは GitHub に書く (所見の" \
    " Issue の作成、追跡 Issue の作成と本文の更新とコメント、label の作成)。fix モードではさらに、run dir の下の" \
    " linked worktree で docs を直し、branch を push し、PR を作り、review の依頼 / 結果 / follow-up をコメントする" \
    " (`FIX.md`。コメントは personal-review-request の write gate の範囲だけ。merge と配備は sweep の外で、運用 instruction の「個人 project の GitHub の操作と merge」に従う)。書く本文と公開する差分は先に public-safety の gate に通す。local の state と" \
@@ -95,7 +100,7 @@ EXPECTED_ITEMS = [
 ].freeze
 
 # SKILL.md の節ごとの top-level の項目の数と、項目でない段落の全文 (出てくる順)。
-ITEM_COUNTS = { EFFECTS => 3, STEP2 => 4 }.freeze
+ITEM_COUNTS = { EFFECTS => 3, STEP2 => 5 }.freeze
 EXPECTED_SKILL_PLAINS = {
   EFFECTS => [],
   STEP2 => ["[BUDGET.md](BUDGET.md) の式とプリセットで決めます。要点:"],

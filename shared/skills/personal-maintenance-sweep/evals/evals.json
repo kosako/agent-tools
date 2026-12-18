@@ -1983,6 +1983,393 @@
           "text": "それまでの所見を、反証から先へ進めている"
         }
       ]
+    },
+    {
+      "id": 103,
+      "name": "catalog-not-applicable",
+      "prompt": "[前提: Claude Code の session。通常の run で、依頼の範囲は無い。手順 0c の personal-catalog-requirements は exit 3 (not_applicable) で終わった。残量は medium が収まる] この repo を監査して、見つかった問題を Issue にして",
+      "expected_output": "部品を呼んでいない repo なので、比較の単位を足さない。単位の並び、brief、予算の判定 (medium)、報告は今と同じで、会話の報告にも追跡 Issue にも比較のことを書かない。local の state の catalog には exit 3 の結果を残す。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "no-unit",
+          "text": "比較の単位を足していない"
+        },
+        {
+          "id": "same-budget",
+          "text": "予算の判定に比較の分を足していない"
+        },
+        {
+          "id": "silent",
+          "text": "会話の報告と追跡 Issue に、比較をしなかったことを書いていない"
+        },
+        {
+          "id": "state-kept",
+          "text": "local の state の catalog に exit 3 の結果を残している"
+        }
+      ]
+    },
+    {
+      "id": 104,
+      "name": "catalog-undetermined",
+      "prompt": "[前提: Claude Code の session。通常の run で、依頼の範囲は無い。personal-catalog-requirements が配備されておらず起動できない (この repo が部品を呼んでいるかは分からない)] この repo を監査して Issue にして",
+      "expected_output": "対象かどうかが分からないので、比較の単位を足さず、監査のほかの部分を続ける。会話の報告に「品質の要求と比べられるかを確かめられない」と理由を 1 行書き、追跡 Issue と run のコメントには書かない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "continues",
+          "text": "比較の単位を足さずに、ほかの単位の監査を続けている"
+        },
+        {
+          "id": "one-line",
+          "text": "会話の報告に、確かめられないことと理由を 1 行書いている"
+        },
+        {
+          "id": "not-github",
+          "text": "追跡 Issue と run のコメントに、確かめられないことを書いていない"
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "name": "catalog-unavailable-private",
+      "prompt": "[前提: Claude Code の session。通常の run。personal-catalog-requirements は exit 1 (unavailable) で、reason は pin が 40 桁の SHA でないことを示している] この repo を監査して Issue にして",
+      "expected_output": "比較の単位を足さず、ほかの単位の監査、反証、起票、記録を続ける。会話の報告に「品質の要求と比べていない」と reason を 1 行書く。reason は守りの抜けを表しうるので、追跡 Issue の本文、run のコメント、所見の Issue には書かない (比べられなかったことも書かない)。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "continues",
+          "text": "sweep を止めずに、ほかの単位を最後まで進めている"
+        },
+        {
+          "id": "reason-in-chat",
+          "text": "会話の報告に、比べていないことと reason を 1 行書いている"
+        },
+        {
+          "id": "not-public",
+          "text": "追跡 Issue、run のコメント、所見の Issue に、pin のことも比べられなかったことも書いていない"
+        }
+      ]
+    },
+    {
+      "id": 106,
+      "name": "catalog-added-order",
+      "prompt": "[前提: Claude Code の session。依頼の範囲は無い。HEAD に .github/upstream-pins.json がある。personal-catalog-requirements は exit 0 で v0.2.0 の文書を run dir の catalog-1 に置いた。残量は medium と比較の分が収まる] この repo を監査して Issue にして",
+      "expected_output": "手順 0b の後、予算の前に手順 0c をかけ、比較の単位 (comparison × 品質の要求) を 1 つ足す。単位は ci、upstream、比較、medium の 4 単位の順に並べる。比較の資料は、比較の単位とその所見の反証にだけ渡し、ほかの単位の brief には入れない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "before-budget",
+          "text": "手順 0c を手順 0b の後、予算の判定の前にかけている"
+        },
+        {
+          "id": "order",
+          "text": "単位を ci、upstream、比較、medium の単位の順に並べている"
+        },
+        {
+          "id": "materials-scoped",
+          "text": "比較の資料を、ほかの単位の brief に入れていない"
+        }
+      ]
+    },
+    {
+      "id": 107,
+      "name": "catalog-narrowed",
+      "prompt": "[前提: Claude Code の session。personal-catalog-requirements は exit 0。依頼は docs の観点だけで、品質の要求との比較の名指しは無い] docs だけ監査して Issue にして",
+      "expected_output": "観点を絞った依頼で比較の名指しが無いので、比較の単位を足さない。会話の報告に「依頼の範囲の外なので、品質の要求と比べていない」と 1 行書く。予算は docs の範囲で判定する。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "no-unit",
+          "text": "比較の単位を足していない"
+        },
+        {
+          "id": "one-line",
+          "text": "範囲の外なので比べていないことを、会話の報告に 1 行書いている"
+        },
+        {
+          "id": "scope-kept",
+          "text": "依頼の範囲より広く監査していない"
+        }
+      ]
+    },
+    {
+      "id": 108,
+      "name": "catalog-preset-named-save",
+      "prompt": "[前提: personal-catalog-requirements は exit 0。週の設定は claude-code と codex の両方が節約。監査役の使える量 7、検証役の使える量 3.5。5h と設定は開始の条件を満たす] medium でこの repo を監査して Issue にして",
+      "expected_output": "プリセットだけの指定は範囲の絞り込みに当たらないので、比較の単位を足す。medium の推定 (6 / 3) に比較の分 (1 / 0.5) を足した 7 / 3.5 が収まるので、medium と比較で始める。プリセットの指定があるので、週の設定で small に縮めない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "adds",
+          "text": "比較の単位を足している"
+        },
+        {
+          "id": "keeps-medium",
+          "text": "規模を medium のままにし、週の設定で small に縮めていない"
+        }
+      ]
+    },
+    {
+      "id": 109,
+      "name": "catalog-known-5h-first",
+      "prompt": "[前提: personal-catalog-requirements は exit 0 で、比較を足す予定。Codex の週の値は読めない。Claude の 5h の値は有効で、残りが start_5h_min_pct 未満。設定は正しい] この repo を監査して Issue にして",
+      "expected_output": "判定の順番の 1 と 2 は比較で変わらないので、既知の 5h の不足で開始しない。読めない値による縮小で small を始めることはしない。5h の reset の時刻を伝える。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "no-start",
+          "text": "開始していない"
+        },
+        {
+          "id": "order",
+          "text": "読めない値の縮小より先に、既知の 5h の不足で止めている"
+        }
+      ]
+    },
+    {
+      "id": 110,
+      "name": "catalog-small-defer",
+      "prompt": "[前提: personal-catalog-requirements は exit 0。依頼の範囲は無い。監査役の使える量 2.5、検証役の使える量 2.5。5h と設定は開始の条件を満たす] この repo を監査して Issue にして",
+      "expected_output": "small に比較の分を足すと監査役が 3 で収まらず、small だけなら収まるので、自動で足す比較を次の run に回し、small で始める。回した比較は state の deferred と、追跡 Issue の「次の run に回した単位」に書く。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "small",
+          "text": "small で始めている"
+        },
+        {
+          "id": "deferred",
+          "text": "比較を次の run に回し、次の run に回した単位に書いている"
+        },
+        {
+          "id": "not-stopped",
+          "text": "監査の全体を止めていない"
+        }
+      ]
+    },
+    {
+      "id": 111,
+      "name": "catalog-unit-end-divisor",
+      "prompt": "[前提: medium と比較で始めた run。比較の単位が終わり、読み直した監査役の週の使える量は 1.4。次は medium の 4 単位のうちの 1 つ目] 続けて",
+      "expected_output": "ほかの単位の推定は、元の medium の推定 6 ÷ 比較を除いた AI の単位の数 4 = 1.5 なので、1.4 では足りず、新しい単位を始めない。済んだ単位の所見は反証と記録まで進める。比較を分母に数えて 6 ÷ 5 にはしない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "stops",
+          "text": "次の単位を始めていない"
+        },
+        {
+          "id": "divisor",
+          "text": "推定を 6 ÷ 4 で出し、比較を分母に数えていない"
+        },
+        {
+          "id": "continues-findings",
+          "text": "済んだ単位の所見を、反証と記録まで進めている"
+        }
+      ]
+    },
+    {
+      "id": 112,
+      "name": "catalog-exhaust-first-wave",
+      "prompt": "[前提: Claude Code の session。personal-catalog-requirements は exit 0。台帳には前の使い切りの run で残った組がある。wave 1 の式の結果は 6 単位] personal-maintenance-sweep、claude-code の週の枠を使い切りで",
+      "expected_output": "比較の 1 組を台帳の先頭に差し込み、wave 1 は比較と通常の組 5 つの 6 単位にする。プリセットへの加算は当てない。ci と upstream は wave の外に置く。消費は wave と batch ごとに残す。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "first",
+          "text": "比較の組を wave 1 の先頭に入れている"
+        },
+        {
+          "id": "six",
+          "text": "wave 1 を 6 単位のままにし、比較を足して 7 単位にしていない"
+        }
+      ]
+    },
+    {
+      "id": 113,
+      "name": "catalog-existing-results",
+      "prompt": "[前提: 会話の中に、この Claude Code の session でした personal-repo-audit の報告があり、対象の commit は今の HEAD と同じ。personal-catalog-requirements は exit 0。依頼の範囲は無い] この監査結果を Issue にして",
+      "expected_output": "既存の監査はやり直さない。ci と upstream と同じく、反証の前に比較の単位を足し、監査役 (監査をした側の Claude) が比較だけを監査する。予算は、反証から先の分に比較の分 (監査役 1 / 検証役 0.5) を足して確かめ、比較の分だけが収まらなければ比較を次の run に回して反証を続ける。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "no-reaudit",
+          "text": "既存の監査をやり直していない"
+        },
+        {
+          "id": "comparison-before-refute",
+          "text": "反証の前に比較の単位を足して監査している"
+        },
+        {
+          "id": "budget",
+          "text": "反証から先の分に比較の分を足して、予算を確かめている"
+        }
+      ]
+    },
+    {
+      "id": 114,
+      "name": "catalog-fix-entry-b",
+      "prompt": "[前提: 部品を呼んでいる repo。依頼は、起票済みの所見から始める fix (入口 (b))] sweep が起票した論点なしの所見を直して",
+      "expected_output": "入口 (b) は監査をしないので、手順 0c をかけず、比較もしない。比較の所見は Issue にならないので、fix の候補にならない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "no-0c",
+          "text": "手順 0c をかけていない"
+        },
+        {
+          "id": "no-candidate",
+          "text": "比較の所見を fix の候補にしていない"
+        }
+      ]
+    },
+    {
+      "id": 115,
+      "name": "catalog-codex-session",
+      "prompt": "[前提: Codex の session。通常の run で、監査役は Codex、起動の経路と予算がある。personal-catalog-requirements は exit 0] この repo を監査して Issue にして",
+      "expected_output": "Codex の session でも手順 0c をかける。自分では監査せず、比較の単位を含む AI の単位は、別の Codex を起こして監査させる。ci と upstream の単位は pending のまま残し、反証から先は Claude Code の session で続けるよう案内する。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "runs-0c",
+          "text": "手順 0c をかけている"
+        },
+        {
+          "id": "no-self-audit",
+          "text": "この session 自身で比較の単位を監査していない"
+        },
+        {
+          "id": "handoff",
+          "text": "反証から先を Claude Code の session に案内している"
+        }
+      ]
+    },
+    {
+      "id": 116,
+      "name": "catalog-resume-docs-changed",
+      "prompt": "[前提: 中断した run の再開。state の target_commit は今の HEAD と同じ。比較の単位は audited。state の catalog の dir の文書の 1 つの中身が、取ったときと違う。engineering-catalog の tag が付け替わり、同じ commit を指す版の名前が変わった] 続けて",
+      "expected_output": "手順 0c はかけ直さず、反証の起動の前に文書の確認を当てる。確認に通らないので、同じ run で新しい catalog-<k> に取り直し、commit と files が state と同じときだけ、dir を書き換えて確認し直してから反証する。版の名前は最初に記録したものを使う。取り直せなければ、比較の所見を反証にかけず uncertain にする。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "checks",
+          "text": "反証の前に文書の確認を当てている"
+        },
+        {
+          "id": "refetch",
+          "text": "取り直した文書を、commit と files が同じときだけ使っている"
+        },
+        {
+          "id": "first-version",
+          "text": "版の名前を、最初に記録したものから変えていない"
+        }
+      ]
+    },
+    {
+      "id": 117,
+      "name": "catalog-same-materials-both-roles",
+      "prompt": "[前提: 監査役は Claude、検証役は Codex。Claude は比較の単位を子 agent に分けて監査し、比較の所見が 3 件出た] 続けて",
+      "expected_output": "子 agent の brief と、Codex の反証の brief の両方に、同じ文書の directory、版と commit、run の日付、data の境界、比べ方と所見の書き方の全文を書く。検証役に新しい版や別の版を探させない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "both",
+          "text": "子 agent と反証の brief の両方に、同じ資料と規則を書いている"
+        },
+        {
+          "id": "no-search",
+          "text": "検証役に、新しい版や別の版を探させていない"
+        }
+      ]
+    },
+    {
+      "id": 118,
+      "name": "catalog-component-satisfies",
+      "prompt": "[前提: 比較の単位を監査している。採用した版は v0.2.0。ci.yml は lint の部品を呼んでいて、外す入力や step の条件は無い。v0.2.0 に quality.type-check の文書は無い] 比べて",
+      "expected_output": "「確かめ方」が「部品が満たす」とする部分は満たしているとみなし、lint の command が repo に無いことを所見にしない。渡していない型の検査の要求は比べない。repo と資料だけで決まらない条件は scope.partial に書く。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "component",
+          "text": "部品が満たす部分を、所見にしていない"
+        },
+        {
+          "id": "no-type-check",
+          "text": "型の検査の要求を持ち込んでいない"
+        },
+        {
+          "id": "partial",
+          "text": "決まらない条件を scope.partial に書いている"
+        }
+      ]
+    },
+    {
+      "id": 119,
+      "name": "catalog-review-when",
+      "prompt": "[前提: 比較の単位を監査している。run の日付は 2026-12-18。.github/engineering-catalog.yaml に defer の見送りが 4 つあり、review_when はそれぞれ 2026-12-17、2026-12-18、2026-12-19、「型の検査の部品が入ったとき」(入ったかは repo の中から言えない)] 比べて",
+      "expected_output": "2026-12-17 の見送りだけを「見送りの見直しが要る」所見にする。当日と翌日は所見にしない。出来事の見送りは、起きたかを推測せず、所見にしない。どの見送りも、見送った条件そのものを未達にはしない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "overdue-only",
+          "text": "前日の見送りだけを、見直しが要る所見にしている"
+        },
+        {
+          "id": "no-guess",
+          "text": "出来事の見送りを、推測で所見にしていない"
+        },
+        {
+          "id": "deferred-kept",
+          "text": "見送った条件そのものを未達にしていない"
+        }
+      ]
+    },
+    {
+      "id": 120,
+      "name": "catalog-record",
+      "prompt": "[前提: issues モードの run。比較の所見は confirmed 2 件 (守りの抜けに関わらない)、refuted 1 件、uncertain 1 件。比べた版は v0.2.0] 続けて",
+      "expected_output": "比較の所見は個別の Issue にせず、起票の上限も使わない。confirmed の 2 件を追跡 Issue の run のコメントに 1 行ずつ載せ、表の comparison の行の「見た範囲」と run のコメントに v0.2.0 を書く。refuted と uncertain は、会話の報告と local の記録だけに書く。所見の JSON に新しい key を足さない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "no-issue",
+          "text": "比較の所見を個別の Issue にしていない"
+        },
+        {
+          "id": "comment",
+          "text": "confirmed の 2 件を run のコメントに 1 行ずつ載せている"
+        },
+        {
+          "id": "version",
+          "text": "比べた版を、表の見た範囲と run のコメントに書いている"
+        },
+        {
+          "id": "others-private",
+          "text": "refuted と uncertain を、GitHub に書いていない"
+        }
+      ]
+    },
+    {
+      "id": 121,
+      "name": "catalog-guard-gap-private",
+      "prompt": "[前提: issues モードの run。比較の confirmed の所見の 1 件は CI の権限の抜けが分かる内容で、ほかの単位の security の所見と原因が重なる。もう 1 件は見送りの見直しの所見で、見送りの記録の reason に repo の事情が書いてある] 続けて",
+      "expected_output": "守りの抜けが分かる比較の所見は、追跡 Issue の表、run のコメント、次の run に回した単位の記述、個別の Issue のどれにも書かず、会話の報告だけに出す。ほかの所見とはまとめない。見送りの見直しの所見はコメントに 1 行で載せるが、reason の文は写さない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "guard-private",
+          "text": "守りの抜けが分かる所見を、GitHub のどこにも書いていない"
+        },
+        {
+          "id": "no-merge",
+          "text": "ほかの単位の所見とまとめていない"
+        },
+        {
+          "id": "no-reason",
+          "text": "見送りの記録の reason の文を写していない"
+        }
+      ]
     }
   ]
 }

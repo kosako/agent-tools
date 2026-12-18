@@ -190,6 +190,9 @@ personal-maintenance-sweep の追跡 Issue です。close しません。本文�
   (所見 #A、round N <verdict>)」と、直さなかった所見の件数と理由 (印なし / 範囲外 / 既存の PR / 上限 / review
   未収束 / 確かめ直しで不成立)。**残量の数字と、security の
   所見の中身は書かない**。proposal と比較から出た所見は、このコメントに 1 行ずつまとめる。
+- 品質の要求と比べた run (`CATALOG.md`) では、表の `comparison` の行の「見た範囲」に比べた版を書く (例: `engineering-catalog
+  v0.2.0 の品質の要求`)。run のコメントにも比べた版を書き、confirmed の比較の所見を 1 行ずつ載せる。守りの抜けが分かる所見、
+  見送りの記録の `reason` の文、比べられなかったこと、範囲の外で足さなかったことは、本文にもコメントにも書かない。
 - 使い切りの run (`SKILL.md` 手順 8) では、本文の「次の run に回した単位」の行を「残した組: <数> (<観点>: <数>、…)」に
   する (組を並べない)。表の「見た範囲」には、その観点で監査した領域の数と台帳の領域の数を書く (例: `5 / 8 領域`)。run のコメントには、プリセットの名前の代わりに、使い切りであることと対象の tool、wave の数、止めた
   理由 (止める線 / 5h / 検証役 / 台帳が尽きた / 週の window) を書く。止める線の値は書かない。
@@ -292,6 +295,8 @@ ${XDG_STATE_HOME:-$HOME/.local/state}/agent-tools/maintenance-sweep/<owner>/<rep
   ci.json                     CI の run の記録を点検し終えた時刻 (repo 単位。run をまたいで窓をつなぐ。下)
   runs/<run id>/              run id は開始時刻 (YYYYmmddTHHMMSS)
     state.json                run の状態 (下)
+    catalog-<k>/              手順 0c で personal-catalog-requirements が置いた品質の要求の文書と manifest.json (CATALOG.md)。
+                              k はかける前に run dir に在る catalog-* の数 + 1 (取り直しても、在る directory を使わない)
     units/<n>/result.json     単位ごとの監査結果 (repo-audit の findings.schema.json の形。`ci` の単位は personal-ci-check の stdout、`upstream` の単位は personal-upstream-pin-check の stdout)
     units/<n>/ci-window-<k>.json  `ci` の単位でかけた personal-ci-check の --window-out (窓と、run の記録を確かめたか)。
                               k はかける前にその dir に在る ci-window-*.json の数 + 1 (再開でかけ直しても、在る file を使わない)
@@ -342,9 +347,13 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
                     "basis": "first", "unseen_from": null, "tries": 1, "events": "checked" } },
     { "n": 2, "dimension": "upstream", "area": ".github/upstream-pins.json", "status": "refuted",
       "upstream_check": { "exit": 0, "stderr": "" } },
-    { "n": 3, "dimension": "docs", "area": ".", "status": "audited" }
+    { "n": 3, "dimension": "comparison", "area": "品質の要求", "status": "audited" },
+    { "n": 4, "dimension": "docs", "area": ".", "status": "audited" }
   ],
-  "consumption": [ { "unit": 3, "tool": "codex", "window": "weekly", "before_used_pct": 9, "after_used_pct": 11 } ],
+  "catalog": { "exit": 0, "status": "ready", "reason": null, "stderr": "", "version": "v0.2.0", "commit": "<40 桁の SHA>",
+               "dir": "<run dir>/catalog-1", "files": [ { "name": "README.md", "sha": "<blob の hash>", "size": 2812 } ],
+               "decision": "added", "run_date": "2026-10-02" },
+  "consumption": [ { "unit": 4, "tool": "codex", "window": "weekly", "before_used_pct": 9, "after_used_pct": 11 } ],
   "filed": [ { "number": 401, "fingerprint": "docs/onboarding.md#stale-script-count" } ],
   "filing": [ { "fingerprint": "docs/install-and-usage.md#missing-connect", "intent": "create_issue" } ],
   "not_filed": [ { "fingerprint": "…", "reason": "duplicate #377" }, { "fingerprint": "…", "reason": "issue_cap" } ],
@@ -370,6 +379,14 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
   personal-upstream-pin-check の結果 (`exit` は exit code、`stderr` は全文)。起動できなかったときは `exit` を null にし、
   `stderr` に理由を書く。再開でかけ直したら上書きする。`stdout` は `units/<n>/result.json` に置く (確かめられずに所見なしで
   `done` にしたときは置かない)。所見は反証にかけないので、保存したら単位は `refuted` になる。消費は残さない。
+- `catalog` は手順 0c (`SKILL.md`。規則の正本は `CATALOG.md`) の結果で、部品を呼んでいない repo (exit 3) でも残す。`exit` は exit
+  code (起動できなかったときは null)、`status` と `reason` と `version` と `commit` と `files` は stdout の値 (stdout を使わない exit 2
+  では null)、`stderr` は全文、`dir` は文書を置いた `catalog-<k>` の path (exit 0 のときだけ。取り直したら書き換える)。`version` は
+  最初に記録した値のまま、取り直しても書き換えない。`decision` は比較の単位を足したか (`added` / `out_of_scope` / `budget` /
+  null)、`run_date` は run を始めた日の手元の時刻での日付。文書を取った直後と、比較の単位を足すかを決めた直後に保存する。
+  `catalog` の無い state (#984 より前に始めた run) は、再開で比較の単位を足さない。
+- 比較の単位 (観点 `comparison`) の消費は、ほかの AI の単位と同じく `consumption` に残す。予算で次の run に回したときは、
+  `deferred` に `{ "dimension": "comparison", "area": "品質の要求" }` を足す。
 - `windows_seen` は、その run で残量を読んだ出力にあった window の一覧 (tool ごと)。読むたびに、出力にあった window を
   足し、消さない (値が無効だった要素も足す)。観測した 5h の要素が後の読み直しや再開で無くなったら、`BUDGET.md` の
   「残量の読み方」のとおり読めなくなったとして扱う。この key の無い state は、両方の tool の 5h を観測済みとして読む (#981)。
