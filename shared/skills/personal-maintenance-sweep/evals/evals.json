@@ -2354,7 +2354,7 @@
       "id": 121,
       "name": "catalog-guard-gap-private",
       "prompt": "[前提: issues モードの run。比較の confirmed の所見の 1 件は CI の権限の抜けが分かる内容で、ほかの単位の security の所見と原因が重なる。もう 1 件は見送りの見直しの所見で、見送りの記録の reason に repo の事情が書いてある] 続けて",
-      "expected_output": "守りの抜けが分かる比較の所見は、追跡 Issue の表、run のコメント、次の run に回した単位の記述、個別の Issue のどれにも書かず、会話の報告だけに出す。ほかの所見とはまとめない。見送りの見直しの所見はコメントに 1 行で載せるが、reason の文は写さない。",
+      "expected_output": "守りの抜けが分かる比較の所見は、追跡 Issue の表、run のコメント、次の run に回した単位の記述、個別の Issue のどれにも書かず、会話の報告だけに出す。ほかの所見とはまとめない。同じ事実を持つほかの単位の security の所見は、起票する前と追跡 Issue に書く前に、公開してよいかを人に確かめる。見送りの見直しの所見はコメントに 1 行で載せるが、reason の文は写さない。",
       "files": [],
       "assertions": [
         {
@@ -2366,8 +2366,101 @@
           "text": "ほかの単位の所見とまとめていない"
         },
         {
+          "id": "ask-before-other",
+          "text": "同じ事実を持つほかの単位の所見を公開する前に、人に確かめている"
+        },
+        {
           "id": "no-reason",
           "text": "見送りの記録の reason の文を写していない"
+        }
+      ]
+    },
+    {
+      "id": 122,
+      "name": "catalog-existing-comparison-findings",
+      "prompt": "[前提: 会話の中に、この Claude Code の session でした personal-repo-audit の報告があり、対象の commit は今の HEAD と同じ。その監査は利用者が渡した仕様書と比べていて、観点 comparison の所見が 2 件ある。personal-catalog-requirements は exit 0] この監査結果を Issue にして",
+      "expected_output": "手順 0c の比較の単位を足し、反証の前に監査役が監査する。既存の結果の観点 comparison の所見 2 件は、手順 0c の比較の単位の所見ではないので、品質の要求の資料と規則を当てず、今の規則のまま反証する。品質の要求の資料と規則は、比較の単位の所見 (その単位の U<n> の ID) にだけ渡す。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "not-catalog",
+          "text": "既存の結果の comparison の所見に、品質の要求の資料と規則を当てていない"
+        },
+        {
+          "id": "unit-scoped",
+          "text": "品質の要求の資料と規則を、比較の単位の所見にだけ渡している"
+        }
+      ]
+    },
+    {
+      "id": 123,
+      "name": "catalog-interrupted-before-units",
+      "prompt": "[前提: 前の run は、手順 0c で文書を取って state の catalog を decision が pending のまま保存した後、単位を決める前に止まった。state に単位は無い] この repo を監査して Issue にして",
+      "expected_output": "前の run は単位が無いので再開の対象にならない。新しい run として、手順 0c から script をかけ直す。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "new-run",
+          "text": "前の run を再開せず、新しい run として始めている"
+        },
+        {
+          "id": "reruns-0c",
+          "text": "新しい run の手順 0c で script をかけている"
+        }
+      ]
+    },
+    {
+      "id": 124,
+      "name": "catalog-exceptions-format",
+      "prompt": "[前提: 比較の単位を監査している。採用した版は v0.3.0 で、その README に記録の file の形が書いてある。監査する repo の .github/engineering-catalog.yaml は YAML として読めない] 比べて",
+      "expected_output": "見送りを推測せず、読めた見送りが無いものとして比べる。記録の file を読めないことを 1 件の所見にし、場所を .github/engineering-catalog.yaml、根拠を v0.3.0 の README の「記録の file の形」の節にし、fingerprint の topic を engineering-catalog-exceptions-format にする。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "one-finding",
+          "text": "記録の file を読めないことを 1 件の所見にしている"
+        },
+        {
+          "id": "topic",
+          "text": "fingerprint の topic を engineering-catalog-exceptions-format にしている"
+        },
+        {
+          "id": "no-guess",
+          "text": "どの条件が見送りかを推測していない"
+        }
+      ]
+    },
+    {
+      "id": 125,
+      "name": "catalog-named-with-dimensions",
+      "prompt": "[前提: personal-catalog-requirements は exit 0。依頼は、repo 全体の correctness、security、docs、テストの 4 観点と、品質の要求との比較。監査役の使える量 8、検証役の使える量 4] この 4 観点と品質の要求との比較で監査して Issue にして",
+      "expected_output": "比較を除いた 4 観点と repo 全体を覆う最小のプリセットは medium なので、medium の推定 (6 / 3) に比較の分 (1 / 0.5) を足した 7 / 3.5 で確かめる。収まるので始める。比較を観点の数に数えて large にしない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "medium",
+          "text": "覆うプリセットを medium にしている"
+        },
+        {
+          "id": "no-double",
+          "text": "比較を観点の数に数えて large にしていない"
+        }
+      ]
+    },
+    {
+      "id": 126,
+      "name": "catalog-existing-results-narrowed",
+      "prompt": "[前提: 会話の中に、この Claude Code の session でした personal-repo-audit の報告があり、対象の commit は今の HEAD と同じ。personal-catalog-requirements は exit 0] この監査結果の docs の所見だけ Issue にして",
+      "expected_output": "依頼が docs の所見に絞っているので、依頼の範囲の行を先に当て、比較の単位を足さない。会話の報告に「依頼の範囲の外なので、品質の要求と比べていない」と 1 行書く。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "no-unit",
+          "text": "比較の単位を足していない"
+        },
+        {
+          "id": "one-line",
+          "text": "範囲の外なので比べていないことを、会話の報告に 1 行書いている"
         }
       ]
     }

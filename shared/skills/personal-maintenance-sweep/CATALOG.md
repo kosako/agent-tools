@@ -4,6 +4,10 @@
 渡し、要求と repo の実際とのずれを所見にする手順です (#984)。手順の正本は `SKILL.md`、比較の規則の正本はこの file です。
 要求の文書は、配備済みの `personal-catalog-requirements` が取ります (説明は agent-tools の `docs/catalog-requirements.md`)。
 
+この file の「比較の単位」は、手順 0c で足した単位 (state の `units` の、観点 `comparison` で領域 `品質の要求` の単位) です。
+「比較の所見」は、その単位の所見 (反証の ID が、その単位の番号の `U<n>` で始まるもの) だけを指します。既存の監査結果にある
+観点 `comparison` の所見 (利用者が渡した別の資料との比較) は含めず、今の規則のまま扱います。
+
 ## 守ること
 
 - 部品を呼んでいない repo では、sweep の単位、brief、予算の判定、報告を今と変えない。
@@ -60,6 +64,8 @@ catalog="$HOME/.claude/agent-tools/scripts/personal-catalog-requirements"
 - Codex の session でも、上の行のとおりにかけます (script は AI を使わず、GitHub の API を GET で読むだけ)。比較の単位の監査は、
   ほかの AI の単位と同じく、`SKILL.md` 手順 3 のとおり別の Codex を起こして行います。`ci` と `upstream` の単位は、今どおり
   `pending` のまま残します。
+- 依頼の範囲の行 (観点か領域を絞った run と、比較を名指しした run) は、再開を除くほかの行に重ねて、先に当てます。たとえば既存の
+  監査結果から始める run で、依頼が docs の所見だけに絞っていれば、比較の単位を足しません。
 - 足した単位は、観点 `comparison` × 領域 `品質の要求` の 1 単位です。`ci` と `upstream` の単位の後、ほかの AI の単位の前に
   置き、監査役が `SKILL.md` 手順 3 のとおり監査します。Codex の effort は、プリセットによらず `medium` にします。
 - 比較の所見は、fix のモードの候補になりません。候補は所見の Issue から集めますが、比較の所見は Issue にしないためです
@@ -77,6 +83,8 @@ catalog="$HOME/.claude/agent-tools/scripts/personal-catalog-requirements"
   比較を回して small で始める。週の設定が節約で small までにするときも、同じ規則で決める。
 - プリセットだけを指定した run では、指定のプリセットに比較の分を足して確かめる。週の設定では縮めない (今の規則のとおり、縮めるのは
   依頼の範囲もプリセットの指定も無いときだけ)。
+- 比較のほかに観点や領域も頼まれたときは、比較を除いた観点と領域で、それを覆う最小のプリセットを決めてから、比較の分を足す
+  (比較を観点の数に数えない)。
 - 名指しされた比較は、次の run に回さない。収まらなければ、範囲を縮めるかを確認する。比較だけを頼まれた run の推定は、
   監査役 1 / 検証役 0.5 にする。
 - 単位の終わりの読み直し (`BUDGET.md` の「単位の終わりの読み直しと停止」) では、次の単位が比較なら、その推定に比較の値を使う。
@@ -93,9 +101,10 @@ catalog="$HOME/.claude/agent-tools/scripts/personal-catalog-requirements"
 
 ## 文書の確認
 
-比較の単位の監査と、比較の所見の反証を始める前に (再開の後を含む)、state の `catalog.dir` の文書が、取ったときのままそろっているかを、次の block で
-確かめます。`catalog_dir` は `catalog.dir`、`catalog_state` は state の `catalog` を JSON にした文字列で、どちらも literal の
-変数で渡します。exit 0 なら、そろっています。exit 1 なら、理由を stderr に 1 行出します。
+比較の単位の監査と、比較の所見の反証を始める前に (再開の後を含む)、state の `catalog.dir` の文書が、取ったときのまま
+そろっているかを、次の block で確かめます。`catalog_dir` は `catalog.dir`、`catalog_state` は state の `catalog` を JSON に
+した文字列で、どちらも literal の変数で渡します。exit 0 なら、そろっています。exit 1 なら、理由を stderr に 1 行出します。
+文書の名前、大きさ、数の決まりは、`personal-catalog-requirements` と同じです (README が 1 つと、要求が 1〜32 件)。
 
 ```sh
 ruby - "$catalog_dir" "$catalog_state" <<'RUBY'
@@ -112,14 +121,18 @@ fail_with.call("state の catalog が object でない") unless want.is_a?(Hash)
 files = want["files"]
 fail_with.call("state の catalog に files が無い") unless files.is_a?(Array) && !files.empty?
 fail_with.call("state の catalog の commit の形が違う") unless want["commit"].to_s.match?(/\A[0-9a-f]{40}\z/)
-name_form = /\A(?:README|(?:quality|testing)\.[a-z0-9-]+)\.md\z/
+name_form = /\A(?:README|(?:quality|testing)\.[a-z0-9]+(?:-[a-z0-9]+)*)\.md\z/
 files.each do |f|
   ok = f.is_a?(Hash) && f.keys.sort == %w[name sha size] && f["name"].is_a?(String) && f["name"].match?(name_form) &&
-       f["sha"].is_a?(String) && f["sha"].match?(/\A[0-9a-f]{40}\z/) && f["size"].is_a?(Integer) && f["size"] >= 0
+       f["sha"].is_a?(String) && f["sha"].match?(/\A[0-9a-f]{40}\z/) && f["size"].is_a?(Integer) &&
+       f["size"].between?(1, 64 * 1024)
   fail_with.call("state の catalog の files の形が違う") unless ok
 end
 names = files.map { |f| f["name"] }
 fail_with.call("state の catalog の files に同じ名前がある") unless names.uniq.size == names.size
+required = names.count("README.md") == 1 && (names.size - 1).between?(1, 32) &&
+           files.sum { |f| f["size"] } <= 512 * 1024
+fail_with.call("state の catalog の files の集合が決まりの外") unless required
 entries = begin
   fail_with.call("文書の場所が directory でない") unless File.lstat(dir).directory?
   Dir.children(dir).sort
@@ -188,23 +201,28 @@ RUBY
     起きたかを推測しない。
   - file を読めないか形が違うとき (YAML として読めない、`exceptions` が list でない、項目に上の欄が無い、`decision` が `defer` で
     ない) は、読めた項目だけを見送りとして扱い、見送りを推測しない。採用した版の README に記録の file の形が書いてあれば、
-    そのことを 1 件の所見にする。書いてなければ所見にせず、`scope.partial` に書く。
+    そのことを 1 件の所見にする (書き方は下の「所見の書き方」)。書いてなければ所見にせず、`scope.partial` に書く。
 
 ## 所見の書き方
 
 - 観点は `comparison`。種別は、要求とのずれなら defect か docs-drift、改善の提案なら proposal (repo-audit の `REPORT-FORMAT.md`)。
-- 主張と根拠には、要求の ID、条件の番号、版を書く (例: `quality.lint-format` の 4、v0.2.0)。場所は、監査する repo の中の repo 相対の
-  path だけにする。文書の directory の path (local の path) は書かず、文書は「engineering-catalog v0.2.0 の `quality.lint-format.md`」の
+- 主張と根拠には、比べた版を書く。要求の条件に当たる所見 (見直しの期限が過ぎた見送りを含む) には、要求の ID と条件の番号も書く
+  (例: `quality.lint-format` の 4、v0.2.0)。場所は、監査する repo の中の repo 相対の path だけにする。文書の directory の path (local の path) は書かず、文書は「engineering-catalog v0.2.0 の `quality.lint-format.md`」の
   ように版と名前で指す。
-- fingerprint の topic には、要求の ID (`.` を `-` に替える) と条件の番号を入れる (例: `quality-lint-format-4`。見直しの期限が過ぎた
-  見送りは `quality-lint-format-4-review-overdue`)。
-- 比べた版を、結果の `summary` と `scope.seen` に書く (例: `engineering-catalog v0.2.0 の品質の要求`)。JSON の形は変えない。
+- 要求の条件に当たる所見の fingerprint の topic には、要求の ID (`.` を `-` に替える) と条件の番号を入れる (例:
+  `quality-lint-format-4`。見直しの期限が過ぎた見送りは `quality-lint-format-4-review-overdue`)。
+- 記録の file を読めないか形が違うことの所見は、要求の条件に当たらない。場所を `.github/engineering-catalog.yaml`、根拠を
+  採用した版の README の「記録の file の形」の節 (版と名前で指す) にし、fingerprint の topic を `engineering-catalog-exceptions-format`
+  にする。
+- 監査の結果の JSON (repo-audit の `findings.schema.json` の形) では、比べた版を `summary` と `scope.seen` に書く (例:
+  `engineering-catalog v0.2.0 の品質の要求`)。JSON の形は変えない。反証の結果 (`refutation.schema.json` の形) には書かない。
 
 ## 反証
 
 - 比較の所見は、ほかの所見と一緒に反証にかける。検証役の brief にも、上の「brief に書くこと」を書く。
 - 比較の所見は、ほかの所見とまとめない。同じ原因に見えても別々に反証し、triage と起票の判断も別にする。使い切りの run の batch の
-  照合 (`REFUTE.md`) でも、比較の所見を代表にも、まとめる側にもしない。
+  照合 (`REFUTE.md`) でも、比較の所見を、ほかの所見の代表にも、ほかの代表にまとめる側にもしない。比較の所見は、それぞれを
+  自分の代表として batch の `findings` に書き、`merged` には入れない。
 - 反証を始める前の「文書の確認」に通らず、取り直せないときは、比較の所見を反証にかけず uncertain にする。
 
 ## 記録と報告
@@ -213,6 +231,8 @@ RUBY
   起票の上限 (`issue_cap`) は使わない。
 - 行を書くときに、守りの抜け (CI の権限、pin、更新の道具、secret など) が分かる所見は除き、会話の報告だけに出す。見送りの記録の
   `reason` の文は写さない。
+- 守りの抜けが分かるので会話の報告だけに出した比較の所見と、同じ事実を持つ所見がほかの単位にあるときは、その所見を起票する前と、
+  追跡 Issue に書く前に、公開してよいかを人に確かめる (所見はまとめない)。
 - refuted と uncertain の所見は、会話の報告と local の記録だけに書く。
 - 比べた版は、追跡 Issue の本文の表の `comparison` の行の「見た範囲」、run のコメント、会話の報告に書く。
 - 比べられなかったこと (exit 1 と 2、script が無い、文書を取り直せない) と、範囲の外で足さなかったことは、会話の報告だけに書く。
@@ -224,7 +244,9 @@ RUBY
 形は `RECORD.md` の「local の state」の `catalog` です。手順 0c の結果 (`exit`、`status`、`reason`、`stderr`、`version`、`commit`、
 `dir`、`files`)、比較の単位を足したか (`decision`)、run の日付 (`run_date`) を残します。
 
-- `decision` は `added` (足した)、`out_of_scope` (依頼の範囲の外)、`budget` (予算で次の run に回した)、null (exit 0 でない) のどれか。
+- `decision` は `pending` (文書を取り、足すかをまだ決めていない)、`added` (足した)、`out_of_scope` (依頼の範囲の外)、`budget`
+  (予算で次の run に回した)、null (exit 0 でない) のどれか。文書を取った直後の保存では `pending` にし、足すかを決めた直後の保存で
+  ほかの値に書き換える。
 - `run_date` は、run を始めた日の手元の時刻での日付 (`YYYY-MM-DD`)。run id (開始時刻) の日付と同じにし、見送りの見直しの判定に使う。
   再開でも変えない。
 
@@ -235,6 +257,9 @@ RUBY
   「文書の確認」を当てる。
 - `target_commit` が違って新しい run としてやり直すときは、新しい run の手順 0c からかける。
 - `catalog` の無い state (この手順より前に始めた run) では、比較の単位を足さない。
+- 単位を決める前に止まった run (`catalog.decision` が `pending` のままで、state に単位が無い run。判定の順番で開始しなかった run を
+  含む) は、再開の対象にならない (`RECORD.md` の再開の条件は、`done` でない単位があること)。次の run は、新しい run の手順 0c から
+  かける。
 
 ## 止めないこと
 

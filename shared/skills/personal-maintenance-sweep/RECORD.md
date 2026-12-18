@@ -351,7 +351,8 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
     { "n": 4, "dimension": "docs", "area": ".", "status": "audited" }
   ],
   "catalog": { "exit": 0, "status": "ready", "reason": null, "stderr": "", "version": "v0.2.0", "commit": "<40 桁の SHA>",
-               "dir": "<run dir>/catalog-1", "files": [ { "name": "README.md", "sha": "<blob の hash>", "size": 2812 } ],
+               "dir": "<run dir>/catalog-1", "files": [ { "name": "README.md", "sha": "<blob の hash>", "size": 2812 },
+                                    { "name": "quality.lint-format.md", "sha": "<blob の hash>", "size": 3105 } ],
                "decision": "added", "run_date": "2026-10-02" },
   "consumption": [ { "unit": 4, "tool": "codex", "window": "weekly", "before_used_pct": 9, "after_used_pct": 11 } ],
   "filed": [ { "number": 401, "fingerprint": "docs/onboarding.md#stale-script-count" } ],
@@ -382,8 +383,8 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
 - `catalog` は手順 0c (`SKILL.md`。規則の正本は `CATALOG.md`) の結果で、部品を呼んでいない repo (exit 3) でも残す。`exit` は exit
   code (起動できなかったときは null)、`status` と `reason` と `version` と `commit` と `files` は stdout の値 (stdout を使わない exit 2
   では null)、`stderr` は全文、`dir` は文書を置いた `catalog-<k>` の path (exit 0 のときだけ。取り直したら書き換える)。`version` は
-  最初に記録した値のまま、取り直しても書き換えない。`decision` は比較の単位を足したか (`added` / `out_of_scope` / `budget` /
-  null)、`run_date` は run を始めた日の手元の時刻での日付。文書を取った直後と、比較の単位を足すかを決めた直後に保存する。
+  最初に記録した値のまま、取り直しても書き換えない。`decision` は比較の単位を足したか (`pending` / `added` / `out_of_scope` /
+  `budget` / null。`pending` は文書を取り、まだ決めていないとき)、`run_date` は run を始めた日の手元の時刻での日付。文書を取った直後と、比較の単位を足すかを決めた直後に保存する。
   `catalog` の無い state (#984 より前に始めた run) は、再開で比較の単位を足さない。
 - 比較の単位 (観点 `comparison`) の消費は、ほかの AI の単位と同じく `consumption` に残す。予算で次の run に回したときは、
   `deferred` に `{ "dimension": "comparison", "area": "品質の要求" }` を足す。
@@ -437,7 +438,8 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
   いない) / `assigned` (wave に割り当てて監査中) / `audited` (監査を終えた)。`unit` は割り当てた単位の番号。
 - `waves` の `status` は `running` (監査中) → `audited` (監査を終えた) → `refuting` (batch が走っている) → `refuted`
   (batch を回収した)。
-- `batches` の `findings` は、その batch にかけた代表の所見の ID。`parts` は起動を分けた数 (`batches/<k>/<j>/` の j の数)。
+- `batches` の `findings` は、その batch にかけた代表の所見の ID。手順 0c の比較の単位の所見は、それぞれを代表として書き、
+  `merged` には入れない (`CATALOG.md`)。`parts` は起動を分けた数 (`batches/<k>/<j>/` の j の数)。
   `status` は `running` → `collected` (すべての起動を回収した)。再開では、`collected` でない batch のすべての起動を回収の
   対象にする (単位の状態では選ばない。`SKILL.md` の「中断した run を再開する」)。
 - `merged` は、まとめた所見 (`id`) と、まとめた先の代表 (`into`)。代表の判定を、まとめた所見にも当てる (`REFUTE.md`)。

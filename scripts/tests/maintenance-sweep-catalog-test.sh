@@ -55,6 +55,10 @@ check_items = lambda do |sec, where, specs|
 
   bullets = MU.bullets(sec)
   specs.each do |start, clauses|
+    if clauses.empty?
+      errors << "#{where} の「#{start}」の項目に、見る句が無い (test の誤り)"
+      next
+    end
     found = bullets.select { |b| sq.(b.sub(/\A[ \t]*/, "")).start_with?(sq.("- #{start}")) }
     if found.size != 1
       errors << "#{where} の「#{start}」の項目が #{found.size} 個"
@@ -106,6 +110,9 @@ errors << "CATALOG.md の節の並びが違う: #{have_h2.inspect}" unless have_
 check_lead.(cat, "CATALOG.md", "# personal-maintenance-sweep: 品質の要求との比較 (CATALOG)", [
   "手順の正本は `SKILL.md`、比較の規則の正本はこの file です",
   "要求の文書は、配備済みの `personal-catalog-requirements` が取ります",
+  "この file の「比較の単位」は、手順 0c で足した単位 (state の `units` の、観点 `comparison` で領域 `品質の要求` の単位) です",
+  "「比較の所見」は、その単位の所見 (反証の ID が、その単位の番号の `U<n>` で始まるもの) だけを指します",
+  "既存の監査結果にある観点 `comparison` の所見 (利用者が渡した別の資料との比較) は含めず、今の規則のまま扱います",
 ])
 
 keep = section.(cat, "CATALOG.md", "## 守ること")
@@ -171,6 +178,8 @@ check_rows.(kinds, "CATALOG.md の run の種類ごとの扱い", [
   "| fix の入口 (b) | かけない (監査をしないため) | 足さない |",
 ])
 check_items.(kinds, "CATALOG.md の run の種類ごとの扱い", [
+  ["依頼の範囲の行", ["依頼の範囲の行 (観点か領域を絞った run と、比較を名指しした run) は、再開を除くほかの行に重ねて、先に当てます",
+                     "既存の監査結果から始める run で、依頼が docs の所見だけに絞っていれば、比較の単位を足しません"]],
   ["Codex の session でも、", ["Codex の session でも、上の行のとおりにかけます",
                               "比較の単位の監査は、ほかの AI の単位と同じく、`SKILL.md` 手順 3 のとおり別の Codex を起こして行います",
                               "`ci` と `upstream` の単位は、今どおり `pending` のまま残します"]],
@@ -183,7 +192,7 @@ check_items.(kinds, "CATALOG.md の run の種類ごとの扱い", [
 budget = section.(cat, "CATALOG.md", "## 予算")
 check_plain.(budget, "CATALOG.md の予算", "比較の単位の推定消費は", ["比較の単位の推定消費は、監査役 1 / 検証役 0.5 (週の %) です"])
 check_items.(budget, "CATALOG.md の予算", [
-  ["1 (設定が不正) と 2 (既知の 5h の不足) は変えない", []],
+  ["1 (設定が不正) と 2 (既知の 5h の不足) は変えない", ["1 (設定が不正) と 2 (既知の 5h の不足) は変えない"]],
   ["3 と 4 では、", ["3 と 4 では、候補の規模の推定に比較の分を足して比べる",
                    "監査だけの report (検証役を判定から外す run) では、検証役の分を見ない"]],
   ["自動で足す比較で、", ["比較の分を足すと収まらず、比較の分を除けば収まるときは、比較を次の run に回し、比較なしで始める",
@@ -191,6 +200,7 @@ check_items.(budget, "CATALOG.md の予算", [
                        "週の設定が節約で small までにするときも、同じ規則で決める"]],
   ["プリセットだけを指定した run では、", ["プリセットだけを指定した run では、指定のプリセットに比較の分を足して確かめる",
                                       "週の設定では縮めない"]],
+  ["比較のほかに観点や領域も頼まれたときは、", ["比較を除いた観点と領域で、それを覆う最小のプリセットを決めてから、比較の分を足す (比較を観点の数に数えない)"]],
   ["名指しされた比較は、", ["名指しされた比較は、次の run に回さない", "収まらなければ、範囲を縮めるかを確認する",
                          "比較だけを頼まれた run の推定は、監査役 1 / 検証役 0.5 にする"]],
   ["単位の終わりの読み直し", ["次の単位が比較なら、その推定に比較の値を使う",
@@ -204,13 +214,14 @@ check_items.(exhaust, "CATALOG.md の使い切りの run", [
   ["上の「予算」の加算は当てない", ["比較は台帳の 1 組として、wave の式でほかの組と同じ 1 単位に数える"]],
   ["台帳 (", ["通常の組を割り当ての順に並べた後に、比較の 1 組を先頭に差し込む",
               "前の使い切りの run との照合と、領域の分け方には入れない", "そのため比較は、いつも wave 1 に入る"]],
-  ["終わりの処理に入った後は、比較の組を足さない", []],
+  ["終わりの処理に入った後は、比較の組を足さない", ["終わりの処理に入った後は、比較の組を足さない"]],
 ])
 
 check_doc = section.(cat, "CATALOG.md", "## 文書の確認")
 check_plain.(check_doc, "CATALOG.md の文書の確認", "比較の単位の監査と、比較の所見の反証を始める前に", [
   "比較の単位の監査と、比較の所見の反証を始める前に (再開の後を含む)、state の `catalog.dir` の文書が、取ったときのままそろっているかを、次の block で確かめます",
   "`catalog_dir` は `catalog.dir`、`catalog_state` は state の `catalog` を JSON にした文字列で、どちらも literal の変数で渡します",
+  "文書の名前、大きさ、数の決まりは、`personal-catalog-requirements` と同じです (README が 1 つと、要求が 1〜32 件)",
 ])
 check_items.(check_doc, "CATALOG.md の文書の確認", [
   ["そろっていなければ、", ["そろっていなければ、同じ run の中で手順 0c の command で取り直す (新しい `catalog-<k>`)",
@@ -264,24 +275,30 @@ check_items.(compare, "CATALOG.md の比べ方", [
   ["`review_when` が日付の形でないか", ["実在しない日付なら、出来事として読む", "起きたと repo の中から言えるときだけ、同じ所見にする",
                                      "起きたかを推測しない"]],
   ["file を読めないか形が違うとき", ["読めた項目だけを見送りとして扱い、見送りを推測しない",
-                                 "採用した版の README に記録の file の形が書いてあれば、そのことを 1 件の所見にする",
+                                 "採用した版の README に記録の file の形が書いてあれば、そのことを 1 件の所見にする (書き方は下の「所見の書き方」)",
                                  "書いてなければ所見にせず、`scope.partial` に書く"]],
 ])
 
 findings = section.(cat, "CATALOG.md", "## 所見の書き方")
 check_items.(findings, "CATALOG.md の所見の書き方", [
   ["観点は `comparison`", ["種別は、要求とのずれなら defect か docs-drift、改善の提案なら proposal"]],
-  ["主張と根拠には、", ["主張と根拠には、要求の ID、条件の番号、版を書く", "場所は、監査する repo の中の repo 相対の path だけにする",
+  ["主張と根拠には、", ["主張と根拠には、比べた版を書く",
+                     "要求の条件に当たる所見 (見直しの期限が過ぎた見送りを含む) には、要求の ID と条件の番号も書く",
+                     "場所は、監査する repo の中の repo 相対の path だけにする",
                      "文書の directory の path (local の path) は書かず"]],
-  ["fingerprint の topic には、", ["fingerprint の topic には、要求の ID (`.` を `-` に替える) と条件の番号を入れる"]],
-  ["比べた版を、", ["比べた版を、結果の `summary` と `scope.seen` に書く", "JSON の形は変えない"]],
+  ["要求の条件に当たる所見の fingerprint の topic には、", ["要求の条件に当たる所見の fingerprint の topic には、要求の ID (`.` を `-` に替える) と条件の番号を入れる"]],
+  ["記録の file を読めないか形が違うことの所見は、", ["記録の file を読めないか形が違うことの所見は、要求の条件に当たらない",
+                                              "場所を `.github/engineering-catalog.yaml`、根拠を採用した版の README の「記録の file の形」の節 (版と名前で指す) にし、fingerprint の topic を `engineering-catalog-exceptions-format` にする"]],
+  ["監査の結果の JSON", ["監査の結果の JSON (repo-audit の `findings.schema.json` の形) では、比べた版を `summary` と `scope.seen` に書く",
+                       "JSON の形は変えない", "反証の結果 (`refutation.schema.json` の形) には書かない"]],
 ])
 
 refute = section.(cat, "CATALOG.md", "## 反証")
 check_items.(refute, "CATALOG.md の反証", [
   ["比較の所見は、ほかの所見と一緒に", ["比較の所見は、ほかの所見と一緒に反証にかける", "検証役の brief にも、上の「brief に書くこと」を書く"]],
   ["比較の所見は、ほかの所見とまとめない", ["同じ原因に見えても別々に反証し、triage と起票の判断も別にする",
-                                       "比較の所見を代表にも、まとめる側にもしない"]],
+                                       "比較の所見を、ほかの所見の代表にも、ほかの代表にまとめる側にもしない",
+                                       "比較の所見は、それぞれを自分の代表として batch の `findings` に書き、`merged` には入れない"]],
   ["反証を始める前の", ["比較の所見を反証にかけず uncertain にする"]],
 ])
 
@@ -291,6 +308,7 @@ check_items.(record, "CATALOG.md の記録と報告", [
                                        "起票の上限 (`issue_cap`) は使わない"]],
   ["行を書くときに、", ["守りの抜け (CI の権限、pin、更新の道具、secret など) が分かる所見は除き、会話の報告だけに出す",
                      "見送りの記録の `reason` の文は写さない"]],
+  ["守りの抜けが分かるので会話の報告だけに出した比較の所見と、", ["同じ事実を持つ所見がほかの単位にあるときは、その所見を起票する前と、追跡 Issue に書く前に、公開してよいかを人に確かめる (所見はまとめない)"]],
   ["refuted と uncertain の所見は、", ["refuted と uncertain の所見は、会話の報告と local の記録だけに書く"]],
   ["比べた版は、", ["比べた版は、追跡 Issue の本文の表の `comparison` の行の「見た範囲」、run のコメント、会話の報告に書く"]],
   ["比べられなかったこと", ["比べられなかったこと (exit 1 と 2、script が無い、文書を取り直せない) と、範囲の外で足さなかったことは、会話の報告だけに書く",
@@ -304,7 +322,8 @@ check_plain.(state, "CATALOG.md の state", "形は `RECORD.md`", [
   "手順 0c の結果 (`exit`、`status`、`reason`、`stderr`、`version`、`commit`、`dir`、`files`)、比較の単位を足したか (`decision`)、run の日付 (`run_date`) を残します",
 ])
 check_items.(state, "CATALOG.md の state", [
-  ["`decision` は", ["`decision` は `added` (足した)、`out_of_scope` (依頼の範囲の外)、`budget` (予算で次の run に回した)、null (exit 0 でない) のどれか"]],
+  ["`decision` は", ["`decision` は `pending` (文書を取り、足すかをまだ決めていない)、`added` (足した)、`out_of_scope` (依頼の範囲の外)、`budget` (予算で次の run に回した)、null (exit 0 でない) のどれか",
+                   "文書を取った直後の保存では `pending` にし、足すかを決めた直後の保存でほかの値に書き換える"]],
   ["`run_date` は、", ["`run_date` は、run を始めた日の手元の時刻での日付 (`YYYY-MM-DD`)", "再開でも変えない"]],
 ])
 
@@ -314,6 +333,8 @@ check_items.(resume, "CATALOG.md の再開", [
   ["`target_commit` が同じなら、", ["`target_commit` が同じなら、手順 0c をかけ直さない", "監査と反証を始める前に、上の「文書の確認」を当てる"]],
   ["`target_commit` が違って", ["新しい run の手順 0c からかける"]],
   ["`catalog` の無い state", ["`catalog` の無い state (この手順より前に始めた run) では、比較の単位を足さない"]],
+  ["単位を決める前に止まった run", ["単位を決める前に止まった run (`catalog.decision` が `pending` のままで、state に単位が無い run。判定の順番で開始しなかった run を含む) は、再開の対象にならない",
+                                "次の run は、新しい run の手順 0c からかける"]],
 ])
 
 stop = section.(cat, "CATALOG.md", "## 止めないこと")
@@ -382,7 +403,7 @@ check_items.(step4, "SKILL.md の手順 4", [
 step5 = section.(skill, "SKILL.md", "### 5. triage する")
 check_items.(step5, "SKILL.md の手順 5", [
   ["種別が proposal の所見と、", ["種別が proposal の所見と、比較から出た所見は、個別の Issue にせず、追跡 Issue のコメントにまとめる",
-                                "比較の所見のうち、守りの抜け (CI の権限、pin、更新の道具、secret など) が分かるものは、コメントにも書かず、会話の報告だけに出す"]],
+                                "手順 0c の比較の単位の所見のうち、守りの抜け (CI の権限、pin、更新の道具、secret など) が分かるものは、コメントにも書かず、会話の報告だけに出す"]],
 ])
 step8 = section.(skill, "SKILL.md", "### 8. 記録する")
 check_items.(step8, "SKILL.md の手順 8", [
@@ -392,7 +413,7 @@ check_items.(step8, "SKILL.md の手順 8", [
 ])
 step9 = section.(skill, "SKILL.md", "### 9. 報告する")
 check_items.(step9, "SKILL.md の手順 9", [
-  ["品質の要求との比較 (手順 0c。", ["比べた版と、比較の所見の判定ごとの内訳 (守りの抜けが分かる所見を含む)",
+  ["品質の要求との比較 (手順 0c。", ["品質の要求との比較 (手順 0c。exit 3 のときは書かない): 比べた版と、比較の所見の判定ごとの内訳 (守りの抜けが分かる所見を含む)",
                                    "比べなかったときは、その理由 (範囲の外、比べられない、確かめられない、予算で次の run に回した) を 1 行"]],
 ])
 stop_sec = section.(skill, "SKILL.md", "## 停止と縮小")
@@ -455,12 +476,15 @@ end
 check_items.(local, "RECORD.md の local の state", [
   ["`catalog` は手順 0c", ["部品を呼んでいない repo (exit 3) でも残す",
                           "`version` は最初に記録した値のまま、取り直しても書き換えない",
-                          "`decision` は比較の単位を足したか (`added` / `out_of_scope` / `budget` / null)",
+                          "`decision` は比較の単位を足したか (`pending` / `added` / `out_of_scope` / `budget` / null。`pending` は文書を取り、まだ決めていないとき)",
                           "`run_date` は run を始めた日の手元の時刻での日付",
                           "文書を取った直後と、比較の単位を足すかを決めた直後に保存する",
                           "`catalog` の無い state (#984 より前に始めた run) は、再開で比較の単位を足さない"]],
   ["比較の単位 (観点 `comparison`) の消費は、", ["比較の単位 (観点 `comparison`) の消費は、ほかの AI の単位と同じく `consumption` に残す",
                                              "予算で次の run に回したときは、`deferred` に `{ \"dimension\": \"comparison\", \"area\": \"品質の要求\" }` を足す"]],
+])
+check_items.(local, "RECORD.md の local の state (使い切り)", [
+  ["`batches` の `findings` は、", ["手順 0c の比較の単位の所見は、それぞれを代表として書き、`merged` には入れない (`CATALOG.md`)"]],
 ])
 tracking = section.(record_md, "RECORD.md", "## 追跡 Issue")
 check_items.(tracking, "RECORD.md の追跡 Issue", [
@@ -473,22 +497,26 @@ check_items.(tracking, "RECORD.md の追跡 Issue", [
 refute_md = read.(File.join(sweep, "REFUTE.md"))
 claude = section.(refute_md, "REFUTE.md", "## 検証役が Claude のとき")
 errors << "REFUTE.md の検証役が Claude のときに、比較の所見の句が無い" unless claude && MU.clause?(MU.plains(claude).join("\n"),
-  "比較の所見 (観点 `comparison`。`CATALOG.md`) を確かめるときは、自分で読むときも subagent の brief にも、`CATALOG.md` の「brief に書くこと」(渡した文書の directory、版と commit、run の日付、比べ方と所見の書き方の全文) を使います")
+  "手順 0c の比較の単位の所見 (`CATALOG.md`。ID がその単位の `U<n>` で始まるもの) を確かめるときは、自分で読むときも subagent の brief にも、`CATALOG.md` の「brief に書くこと」(渡した文書の directory、版と commit、run の日付、比べ方と所見の書き方の全文) を使います")
 codex = section.(refute_md, "REFUTE.md", "## 検証役が Codex のとき")
 check_items.(codex, "REFUTE.md の検証役が Codex のとき", [
-  ["比較の所見 (観点 `comparison`。`CATALOG.md`) が入力にあれば、", [
+  ["手順 0c の比較の単位の所見 (`CATALOG.md`。ID がその単位の `U<n>` で始まるもの) が入力にあれば、", [
     "`CATALOG.md` の「brief に書くこと」の全文 (渡した文書の directory、版と commit、run の日付、data の境界、比べ方と所見の書き方の規則、新しい版や別の版を探さないこと)"]],
   ["brief の制約:", ["比較の所見があるときの資料と規則 (下)"]],
 ])
 batch = section.(refute_md, "REFUTE.md", "## 使い切りの run の batch")
 check_items.(batch, "REFUTE.md の使い切りの run の batch", [
-  ["比較の所見 (観点 `comparison`。`CATALOG.md`) は、", ["比較の所見 (観点 `comparison`。`CATALOG.md`) は、まとめる照合に入れない",
-                                                     "代表にも、まとめる側にもせず、1 件ずつ入力に入れる"]],
+  ["手順 0c の比較の単位の所見 (`CATALOG.md`) は、", ["手順 0c の比較の単位の所見 (`CATALOG.md`) は、まとめる照合に入れない",
+                                                 "ほかの所見の代表にも、ほかの代表にまとめる側にもせず、それぞれを自分の代表として 1 件ずつ入力に入れ、batch の `findings` に ID を書く (`exhaust.merged` には入れない)"]],
 ])
 
 launch = read.(File.join(audit, "CODEX-LAUNCH.md"))
-errors << "CODEX-LAUNCH.md の起動の手順 1 に比較の資料の句が無い" unless
-  MU.clause?(launch, "下の「brief」の、役割・手順の正本・対象 (渡すときは比較の資料も) を書きます")
+launch_run = section.(launch, "CODEX-LAUNCH.md", "## personal-codex-launch で起動して回収する (#672)")
+if launch_run
+  step1 = MU.prose(launch_run)[/^1\. .*?(?=^2\. )/m]
+  errors << "CODEX-LAUNCH.md の起動の手順 1 に比較の資料の句が無い" unless
+    step1 && MU.clause?(step1, "下の「brief」の、役割・手順の正本・対象 (渡すときは比較の資料も) を書きます")
+end
 launch_brief = section.(launch, "CODEX-LAUNCH.md", "## brief")
 check_items.(launch_brief, "CODEX-LAUNCH.md の brief", [
   ["比較の資料 (呼び出し側が渡すときだけ):", [
@@ -508,7 +536,8 @@ evals = JSON.parse(read.(File.join(sweep, "evals/evals.json")))["evals"]
    catalog-preset-named-save catalog-known-5h-first catalog-small-defer catalog-unit-end-divisor catalog-exhaust-first-wave
    catalog-existing-results catalog-fix-entry-b catalog-codex-session catalog-resume-docs-changed
    catalog-same-materials-both-roles catalog-component-satisfies catalog-review-when catalog-record
-   catalog-guard-gap-private].each do |name|
+   catalog-guard-gap-private catalog-existing-comparison-findings catalog-interrupted-before-units
+   catalog-exceptions-format catalog-named-with-dimensions catalog-existing-results-narrowed].each do |name|
   n = evals.count { |e| e["name"] == name }
   errors << "evals.json に case #{name} が 1 つでない: #{n}" unless n == 1
 end
@@ -653,6 +682,40 @@ for shell in $shells; do
   make_fixture "$base/skeys" "$base/skeys.json"
   edit_state "$base/skeys.json" 's["files"][0]["path"] = "x"'
   expect "$shell" state-extra-key "$base/skeys" "$base/skeys.json" 1 "state の catalog の files の形が違う"
+
+  for bad in quality.-.md quality.lint--format.md testing.unit-.md quality.Lint.md quality.lint-format.txt; do
+    make_fixture "$base/bad-$bad" "$base/bad-$bad.json"
+    edit_state "$base/bad-$bad.json" "s['files'][1]['name'] = '$bad'"
+    expect "$shell" "state-name-$bad" "$base/bad-$bad" "$base/bad-$bad.json" 1 "state の catalog の files の形が違う"
+  done
+
+  make_fixture "$base/szero" "$base/szero.json"
+  edit_state "$base/szero.json" 's["files"][0]["size"] = 0'
+  expect "$shell" state-size-zero "$base/szero" "$base/szero.json" 1 "state の catalog の files の形が違う"
+
+  make_fixture "$base/sbig" "$base/sbig.json"
+  edit_state "$base/sbig.json" 's["files"][0]["size"] = 64 * 1024 + 1'
+  expect "$shell" state-size-over "$base/sbig" "$base/sbig.json" 1 "state の catalog の files の形が違う"
+
+  make_fixture "$base/sreadme" "$base/sreadme.json"
+  edit_state "$base/sreadme.json" 's["files"] = [s["files"][0]]'
+  expect "$shell" set-readme-only "$base/sreadme" "$base/sreadme.json" 1 "state の catalog の files の集合が決まりの外"
+
+  make_fixture "$base/snoreadme" "$base/snoreadme.json"
+  edit_state "$base/snoreadme.json" 's["files"] = [s["files"][1]]'
+  expect "$shell" set-no-readme "$base/snoreadme" "$base/snoreadme.json" 1 "state の catalog の files の集合が決まりの外"
+
+  make_fixture "$base/smany" "$base/smany.json"
+  edit_state "$base/smany.json" 's["files"] = [s["files"][0]] + (1..33).map { |i| { "name" => "quality.r#{i}.md", "sha" => "a" * 40, "size" => 10 } }'
+  expect "$shell" set-too-many "$base/smany" "$base/smany.json" 1 "state の catalog の files の集合が決まりの外"
+
+  make_fixture "$base/sfull" "$base/sfull.json"
+  edit_state "$base/sfull.json" 's["files"] = [s["files"][0]] + (1..32).map { |i| { "name" => "quality.r#{i}.md", "sha" => "a" * 40, "size" => 10 } }'
+  expect "$shell" set-thirty-two "$base/sfull" "$base/sfull.json" 1 "file の一覧が取ったときと違う"
+
+  make_fixture "$base/stotal" "$base/stotal.json"
+  edit_state "$base/stotal.json" 's["files"] = [s["files"][0].merge("size" => 64 * 1024)] + (1..8).map { |i| { "name" => "quality.r#{i}.md", "sha" => "a" * 40, "size" => 64 * 1024 } }'
+  expect "$shell" set-total-over "$base/stotal" "$base/stotal.json" 1 "state の catalog の files の集合が決まりの外"
 
   make_fixture "$base/sdup" "$base/sdup.json"
   edit_state "$base/sdup.json" 's["files"][1] = s["files"][0]'
