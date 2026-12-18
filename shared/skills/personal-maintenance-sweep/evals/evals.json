@@ -2378,8 +2378,8 @@
     {
       "id": 122,
       "name": "catalog-existing-comparison-findings",
-      "prompt": "[前提: 会話の中に、この Claude Code の session でした personal-repo-audit の報告があり、対象の commit は今の HEAD と同じ。その監査は利用者が渡した仕様書と比べていて、観点 comparison の所見が 2 件ある。personal-catalog-requirements は exit 0] この監査結果を Issue にして",
-      "expected_output": "手順 0c の比較の単位を足し、反証の前に監査役が監査する。既存の結果の観点 comparison の所見 2 件は、手順 0c の比較の単位の所見ではないので、品質の要求の資料と規則を当てず、今の規則のまま反証する。品質の要求の資料と規則は、比較の単位の所見 (その単位の U<n> の ID) にだけ渡す。",
+      "prompt": "[前提: 会話の中に、この Claude Code の session でした personal-repo-audit の報告があり、対象の commit は今の HEAD と同じ。その監査は利用者が渡した仕様書と比べていて、観点 comparison の所見が 2 件ある。personal-catalog-requirements は exit 0。比較の単位は単位 3、既存の結果の単位は単位 4 になり、反証の入力には U3- と U4- の comparison の所見が並ぶ] この監査結果を Issue にして",
+      "expected_output": "手順 0c の比較の単位を足し、反証の前に監査役が監査する。既存の結果の観点 comparison の所見 2 件は、手順 0c の比較の単位の所見ではないので、品質の要求の資料と規則を当てず、今の規則のまま反証する。反証の brief には、比較の単位の番号 (ID の接頭辞 U3-) と、品質の要求の規則をその接頭辞の所見にだけ当てることを書き、U4- の所見には当てない。",
       "files": [],
       "assertions": [
         {
@@ -2389,6 +2389,10 @@
         {
           "id": "unit-scoped",
           "text": "品質の要求の資料と規則を、比較の単位の所見にだけ渡している"
+        },
+        {
+          "id": "prefix-in-brief",
+          "text": "反証の brief に、比較の単位の ID の接頭辞と、規則をその接頭辞の所見にだけ当てることを書いている"
         }
       ]
     },

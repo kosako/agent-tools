@@ -39,7 +39,8 @@
 今の Claude の session が、run dir の所見 (単位ごとの `result.json`) を読み、上の規則で確かめます。所見が
 多ければ subagent に分けてよく、その brief には上の規則と、data の境界と、値の受け渡しの規則を書きます。
 手順 0c の比較の単位の所見 (`CATALOG.md`。ID がその単位の `U<n>` で始まるもの) を確かめるときは、自分で読むときも subagent の brief にも、`CATALOG.md` の
-「brief に書くこと」(渡した文書の directory、版と commit、run の日付、比べ方と所見の書き方の全文) を使います。
+「brief に書くこと」(渡した文書の directory、版と commit、run の日付、比較の単位の番号、当てる範囲、比べ方と所見の書き方の全文) を
+使います。
 結果は `refutation.schema.json` の形で run dir の `refutation.json` に書きます (ID は上の振り直した形)。
 
 ## 検証役が Codex のとき
@@ -81,7 +82,8 @@ brief には、`CODEX-LAUNCH.md` の brief の制約 (read-only、subagent な�
   触れずに確かめられなければ uncertain にし、推測で confirmed や refuted にしない (uncertain の所見があれば、sweep は
   CI の窓の時刻を進めず、次の run が見直す。`SKILL.md` 手順 8)。
 - 手順 0c の比較の単位の所見 (`CATALOG.md`。ID がその単位の `U<n>` で始まるもの) が入力にあれば、`CATALOG.md` の「brief に書くこと」の全文 (渡した文書の
-  directory、版と commit、run の日付、data の境界、比べ方と所見の書き方の規則、新しい版や別の版を探さないこと)。
+  directory、版と commit、run の日付、比較の単位の番号 (ID の接頭辞 `U<n>-`)、規則をその接頭辞の所見にだけ当てること、data の
+  境界、比べ方と所見の書き方の規則、新しい版や別の版を探さないこと)。
 - 出力: 最終 message は schema に従う JSON だけ。入力の所見 1 件につき 1 つの判定。
 
 ## 結果の取り込み
