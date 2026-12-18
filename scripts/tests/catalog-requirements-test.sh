@@ -60,7 +60,7 @@ def git!(dir, *args, stdin: "")
 end
 
 $repo_count = 0
-def make_repo(files, name: nil)
+def make_repo(files, name = nil) # name は位置の引数 (keyword にすると Ruby 3 で波括弧の無い hash が keyword と読まれる)
   $repo_count += 1
   dir = File.join($tmp, name || "repo#{$repo_count}")
   FileUtils.mkdir_p(dir)
@@ -494,7 +494,7 @@ r = run(linked_tree, with: routes, out: File.join(good, ".git", "docs"))
 check("C16 linked worktree から、共有の .git の中", error?(r, "repo の外") && calls.empty?)
 # 名前が CR で終わる作業ツリーと、CR の無い名前の兄弟がある。git の出力の LF だけを外し、作業ツリーの中を repo の外と読み違えない。
 FileUtils.mkdir_p(File.join($tmp, "cr-repo"))
-cr_repo = make_repo({ C::CI_FILE => ci("#{PART}@#{PIN}") }, name: "cr-repo\r")
+cr_repo = make_repo({ C::CI_FILE => ci("#{PART}@#{PIN}") }, "cr-repo\r")
 r = run(cr_repo, with: routes, out: File.join(cr_repo, "docs"))
 check("C16 名前が CR で終わる作業ツリーの中", error?(r, "repo の外") && calls.empty? && !File.exist?(File.join(cr_repo, "docs")))
 File.symlink(good, File.join($tmp, "link-in"))
