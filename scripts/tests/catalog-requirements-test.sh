@@ -625,6 +625,7 @@ module FailingFile
   def binwrite(*args)
     raise Errno::EACCES, "test" if $fail_write
     raise "test" if $fail_write_unexpected
+    raise SystemStackError, "test" if $fail_write_stack
 
     super
   end
@@ -661,7 +662,9 @@ module MarkMkdir
   def rmdir(*args)
     raise Errno::EACCES, "test" if $fail_rmdir
 
-    super
+    result = super
+    interrupt_now if $interrupt_in_rmdir
+    result
   end
 
   def mkdir(*args)
@@ -677,7 +680,7 @@ Dir.singleton_class.prepend(MarkMkdir)
 # 別の thread から main の thread に割り込み (Interrupt) を送り、届くのを待つ。保留されていなければ、その場で届く。
 def interrupt_now
   $interrupt_after_rename = $interrupt_after_claim = $interrupt_after_tmp = $interrupt_after_reap = false
-  $interrupt_after_spawn = $interrupt_after_wait = false
+  $interrupt_after_spawn = $interrupt_after_wait = $interrupt_in_rmdir = false
   Thread.new { Thread.main.raise(Interrupt) }.join
 end
 
@@ -691,6 +694,7 @@ module TrackProcess
   end
 
   def wait2(*args)
+    $wait2_after_over = true if $readers && $readers.any? { |t| t[:over] }
     result = super
     if $track_reap && result
       $reaped << result.first
@@ -722,9 +726,11 @@ module SlowCheck
     super
     return unless $sync_go && !File.exist?($sync_go)
 
+    $readers = readers
     File.write($sync_go, "")
     limit = Time.now + 10
     sleep 0.01 until (readers.none?(&:alive?) && File.exist?(File.join($gh_dir, "gh.exiting"))) || Time.now > limit
+    $sync_timeout = true if Time.now > limit
     sleep 0.2
   end
 end
@@ -782,36 +788,37 @@ begin
   FileUtils.rm_f(File.join($gh_dir, "quiet.pid"))
   $sync_go = File.join($gh_dir, "go")
   FileUtils.rm_f([$sync_go, File.join($gh_dir, "gh.exiting")])
+  $wait2_after_over = $sync_timeout = false
   message, took = probe.call({ "raw" => "x" * 101, "quiet_child" => 30, "wait_go" => $sync_go }, max_bytes: 100, seconds: 20)
-  $sync_go = nil
+  $sync_go = $readers = nil
   check("C15 確かめの後に reader が上限を超えて終わっても、回収の前に止める (#{message}, #{took.round(1)}s)",
-        message.include?("大きさの上限"))
+        message.include?("大きさの上限") && !$wait2_after_over && !$sync_timeout)
   check("C15 pipe を持たない group の子も止める", gone.call(pid_of.call("quiet.pid")))
-  # 回収の直後 (@live を消す前) に割り込まれても、回収した PID と group に signal を送らない。
+  # 回収の直後 (@live を消す前) にthread から割り込まれても、回収した PID と group に signal を送らない。
   $track_reap = true
   $reaped = []
   $kill_after_reap = false
   $interrupt_after_reap = true
   message, = probe.call({ "raw" => "[]" })
   $track_reap = false
-  check("C15 回収の直後に割り込まれても、回収した PID に signal を送らない (#{message})",
+  check("C15 回収の直後にthread から割り込まれても、回収した PID に signal を送らない (#{message})",
         message.include?("Interrupt") && !$reaped.empty? && !$kill_after_reap)
-  # 起動の直後 (PID を覚える前) に割り込まれても、gh を見失わずに止める。
+  # 起動の直後 (PID を覚える前) にthread から割り込まれても、gh を見失わずに止める。
   $track_reap = true
   $reaped = []
   $spawned = nil
   $interrupt_after_spawn = true
   message, = probe.call({ "raw" => "{}", "sleep" => 30 })
   $track_reap = false
-  check("C15 起動の直後に割り込まれても、gh を止める (#{message})", message.include?("Interrupt") && gone.call($spawned.to_i))
-  # 期限で止めて回収した直後 (@live を消す前) に割り込まれても、回収した PID に 2 回目の signal を送らない。
+  check("C15 起動の直後にthread から割り込まれても、gh を止める (#{message})", message.include?("Interrupt") && gone.call($spawned.to_i))
+  # 期限で止めて回収した直後 (@live を消す前) にthread から割り込まれても、回収した PID に 2 回目の signal を送らない。
   $track_reap = true
   $reaped = []
   $kill_after_reap = false
   $interrupt_after_wait = true
   message, = probe.call({ "raw" => "{}", "sleep" => 30 }, seconds: 1)
   $track_reap = false
-  check("C15 止めて回収した直後に割り込まれても、回収した PID に signal を送らない (#{message})",
+  check("C15 止めて回収した直後にthread から割り込まれても、回収した PID に signal を送らない (#{message})",
         message.include?("Interrupt") && !$reaped.empty? && !$kill_after_reap)
   # gh を起動した後に reader の thread を作れなくても、gh と group を止めて回収する。
   $thread_countdown = 2
@@ -874,6 +881,21 @@ begin
   check("C15 想定外の例外でも、消せなかった物を書く (#{code})",
         code == 2 && err.lines.size == 1 && err.include?("RuntimeError") && err.include?("消せなかった物: 一時の directory") &&
           Dir.children(holder).size == 1)
+  $fail_write_stack = true
+  $fail_rmdir = true
+  code, err, holder, = in_process.call("stack")
+  $fail_write_stack = false
+  $fail_rmdir = false
+  check("C15 SystemStackError でも、消せなかった物を 1 行に書く (#{code}、#{err.lines.size} 行)",
+        code == 2 && err.lines.size == 1 && err.include?("SystemStackError") && err.include?("消せなかった物: 一時の directory"))
+  # rename に失敗した後の後片付けの途中 (一時の directory を消した直後) に thread から割り込まれても、取った名前まで消す。
+  $fail_rename = true
+  $interrupt_in_rmdir = true
+  code, _, holder, = in_process.call("cleanup-interrupt")
+  $fail_rename = false
+  $interrupt_in_rmdir = false
+  check("C15 後片付けの途中で thread から割り込まれても、最後まで消す (#{code}、#{Dir.children(holder).inspect})",
+        Dir.children(holder).empty?)
   $compete = true
   $competitor = nil
   $claimed_mode = nil
@@ -899,7 +921,7 @@ begin
     $interrupt_after_rename = key == "rename"
     code, _, holder, = in_process.call("interrupt-#{key}")
     $interrupt_after_tmp = $interrupt_after_claim = $interrupt_after_rename = false
-    check("C15 #{label}直後に割り込まれても、作った物を残さない (#{code}、#{Dir.children(holder).inspect})",
+    check("C15 #{label}直後にthread から割り込まれても、作った物を残さない (#{code}、#{Dir.children(holder).inspect})",
           code.to_s.include?("Interrupt") && Dir.children(holder).empty?)
   end
   # stdout に書く直前に、親の directory が repo の外の別の名前へ動く。親の path から入り直さずに、作った --out を消す。

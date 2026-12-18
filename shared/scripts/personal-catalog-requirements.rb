@@ -165,7 +165,8 @@ module CatalogRequirements
       @live = nil # 起動して、まだ回収していない gh の PID
       readers = []
       begin
-        # 起動と PID の記録の間で割り込まれると、起動した gh を見失うので、その間は非同期の例外 (割り込み) を保留する。
+        # 起動と PID の記録の間で割り込まれると、起動した gh を見失うので、その間は thread の割り込みを保留する (signal の
+        # SIGINT は保留できないので守らない)。
         Thread.handle_interrupt(Object => :never) do
           @live = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
                                                                         pgroup: true)
@@ -406,8 +407,9 @@ module CatalogRequirements
   end
 
   # --out を書き、stdout に結果を出す (block)。前提: 実行の間、ほかの process が --out の親の directory と --out の名前を
-  # 変えない。前提の外の変更のうち、次は見つけて止める: 親の path が検査の後に別の directory を指すようになった (symlink の
-  # 張り替えを含む)、親が repo の中へ動いた、書く前に --out の名前が現れた。
+  # 変えない。signal (SIGINT、SIGTERM など) で止めたときの後片付けは守らない (Ruby の既定の SIGINT は handle_interrupt で
+  # 保留できず、作った物が残ることがある)。前提の外の変更のうち、次は見つけて止める: 親の path が検査の後に別の directory を
+  # 指すようになった (symlink の張り替えを含む)、親が repo の中へ動いた、書く前に --out の名前が現れた。
   #
   # 渡された親の path から 1 回だけ入り (chdir)、検査した実体と同じで、repo の外にあることを確かめ直す。その後の、書き込み、
   # 名前の取得、rename、stdout への出力、失敗したときの後片付けは、すべてその中で相対の名前で行う (path から入り直さない)。
@@ -434,7 +436,8 @@ module CatalogRequirements
   end
 
   # 今の directory (--out の親) の中で、name に文書を置いてから block を呼ぶ。物を作る操作と、作ったことの印 (tmp、
-  # claimed、renamed) を付けることの間は、割り込みを保留する (印の無い物を残さない)。権限は umask によらずそろえる
+  # claimed、renamed) を付けることの間と、後片付けの間は、thread の割り込み (Thread#raise、Timeout など) を保留する (印の無い
+  # 物を残さない。signal の SIGINT は保留できないので守らない)。権限は umask によらずそろえる
   # (directory は 0700、文書は 0600)。
   def publish(name, docs, manifest)
     tmp = nil
@@ -465,14 +468,16 @@ module CatalogRequirements
       end
       yield
     rescue Exception => e # 中断でも後片付けをする
-      left = []
-      if renamed
-        left << "作った --out" unless unpublish(name, published)
-      else
-        left << "一時の directory" if tmp && !remove_tree(tmp)
-        left << "取った --out の名前" if claimed && !release(name, claimed_stat)
+      Thread.handle_interrupt(Object => :never) do # 後片付けと報告の途中で、thread の割り込みに切られない
+        left = []
+        if renamed
+          left << "作った --out" unless unpublish(name, published)
+        else
+          left << "一時の directory" if tmp && !remove_tree(tmp)
+          left << "取った --out の名前" if claimed && !release(name, claimed_stat)
+        end
+        fail_with(e, left, renamed ? "stdout に書けません" : "--out に書けません")
       end
-      fail_with(e, left, renamed ? "stdout に書けません" : "--out に書けません")
     end
   end
 
@@ -482,11 +487,12 @@ module CatalogRequirements
     File.chmod(0o600, path)
   end
 
-  # 後片付けの後に、例外を投げ直す。StandardError は、消せなかった物を添えた RunError にする (exit 2 の stderr の 1 行に
-  # 載る)。ほかの例外 (中断など) は、消せなかった物があれば stderr に書いてから、そのまま投げ直す。
+  # 後片付けの後に、例外を投げ直す。StandardError と SystemStackError (main が想定外として exit 2 にするもの) は、消せなかった
+  # 物を添えた RunError にする (exit 2 の stderr の 1 行に載る)。ほかの例外 (中断など) は、消せなかった物があれば stderr に
+  # 書いてから、そのまま投げ直す。
   def fail_with(error, left, what)
     note = left.empty? ? "" : "。消せなかった物: #{left.join('、')}"
-    unless error.is_a?(StandardError)
+    unless error.is_a?(StandardError) || error.is_a?(SystemStackError)
       $stderr.puts "#{NAME}: 中断しました#{note}" unless left.empty?
       raise error
     end
