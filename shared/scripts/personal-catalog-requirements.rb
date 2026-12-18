@@ -165,8 +165,11 @@ module CatalogRequirements
       @live = nil # 起動して、まだ回収していない gh の PID
       readers = []
       begin
-        @live = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
-                                                                      pgroup: true)
+        # 起動と PID の記録の間で割り込まれると、起動した gh を見失うので、その間は非同期の例外 (割り込み) を保留する。
+        Thread.handle_interrupt(Object => :never) do
+          @live = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
+                                                                        pgroup: true)
+        end
       rescue SystemCallError
         raise Unavailable, "#{what} (gh を起動できない)"
       end
@@ -183,16 +186,19 @@ module CatalogRequirements
 
         sleep 0.02
       end
-      # 回収 (wait2) の前には、毎回上限を確かめる。回収した後の PID には signal を送らない。
+      # 回収 (wait2) の前には、毎回上限を確かめる。回収した後の PID には signal を送らない (回収と @live を消すことの間は
+      # 割り込みを保留する)。
       status = nil
       loop do
         stop_at_limit(readers, what)
-        status = Process.wait2(@live, Process::WNOHANG)&.last
+        Thread.handle_interrupt(Object => :never) do
+          status = Process.wait2(@live, Process::WNOHANG)&.last
+          @live = nil if status
+        end
         break if status
 
         sleep 0.02
       end
-      @live = nil
       [readers[0].value, status]
     ensure
       begin
@@ -239,19 +245,21 @@ module CatalogRequirements
     # 回収していない gh の本体と group を止めて回収し、pipe の EOF (group の外へ移った子の終わり) を待たずに reader を止める。
     # signal を送るのは、回収する前の PID (@live) だけ。回収したら @live を消すので、同じ PID に 2 回は送らない。
     def stop(readers)
-      pid = @live
-      if pid
-        [-pid, pid].each do |target|
-          Process.kill("KILL", target)
-        rescue Errno::ESRCH, Errno::EPERM
-          nil # 自分で終わって zombie になった gh だけの group への kill は、macOS では EPERM になる
+      Thread.handle_interrupt(Object => :never) do # 止めて回収し @live を消すまでは、割り込みを保留する
+        pid = @live
+        if pid
+          [-pid, pid].each do |target|
+            Process.kill("KILL", target)
+          rescue Errno::ESRCH, Errno::EPERM
+            nil # 自分で終わって zombie になった gh だけの group への kill は、macOS では EPERM になる
+          end
+          begin
+            Process.wait(pid)
+          rescue Errno::ECHILD
+            nil
+          end
+          @live = nil
         end
-        begin
-          Process.wait(pid)
-        rescue Errno::ECHILD
-          nil
-        end
-        @live = nil
       end
       readers.each do |thread|
         thread.kill unless thread.join(READER_GRACE_SECONDS)
@@ -325,7 +333,7 @@ module CatalogRequirements
   rescue SystemCallError, IOError => e
     raise RunError, "stdout に書けません (#{e.class})"
   end
-  
+
   # [report, exit, 書く物 (exit 0 のときだけ。write_out に渡す)] を返す。
   def run(dir, out)
     commit = git(dir, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip
@@ -425,55 +433,83 @@ module CatalogRequirements
     raise RunError, "--out に書けません (#{e.class})"
   end
 
-  # 今の directory (--out の親) の中で、name に文書を置いてから block を呼ぶ。
+  # 今の directory (--out の親) の中で、name に文書を置いてから block を呼ぶ。物を作る操作と、作ったことの印 (tmp、
+  # claimed、renamed) を付けることの間は、割り込みを保留する (印の無い物を残さない)。権限は umask によらずそろえる
+  # (directory は 0700、文書は 0600)。
   def publish(name, docs, manifest)
     tmp = nil
     claimed = false
     claimed_stat = nil
+    renamed = false
+    published = nil
     begin
-      tmp = Dir.mktmpdir(".#{NAME}-", ".")
-      docs.each { |d| File.binwrite(File.join(tmp, d[:name]), d[:content]) }
-      File.write(File.join(tmp, MANIFEST), "#{JSON.pretty_generate(manifest)}\n")
+      Thread.handle_interrupt(Object => :never) { tmp = Dir.mktmpdir(".#{NAME}-", ".") }
+      File.chmod(0o700, tmp)
+      docs.each { |d| write_file(File.join(tmp, d[:name]), d[:content]) }
+      write_file(File.join(tmp, MANIFEST), "#{JSON.pretty_generate(manifest)}\n")
       published = File.lstat(tmp) # rename の後も同じ実体
       begin
-        Dir.mkdir(name, 0o700)
+        Thread.handle_interrupt(Object => :never) do
+          Dir.mkdir(name, 0o700)
+          claimed = true
+        end
       rescue Errno::EEXIST
         raise RunError, "--out が途中で現れました"
       end
-      claimed = true
       claimed_stat = File.lstat(name)
-      File.rename(tmp, name)
-      tmp = nil
-      claimed = false
-    rescue Exception => e # 中断でも後片付けをする
-      left = []
-      left << "一時の directory" if tmp && !remove_tree(tmp)
-      left << "取った --out の名前" if claimed && !release(name, claimed_stat)
-      fail_with(e, left, "--out に書けません")
-    end
-
-    begin
+      Thread.handle_interrupt(Object => :never) do
+        File.rename(tmp, name)
+        renamed = true
+        tmp = nil
+        claimed = false
+      end
       yield
     rescue Exception => e # 中断でも後片付けをする
-      left = unpublish(name, published) ? [] : ["作った --out"]
-      fail_with(e, left, "stdout に書けません")
+      left = []
+      if renamed
+        left << "作った --out" unless unpublish(name, published)
+      else
+        left << "一時の directory" if tmp && !remove_tree(tmp)
+        left << "取った --out の名前" if claimed && !release(name, claimed_stat)
+      end
+      fail_with(e, left, renamed ? "stdout に書けません" : "--out に書けません")
     end
   end
 
-  # 後片付けの後に、例外を投げ直す。RunError と SystemCallError は、消せなかった物を添えた RunError にする。ほかの例外
-  # (中断など) はそのまま投げ直す。
-  def fail_with(error, left, what)
-    raise error unless error.is_a?(RunError) || error.is_a?(SystemCallError)
-
-    message = error.is_a?(RunError) ? error.message : "#{what} (#{error.class})"
-    message += "。#{left.join('、')}を消せませんでした" unless left.empty?
-    raise RunError, message
+  # file を書き、umask によらず 0600 にする。
+  def write_file(path, content)
+    File.binwrite(path, content)
+    File.chmod(0o600, path)
   end
 
-  # 一時の directory を消す。消えたら true。
+  # 後片付けの後に、例外を投げ直す。StandardError は、消せなかった物を添えた RunError にする (exit 2 の stderr の 1 行に
+  # 載る)。ほかの例外 (中断など) は、消せなかった物があれば stderr に書いてから、そのまま投げ直す。
+  def fail_with(error, left, what)
+    note = left.empty? ? "" : "。消せなかった物: #{left.join('、')}"
+    unless error.is_a?(StandardError)
+      $stderr.puts "#{NAME}: 中断しました#{note}" unless left.empty?
+      raise error
+    end
+
+    message = if error.is_a?(RunError)
+                error.message
+              elsif error.is_a?(SystemCallError)
+                "#{what} (#{error.class})"
+              else
+                "#{what} (想定外の #{error.class})"
+              end
+    raise RunError, message + note
+  end
+
+  # 一時の directory を消す。消えたと確かめられたら true (状態を読めないときは false)。
   def remove_tree(path)
     FileUtils.rm_rf(path)
-    !File.exist?(path) && !File.symlink?(path)
+    File.lstat(path)
+    false
+  rescue Errno::ENOENT
+    true
+  rescue SystemCallError
+    false
   end
 
   # 取った名前が、まだ自分の作った空の directory なら消す。自分の物が残っていなければ true。実体の控えが無い (mkdir の

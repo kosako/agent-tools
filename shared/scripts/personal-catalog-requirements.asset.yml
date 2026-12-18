@@ -14,7 +14,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:cf6370e8357d2df661348de67ab8194129d4bfbcaff9306482d992f6c2ca0f6a
+  approved_build_id: sha256:3dfac24b3dc75290b4092f8459da441595ce600f2f8595a3349139e90c603559
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-catalog-requirements.rb
