@@ -29,6 +29,24 @@ end
 $tmp = File.realpath(Dir.mktmpdir)
 at_exit { FileUtils.rm_rf($tmp) }
 
+# 最初の git より前に、親から継承した git の環境変数 (repo や index を選ぶもの) を外し、global と system の設定と hook を
+# test のものに差し替える。fixture を作る git が、親の repo や index に触れないようにする。C17 は env: で 1 つずつ渡す。
+ENV.keys.grep(/\AGIT_/).each { |key| ENV.delete(key) }
+File.write(File.join($tmp, "gitconfig"), <<~CONFIG)
+  [user]
+  \tname = t
+  \temail = t@example.invalid
+  [init]
+  \tdefaultBranch = main
+  [core]
+  \thooksPath = /dev/null
+  \texcludesFile = /dev/null
+  [commit]
+  \tgpgsign = false
+CONFIG
+ENV["GIT_CONFIG_SYSTEM"] = "/dev/null"
+ENV["GIT_CONFIG_GLOBAL"] = File.join($tmp, "gitconfig")
+
 PIN = "a" * 40
 OTHER = "b" * 40
 THIRD = "c" * 40
@@ -47,15 +65,13 @@ def make_repo(files)
   dir = File.join($tmp, "repo#{$repo_count}")
   FileUtils.mkdir_p(dir)
   git!(dir, "init", "-q")
-  git!(dir, "config", "user.email", "t@example.invalid")
-  git!(dir, "config", "user.name", "t")
   files.each do |rel, body|
     target = File.join(dir, rel)
     FileUtils.mkdir_p(File.dirname(target))
     body.is_a?(Hash) ? File.symlink(body.fetch(:symlink), target) : File.binwrite(target, body)
   end
   git!(dir, "add", "-A")
-  git!(dir, "-c", "commit.gpgsign=false", "commit", "-q", "--no-verify", "--allow-empty", "-m", "fixture")
+  git!(dir, "commit", "-q", "--allow-empty", "-m", "fixture")
   dir
 end
 
@@ -80,13 +96,33 @@ File.write(File.join(gh_bin, "gh"), <<~'FAKE')
   route = JSON.parse(File.read(File.join(dir, "routes.json")))[ARGV.last]
   exit 1 if route.nil?
   if route.is_a?(Hash) && (route.key?("raw") || route.key?("raw64"))
-    sleep route["sleep"] if route["sleep"]
-    print(route.key?("raw64") ? route["raw64"].unpack1("m0") : route["raw"])
-    if route["orphan"]
-      $stdout.flush
-      child = Process.spawn("sleep", route["orphan"].to_s)
+    File.write(File.join(dir, "gh.pid"), Process.pid.to_s)
+    if route["swap"] # API を待つ間に、親の directory を動かし、同じ path に別の場所への symlink を置く
+      from, to = route["swap"]
+      File.rename(from, "#{from}.moved")
+      File.symlink(to, from)
+    end
+    if route["move_into"] # API を待つ間に、親の directory そのものを別の場所へ動かし、元の path にそこへの symlink を置く
+      from, to = route["move_into"]
+      File.rename(from, to)
+      File.symlink(to, from)
+    end
+    if route["remove"] # API を待つ間に、親の directory を消す
+      Dir.rmdir(route["remove"])
+    end
+    # 同じ group の子が pipe を握ったまま残る。close_err なら子は stderr を持たない。orphan_first なら、出力の前に子を
+    # 起動して pid を書く (上限を超えた出力で gh が止められる前に、子が必ずいるように)。
+    orphan = lambda do
+      child = Process.spawn("sleep", route["orphan"].to_s, err: route["close_err"] ? :close : :err)
       File.write(File.join(dir, "orphan.pid"), child.to_s)
       Process.detach(child)
+    end
+    orphan.call if route["orphan"] && route["orphan_first"]
+    sleep route["sleep"] if route["sleep"]
+    print(route.key?("raw64") ? route["raw64"].unpack1("m0") : route["raw"])
+    if route["orphan"] && !route["orphan_first"]
+      $stdout.flush
+      orphan.call
     end
     exit route.fetch("exit", 0)
   end
@@ -144,18 +180,27 @@ end
 
 Result = Struct.new(:code, :json, :out, :err, :dir)
 $out_count = 0
-# 期待した JSON の形かも毎回見る。exit 2 では stdout が空で stderr に理由がある。
-def run(repo, with: {}, out: nil, env: {}, args: nil)
+# 期待した JSON の形かも毎回見る。exit 2 では stdout が空で stderr に理由がある。--out の親が directory なら、実行の前後で
+# 中身を比べ、exit 0 で --out が増えた以外に、増えた物も減った物も無いことを見る (watch: false は親を差し替える case)。
+def run(repo, with: {}, out: nil, env: {}, args: nil, watch: true)
   File.write(File.join($gh_dir, "routes.json"), JSON.generate(with))
   FileUtils.rm_f(File.join($gh_dir, "calls.log"))
   $out_count += 1
   holder = File.join($tmp, "out#{$out_count}")
   FileUtils.mkdir_p(holder)
   out ||= File.join(holder, "docs")
+  parent = args ? holder : File.dirname(out)
+  before = watch && File.directory?(parent) ? Dir.children(parent) : nil
   stdout, stderr, st = Open3.capture3(GH_ENV.merge(env), "ruby", $script, *(args || ["--out", out]), chdir: repo)
   json = JSON.parse(stdout) rescue nil
-  leftovers = Dir.children(holder) - (st.exitstatus.zero? ? ["docs"] : [])
-  $failures << "run #{$out_count}: 途中の file が残る #{leftovers.inspect}" unless leftovers.empty?
+  if before
+    after = File.directory?(parent) ? Dir.children(parent) : []
+    added = after - before - (st.exitstatus.zero? ? [File.basename(out)] : [])
+    removed = before - after
+    unless added.empty? && removed.empty?
+      $failures << "run #{$out_count}: --out の親で増えた #{added.inspect}、減った #{removed.inspect}"
+    end
+  end
   Result.new(st.exitstatus, json, stdout, stderr, out)
 end
 
@@ -179,7 +224,7 @@ def ready?(r, version = "v0.2.0", names = WANT)
 end
 
 def error?(r, word)
-  r.code == 2 && r.out.empty? && r.err.include?(word) && !r.err.include?("想定外")
+  r.code == 2 && r.out.empty? && r.err.lines.size == 1 && r.err.include?(word) && !r.err.include?("想定外")
 end
 
 good = ci_repo("actions/checkout@#{OTHER} # v7", "#{PART}@#{PIN} # v9.9.9")
@@ -245,6 +290,7 @@ broken = {
   "jobs が mapping でない" => "jobs: [1]\n# #{mention}\n",
   "job が mapping でない" => ci(mention) + "  other: 1\n",
   "steps が配列でない" => ci(mention) + "  other:\n    steps: {}\n",
+  "steps が null の job (別の job は正しい)" => ci(mention) + "  other:\n    runs-on: x\n    steps:\n",
   "step が mapping でない" => ci(mention) + "      - text\n",
   "uses が文字列でない" => ci(mention) + "      - uses: 1\n",
   "大文字の owner" => "bad: [\n# KOSAKO/Engineering-Catalog/actions/x\n",
@@ -268,6 +314,22 @@ check("C05 anchor と alias は読む", ready?(run(anchors, with: routes)))
 wide_jobs = (1..C::MAX_DEPTH + 10).map { |i| "  j#{i}:\n    runs-on: x\n    steps:\n      - uses: actions/checkout@#{OTHER}\n" }
 wide = make_repo(C::CI_FILE => "on: push\njobs:\n#{wide_jobs.join}  last:\n    runs-on: x\n    steps:\n      - uses: #{mention}\n")
 check("C05 広くて浅い workflow は読む (数えるのは入れ子の深さだけ)", ready?(run(wide, with: routes)))
+# alias で同じ step を何度も指しても、長い uses を alias の数だけ読み直さない (直す前は 3,000 個で約 3 秒、30,000 個で
+# 約 30 秒かかった。直した後は 30,000 個で 0.1 秒に満たない)。
+long_call = "kosako/engineering-catalog/actions/#{'a' * 200_000}@#{PIN}"
+aliased = make_repo(C::CI_FILE => "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - &s\n        uses: #{long_call}\n" +
+                                  ("      - *s\n" * 30_000))
+started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+r = run(aliased, with: routes)
+took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+check("C05 同じ step を指す alias が多くても、長い uses を 1 回だけ読む (#{took.round(1)}s)", ready?(r) && took < 10)
+# 別々の step が、alias で同じ uses の文字列を指すときも同じ。
+aliased_uses = make_repo(C::CI_FILE => "on: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - uses: &u #{long_call}\n" +
+                                       ("      - uses: *u\n" * 30_000))
+started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+r = run(aliased_uses, with: routes)
+took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+check("C05 別々の step が alias で同じ uses を指しても、1 回だけ読む (#{took.round(1)}s)", ready?(r) && took < 10)
 
 # ---- pin と版 (C05〜C11) ----
 twice = make_repo(C::CI_FILE => ci(mention, "KoSaKo/Engineering-Catalog/actions/other/nested@#{PIN}"),
@@ -293,6 +355,8 @@ paged = routes(tags: filler + [tag("v0.9.0", PIN)]).merge(tag_page(2) => [tag("v
 check("C08 最後の page まで読み、数で一番新しい版を選ぶ", ready?(run(good, with: paged), "v0.10.0"))
 check("C08 同じ page の中でも数で比べる",
       ready?(run(good, with: routes(tags: [tag("v0.10.0", PIN), tag("v0.9.9", PIN)])), "v0.10.0"))
+check("C08 桁数で版を除かない",
+      ready?(run(good, with: routes(tags: [tag("v999999.0.0", PIN), tag("v1000000.0.0", PIN)])), "v1000000.0.0"))
 check("C09 形の外れた tag だけなら比べない",
       unavailable?(run(good, with: routes(tags: %w[v0.2 0.2.0 v0.2.0-rc1 v00.2.0 v0.02.0 latest].map { |n| tag(n, PIN) } +
                                                  [tag("v0.3.0", OTHER)])), "版の tag が無い"))
@@ -340,7 +404,7 @@ check("C13 空の文書", unavailable?(run(good, with: routes(docs: DOCS.merge(l
     check("C13 #{File.basename(path)} が#{label}", unavailable?(run(good, with: routes(entry_over: { path => over })), "決まりの外"))
   end
 end
-%w[quality.Upper.md quality.under_score.md quality..md testing.a.b.md].each do |name|
+%w[quality.Upper.md quality.under_score.md quality..md testing.a.b.md quality.md testing.md].each do |name|
   check("C13 候補の名前 #{name} が形の外なら、飛ばさずに止める",
         unavailable?(run(good, with: routes(docs: DOCS.merge("docs/requirements/#{name}" => "x\n"))), "決まりの外"))
 end
@@ -356,6 +420,9 @@ check("C14 途中で切れた tree", unavailable?(run(good, with: routes(truncat
   "形の外れた entry" => ->(t) { t["tree"] << "x" }, "SHA の外れた entry" => ->(t) { t["tree"][3]["sha"] = "x" },
   "path が文字列でない entry" => ->(t) { t["tree"][3]["path"] = 1 },
   "知らない type" => ->(t) { t["tree"][3]["type"] = "link" }, "path の重なり" => ->(t) { t["tree"] << t["tree"][1].dup },
+  "空の区間で同じ file を指す path" => ->(t) { t["tree"] << t["tree"][1].merge("path" => "docs/requirements//quality.lint-format.md") },
+  ". の区間を含む path" => ->(t) { t["tree"] << t["tree"][1].merge("path" => "docs/requirements/./quality.lint-format.md") },
+  "NUL を含む path" => ->(t) { t["tree"][1]["path"] = "docs/requirements/quality.a\u0000.md" },
 }.each do |label, change|
   bad = JSON.parse(JSON.generate(routes))
   change.call(bad[TREE])
@@ -403,6 +470,43 @@ File.symlink(good, File.join($tmp, "link-in"))
 check("C16 symlink で repo の中を指す親", error?(run(good, with: routes, out: File.join($tmp, "link-in", "docs")), "repo の外"))
 File.symlink(File.join($tmp, "nowhere"), File.join($tmp, "dangling"))
 check("C16 行き先の無い symlink も、ある物として扱う", error?(run(good, with: routes, out: File.join($tmp, "dangling")), "もうあります"))
+swapdir = File.join($tmp, "swap")
+FileUtils.mkdir_p(swapdir)
+good_before = Dir.children(good).sort
+swapping = routes.merge(tag_page(1) => { "raw" => JSON.generate([tag("v0.1.0", OTHER), tag("v0.2.0", PIN)]), "swap" => [swapdir, good] })
+r = run(good, with: swapping, out: File.join(swapdir, "docs"), watch: false)
+check("C16 API を待つ間に親の path が repo に差し替わっても、差し替え先に書かない",
+      error?(r, "途中で変わりました") && Dir.children(good).sort == good_before && Dir.children("#{swapdir}.moved").empty?)
+
+tag_json = JSON.generate([tag("v0.1.0", OTHER), tag("v0.2.0", PIN)])
+movedir = File.join($tmp, "move")
+FileUtils.mkdir_p(movedir)
+moved = File.join(good, "moved-parent")
+r = run(good, with: routes.merge(tag_page(1) => { "raw" => tag_json, "move_into" => [movedir, moved] }),
+        out: File.join(movedir, "docs"), watch: false)
+check("C16 API を待つ間に親の directory そのものが repo の中へ動いたら、書かない",
+      error?(r, "repo の外") && Dir.children(moved).empty?)
+FileUtils.rm_f(movedir)
+FileUtils.rm_rf(moved)
+gonedir = File.join($tmp, "gone")
+FileUtils.mkdir_p(gonedir)
+r = run(good, with: routes.merge(tag_page(1) => { "raw" => tag_json, "remove" => gonedir }), out: File.join(gonedir, "docs"),
+        watch: false)
+check("C16 API を待つ間に親が消えたら、書けないとして exit 2", error?(r, "書けません") && !File.exist?(gonedir))
+
+# 読み手が stdout を閉じていたら、作った --out を消して exit 2 (Ruby 3.x でも signal で終わらない)。
+closed = File.join($tmp, "closed-stdout")
+FileUtils.mkdir_p(closed)
+File.write(File.join($gh_dir, "routes.json"), JSON.generate(routes))
+reader_end, writer_end = IO.pipe
+reader_end.close
+err_path = File.join($tmp, "closed-stdout.err")
+pid = Process.spawn(GH_ENV, "ruby", $script, "--out", File.join(closed, "docs"), chdir: good, out: writer_end, err: err_path)
+writer_end.close
+_, status = Process.wait2(pid)
+check("C16 stdout に書けなければ、作った --out を消して exit 2 (#{status.inspect})",
+      status.exitstatus == 2 && Dir.children(closed).empty? && File.read(err_path).include?("stdout に書けません"))
+
 locked = File.join($tmp, "locked")
 FileUtils.mkdir_p(locked)
 File.chmod(0o500, locked)
@@ -447,21 +551,65 @@ original_run = C.method(:run)
   check("想定外の #{error.class} は exit 2", code == 2 && out_io.string.empty? && err_io.string.include?("想定外の失敗です (#{error.class})"))
 end
 
-# ---- gh の上限 (GitHubApi を直接使う) ----
+# ---- gh の上限と、書き込みの途中の失敗 (GitHubApi と run を直接使う) ----
+# $thread_countdown 回目の Thread.new を失敗させる (gh が起動して pid を書くのを待ってから)。
+module FailingThread
+  def new(*args, &block)
+    if $thread_countdown
+      $thread_countdown -= 1
+      if $thread_countdown.zero?
+        $thread_countdown = nil
+        limit = Time.now + 5
+        sleep 0.02 until File.exist?(File.join($gh_dir, "gh.pid")) || Time.now > limit
+        raise ThreadError, "test"
+      end
+    end
+    super
+  end
+end
+Thread.singleton_class.prepend(FailingThread)
+
+# $fail_write で文書の書き込みを、$fail_rename で rename を失敗させる。$compete なら、rename の直前に、行き先が無ければ
+# 別の process の代わりに空の directory を作る ($competitor にその実体を残す)。
+module FailingFile
+  def binwrite(*args)
+    raise Errno::EACCES, "test" if $fail_write
+
+    super
+  end
+
+  def rename(from, to)
+    raise Errno::EACCES, "test" if $fail_rename
+
+    if $compete && !File.exist?(to) && !File.symlink?(to)
+      Dir.mkdir(to)
+      $competitor = File.lstat(to)
+    end
+    super
+  end
+end
+File.singleton_class.prepend(FailingFile)
+
 saved = ENV.to_h.slice("PATH", "FAKE_GH_DIR")
 GH_ENV.each { |k, v| ENV[k] = v unless k == "GH_REPO" }
 probe = lambda do |route, options = {}|
   File.write(File.join($gh_dir, "routes.json"), JSON.generate("x" => route))
+  %w[gh.pid orphan.pid].each { |name| FileUtils.rm_f(File.join($gh_dir, name)) }
   started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
   message = begin
     C::GitHubApi.new(good, **options).json("x", "読めない")
     "ok"
   rescue C::Unavailable => e
     e.message
+  rescue Exception => e # 想定外の例外も、check の失敗として記録する
+    "例外 #{e.class}"
   end
   [message, Process.clock_gettime(Process::CLOCK_MONOTONIC) - started]
 end
+pid_of = ->(name) { File.read(File.join($gh_dir, name)).to_i rescue 0 }
 gone = lambda do |pid|
+  return false unless pid.positive? # pid の file が無い (子が起動しなかった) なら、確かめられないので失敗にする
+
   limit = Time.now + 3
   begin
     while Time.now < limit
@@ -481,6 +629,19 @@ begin
   check("C15 その子も止める", gone.call(File.read(File.join($gh_dir, "orphan.pid")).to_i))
   check("C15 応答の大きさの上限ちょうどは通す", probe.call({ "raw" => "[#{' ' * 98}]" }, max_bytes: 100).first == "ok")
   check("C15 応答の大きさの上限を超える", probe.call({ "raw" => "[#{' ' * 99}]" }, max_bytes: 100).first.include?("大きさの上限"))
+  # reader が上限で読むのをやめ、stderr も閉じて両方の reader が終わった後も、group に残った子を止める。
+  message, took = probe.call({ "raw" => "x" * 70_000, "orphan" => 30, "orphan_first" => true, "close_err" => true }, max_bytes: 100, seconds: 20)
+  check("C15 上限を超えた応答で reader が終わっても止める (#{message}, #{took.round(1)}s)", message.include?("大きさの上限") && took < 10)
+  check("C15 上限を超えた応答の gh の子も止める", gone.call(pid_of.call("orphan.pid")))
+  # 上限を少し超えた所で pipe が開いたままでも、届いた分で上限を見る (期限まで待たない)。
+  message, took = probe.call({ "raw" => "x" * 101, "orphan" => 30, "orphan_first" => true }, max_bytes: 100, seconds: 6)
+  check("C15 開いたままの pipe でも、届いた分で大きさの上限を見る (#{message}, #{took.round(1)}s)", message.include?("大きさの上限") && took < 4)
+  check("C15 その gh の子も止める", gone.call(pid_of.call("orphan.pid")))
+  # gh を起動した後に reader の thread を作れなくても、gh と group を止めて回収する。
+  $thread_countdown = 2
+  message, = probe.call({ "raw" => "{}", "sleep" => 30 })
+  check("C15 reader を作れないときも gh を止める (#{message})", message.include?("ThreadError") && gone.call(pid_of.call("gh.pid")))
+  File.write(File.join($gh_dir, "routes.json"), JSON.generate("x" => []))
   api = C::GitHubApi.new(good)
   C::MAX_API_CALLS.times { api.json("x", "読めない") rescue nil }
   message = begin
@@ -489,6 +650,37 @@ begin
     e.message
   end
   check("C15 呼び出しの数の上限", message.to_s.include?("呼び出しの上限") && api.calls == C::MAX_API_CALLS)
+
+  # run を同じ process で呼び、書き込みの途中の失敗と、rename の直前の競合を作る。
+  in_process = lambda do |label|
+    File.write(File.join($gh_dir, "routes.json"), JSON.generate(routes))
+    holder = File.join($tmp, "in-process-#{label}")
+    FileUtils.mkdir_p(holder)
+    out = File.join(holder, "docs")
+    result = begin
+      C.run(good, out)
+    rescue Exception => e # 想定外の例外も、check の失敗として記録する
+      e
+    end
+    [result, holder, out]
+  end
+  $fail_write = true
+  result, holder, = in_process.call("write")
+  $fail_write = false
+  check("C15 文書を書く途中の失敗では、何も残さない",
+        result.is_a?(C::RunError) && result.message.include?("書けません") && Dir.children(holder).empty?)
+  $fail_rename = true
+  result, holder, = in_process.call("rename")
+  $fail_rename = false
+  check("C15 rename の失敗では、一時の directory も取った名前も残さない",
+        result.is_a?(C::RunError) && result.message.include?("書けません") && Dir.children(holder).empty?)
+  $compete = true
+  $competitor = nil
+  result, holder, out = in_process.call("compete")
+  $compete = false
+  check("C16 rename の直前に別の process が空の directory を作れない (名前を先に取る)",
+        result.is_a?(Array) && result[1].zero? && $competitor.nil? && Dir.children(holder) == ["docs"] &&
+          Dir.children(out).sort == (WANT + ["manifest.json"]).sort)
   ENV["PATH"] = "/nonexistent"
   check("C15 gh が無い", probe.call([]).first.include?("gh を起動できない"))
 ensure

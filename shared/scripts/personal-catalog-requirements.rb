@@ -16,9 +16,11 @@
 # exit:
 # - 0: ready。文書を --out に置いた。
 # - 1: unavailable。部品を呼んでいる (か、呼んでいる可能性がある) が、比べられない。
-# - 2: usage / --out の不正 / repo を選ぶ git の環境変数を継承している / repo や HEAD を読めない / 想定外の失敗。
+# - 2: usage / --out の不正 / repo を選ぶ git の環境変数を継承している / repo や HEAD を読めない / --out か stdout に
+#   書けない / 想定外の失敗。
 # - 3: not_applicable。部品を呼んでいない。
-# 0・1・3 では stdout に JSON を 1 つ出す。2 では stdout に何も出さず、stderr に 1 行 (usage の誤りは usage も) を出す。
+# 0・1・3 では stdout に JSON を 1 つ出す。2 では stdout に何も出さず、stderr に 1 行 (usage の誤りは usage も同じ行に) を出す。
+# stdout に書けなかったときは、作った --out を消してから exit 2 にする。
 
 require "date"
 require "digest/sha1"
@@ -55,10 +57,12 @@ module CatalogRequirements
   # 部品を呼ぶ `uses` の先頭。GitHub は owner と repo の大文字と小文字を区別しない。path は区別する。
   CALL_PREFIX = %r{(?i:kosako/engineering-catalog)/actions/}.freeze
   CALL_RE = %r{\A#{CALL_PREFIX}(?<component>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)@(?<pin>[0-9a-f]{40})\z}.freeze
-  # 版の tag (頭に 0 を付けない)。
-  VERSION_RE = /\Av(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\z/.freeze
-  # 要求の文書の候補と、その名前の形。候補なのに形が外れれば、飛ばさずに止める (一部の要求だけで比べないため)。
-  CANDIDATE_RE = /\A(?:quality|testing)\..*\.md\z/m.freeze
+  # 版の tag (頭に 0 を付けない。桁数に上限を置かず、数で比べる)。
+  VERSION_RE = /\Av(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z/.freeze
+  # 要求の文書の候補 (この接頭辞で始まり `.md` で終わる名前) と、その名前の形。候補なのに形が外れれば、飛ばさずに止める
+  # (一部の要求だけで比べないため)。
+  CANDIDATE_PREFIXES = %w[quality. testing.].freeze
+  CANDIDATE_SUFFIX = ".md"
   REQUIREMENT_RE = /\A(?:quality|testing)\.[a-z0-9]+(?:-[a-z0-9]+)*\.md\z/.freeze
 
   MAX_CI_BYTES = 1024 * 1024
@@ -150,47 +154,73 @@ module CatalogRequirements
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
+    # 上限は、pipe を読む間と、gh の本体の終わりを待つ間の両方で、毎回の確かめの最初に見る (reader が上限で読むのを
+    # やめて終わっても、group の子が残っていれば止める)。起動した後に例外が出たときも、回収していない gh と group を
+    # 止めて回収する。
     def run_gh(args, what)
       out_r, out_w = IO.pipe
       err_r, err_w = IO.pipe
       [out_r, err_r].each(&:binmode)
+      @live = nil # 起動して、まだ回収していない gh の PID
+      readers = []
       begin
-        pid = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
-                                                                    pgroup: true)
+        @live = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
+                                                                      pgroup: true)
       rescue SystemCallError
         raise Unavailable, "#{what} (gh を起動できない)"
       end
       out_w.close
       err_w.close
-      readers = [reader(out_r), reader(err_r)]
-      while readers.any?(&:alive?)
-        abandon(pid, readers, "#{what} (応答の大きさの上限)") if readers.any? { |t| t[:over] }
-        abandon(pid, readers, "#{what} (時間の上限)") if now >= @deadline
+      readers << reader(out_r)
+      readers << reader(err_r)
+      loop do
+        stop_at_limit(readers, what)
+        break unless readers.any?(&:alive?)
+
         sleep 0.02
       end
       status = nil
-      until (status = Process.wait2(pid, Process::WNOHANG)&.last)
-        abandon(pid, readers, "#{what} (時間の上限)") if now >= @deadline
+      until (status = Process.wait2(@live, Process::WNOHANG)&.last)
+        stop_at_limit(readers, what)
         sleep 0.02
       end
-      raise Unavailable, "#{what} (応答の大きさの上限)" if readers.any? { |t| t[:over] }
-
+      @live = nil
       [readers[0].value, status]
     ensure
-      [out_r, out_w, err_r, err_w].each { |io| io&.close unless io&.closed? }
+      begin
+        stop(readers) if @live
+      ensure
+        [out_r, out_w, err_r, err_w].each { |io| io&.close unless io&.closed? }
+      end
     end
 
-    # pipe を上限まで読む thread。上限を超えたら :over を立てて読むのを止める。
+    # 上限に当たっていれば、gh と group を止めて回収し、Unavailable にする。
+    def stop_at_limit(readers, what)
+      reason = if readers.any? { |t| t[:over] }
+                 "応答の大きさの上限"
+               elsif now >= @deadline
+                 "時間の上限"
+               end
+      return if reason.nil?
+
+      stop(readers)
+      raise Unavailable, "#{what} (#{reason})"
+    end
+
+    # pipe を上限まで読む thread。届いた分だけを読み (readpartial)、上限を超えたら :over を立てて読むのを止める。
     def reader(io)
       limit = @max_bytes
       thread = Thread.new do
         buffer = String.new(encoding: Encoding::BINARY)
-        while (chunk = io.read(64 * 1024))
+        loop do
+          chunk = io.readpartial(64 * 1024)
           if buffer.bytesize + chunk.bytesize > limit
             Thread.current[:over] = true
             break
           end
           buffer << chunk
+        rescue EOFError
+          break
         end
         buffer
       end
@@ -198,22 +228,29 @@ module CatalogRequirements
       thread
     end
 
-    def abandon(pid, readers, message)
-      [-pid, pid].each do |target|
-        Process.kill("KILL", target)
-      rescue Errno::ESRCH, Errno::EPERM
-        nil # 自分で終わって zombie になった gh だけの group への kill は、macOS では EPERM になる
+    # 回収していない gh の本体と group を止めて回収し、pipe の EOF (group の外へ移った子の終わり) を待たずに reader を止める。
+    # signal を送るのは、回収する前の PID (@live) だけ。回収したら @live を消すので、同じ PID に 2 回は送らない。
+    def stop(readers)
+      pid = @live
+      if pid
+        [-pid, pid].each do |target|
+          Process.kill("KILL", target)
+        rescue Errno::ESRCH, Errno::EPERM
+          nil # 自分で終わって zombie になった gh だけの group への kill は、macOS では EPERM になる
+        end
+        begin
+          Process.wait(pid)
+        rescue Errno::ECHILD
+          nil
+        end
+        @live = nil
       end
-      Process.wait(pid)
       readers.each do |thread|
         thread.kill unless thread.join(READER_GRACE_SECONDS)
-        begin
-          thread.join
-        rescue StandardError
-          nil # 読みかけで止めた thread の例外は使わない
-        end
+        thread.join
+      rescue StandardError
+        nil # 読みかけで止めた thread の例外は使わない
       end
-      raise Unavailable, message
     end
   end
 
@@ -248,12 +285,11 @@ module CatalogRequirements
       raise RunError, "#{inherited.join(' / ')} を継承しているので、今の directory の repo を確かめられません (外して実行してください)"
     end
 
-    report, code = run(Dir.pwd, argv[1])
-    $stdout.puts JSON.pretty_generate(report)
+    report, code, created = run(Dir.pwd, argv[1])
+    emit(report, created)
     code
   rescue UsageError => e
-    $stderr.puts "#{NAME}: #{e.message}"
-    $stderr.puts usage
+    $stderr.puts "#{NAME}: #{e.message}。#{usage}"
     EXIT_ERROR
   rescue RunError => e
     $stderr.puts "#{NAME}: #{e.message}"
@@ -264,10 +300,24 @@ module CatalogRequirements
     EXIT_ERROR
   end
 
-  # [report, exit] を返す。
+  # stdout に JSON を書く。書けなければ (読み手が pipe を閉じた、など)、この実行で作った --out を消して exit 2 にする。
+  # syswrite で書くので、終了の時に残りを flush して失敗することは無い。Ruby 3.x の stdout の EPIPE も、rescue すれば
+  # signal の終了にならない (例外の SIGPIPE の印は、捕まえずに終わったときだけ使われる)。
+  def emit(report, created)
+    data = "#{JSON.pretty_generate(report)}\n".b
+    until data.empty?
+      written = $stdout.syswrite(data)
+      data = data.byteslice(written..-1)
+    end
+  rescue SystemCallError, IOError => e
+    remove_created(created) if created
+    raise RunError, "stdout に書けません (#{e.class})"
+  end
+
+  # [report, exit, 作った --out の印 (exit 0 のときだけ)] を返す。
   def run(dir, out)
     commit = git(dir, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip
-    parent = check_out!(dir, out)
+    target = check_out!(dir, out)
     catalog = nil
     begin
       pin = adopted_pin(dir, commit)
@@ -275,15 +325,15 @@ module CatalogRequirements
       catalog = { "repo" => CATALOG_REPO, "version" => version_of(api, pin), "commit" => pin }
       docs = fetch_documents(api, pin)
     rescue NotApplicable => e
-      return [report("not_applicable", e.message, nil, []), EXIT_NOT_APPLICABLE]
+      return [report("not_applicable", e.message, nil, []), EXIT_NOT_APPLICABLE, nil]
     rescue Unavailable => e
-      return [report("unavailable", e.message, catalog, []), EXIT_UNAVAILABLE]
+      return [report("unavailable", e.message, catalog, []), EXIT_UNAVAILABLE, nil]
     end
 
     files = docs.map { |d| { "name" => d[:name], "sha" => d[:sha], "size" => d[:content].bytesize } }
     ready = report("ready", nil, catalog, files)
-    write_out(parent, out, docs, ready)
-    [ready, EXIT_READY]
+    created = write_out(target, docs, ready)
+    [ready, EXIT_READY, created]
   end
 
   def report(status, reason, catalog, files)
@@ -292,7 +342,11 @@ module CatalogRequirements
 
   # ---- --out ---------------------------------------------------------------------------------------
 
-  # --out の形を確かめ、親の directory の実体の path を返す。
+  # 書く先。parent は親の directory の実体の path、stat はその実体 (検査した時の dev と ino)、name は --out の最後の名前、
+  # roots は repo の作業ツリーと git の directory の実体の path。
+  Target = Struct.new(:parent, :stat, :name, :roots)
+
+  # --out の形を確かめ、書く先を返す。
   def check_out!(dir, out)
     raise UsageError, "--out は絶対 path で渡してください" unless out.start_with?("/") && !out.include?("\0")
     raise UsageError, "--out の最後の名前が使えません" if [".", "..", "/"].include?(File.basename(out)) || out.end_with?("/")
@@ -310,7 +364,7 @@ module CatalogRequirements
     end
     raise UsageError, "--out は repo の外に置いてください" if roots.any? { |root| inside?(parent, root) }
 
-    parent
+    Target.new(parent, File.stat(parent), File.basename(out), roots)
   end
 
   def entry?(path)
@@ -332,19 +386,66 @@ module CatalogRequirements
     end
   end
 
-  # 親の directory に一時の directory を作ってそろえ、rename で 1 回で現す。
-  def write_out(parent, out, docs, manifest)
-    tmp = Dir.mktmpdir(".#{NAME}-", parent)
-    docs.each { |d| File.binwrite(File.join(tmp, d[:name]), d[:content]) }
-    File.write(File.join(tmp, MANIFEST), "#{JSON.pretty_generate(manifest)}\n")
-    raise RunError, "--out が途中で現れました" if entry?(out)
+  # 親の directory に入り (chdir)、検査した実体と同じで、repo の外にあることを確かめ直してから、その中で相対の名前で書く。
+  # 入った後は path ではなく directory そのものを使うので、API を待つ間に親の path が差し替えられても、差し替え先には
+  # 書かない。一時の directory に文書をそろえ、--out の名前を mkdir で先に取ってから (もうあれば止める。空の directory も
+  # 置き換えない)、一時の directory をその名前へ rename する。途中で失敗したら、一時の directory と、取った名前 (空の
+  # まま) を消す。返すのは、作った directory の印 (stdout に書けなかったときに消すため)。
+  # 守らないこと: 実行中に、同じ user の process が親の directory そのものを repo の中へ動かす、取った名前を消して別の
+  # directory を置く。
+  def write_out(target, docs, manifest)
+    Dir.chdir(target.parent) do
+      raise RunError, "--out の親が途中で変わりました" unless same_file?(File.stat("."), target.stat)
+      raise RunError, "--out は repo の外に置いてください" if target.roots.any? { |root| inside?(File.realpath("."), root) }
 
-    File.rename(tmp, File.join(parent, File.basename(out)))
-    tmp = nil
-  rescue SystemCallError => e
+      tmp = nil
+      claimed = nil
+      begin
+        tmp = Dir.mktmpdir(".#{NAME}-", ".")
+        docs.each { |d| File.binwrite(File.join(tmp, d[:name]), d[:content]) }
+        File.write(File.join(tmp, MANIFEST), "#{JSON.pretty_generate(manifest)}\n")
+        begin
+          Dir.mkdir(target.name)
+        rescue Errno::EEXIST
+          raise RunError, "--out が途中で現れました"
+        end
+        claimed = File.lstat(target.name)
+        File.rename(tmp, target.name)
+        tmp = nil
+        claimed = nil
+        { target: target, stat: File.lstat(target.name) }
+      rescue SystemCallError => e
+        raise RunError, "--out に書けません (#{e.class})"
+      ensure
+        FileUtils.rm_rf(tmp) if tmp
+        release(target.name, claimed) if claimed
+      end
+    end
+  rescue SystemCallError => e # 親に入れない (途中で消された、など)
     raise RunError, "--out に書けません (#{e.class})"
-  ensure
-    FileUtils.rm_rf(tmp) if tmp
+  end
+
+  # 取った名前が、まだ自分の作った空の directory なら消す。
+  def release(name, claimed)
+    Dir.rmdir(name) if same_file?(File.lstat(name), claimed)
+  rescue SystemCallError
+    nil
+  end
+
+  # write_out が作った directory を、同じ実体のときだけ消す。
+  def remove_created(created)
+    target = created[:target]
+    Dir.chdir(target.parent) do
+      next unless same_file?(File.stat("."), target.stat) && same_file?(File.lstat(target.name), created[:stat])
+
+      FileUtils.rm_rf(target.name)
+    end
+  rescue SystemCallError
+    nil
+  end
+
+  def same_file?(stat, other)
+    stat.dev == other.dev && stat.ino == other.ino
   end
 
   # ---- 採用した版 ------------------------------------------------------------------------------------
@@ -402,24 +503,27 @@ module CatalogRequirements
 
     lists = jobs.values.map do |job|
       raise UnreadableError unless job.is_a?(Hash)
+      # steps の無い job (別の workflow を呼ぶ job など) は数えない。書いてあるのに配列でない (null を含む) なら崩れている。
+      next unless job.key?("steps")
 
       steps = job["steps"]
-      raise UnreadableError unless steps.nil? || steps.is_a?(Array)
+      raise UnreadableError unless steps.is_a?(Array)
 
       steps
     end
-    # alias で同じ list を何度も指せるので、同じ実体は 1 回だけ見る。
-    lists.compact.uniq(&:object_id).flat_map do |steps|
-      steps.map do |step|
-        raise UnreadableError unless step.is_a?(Hash)
-        next unless step.key?("uses")
+    # alias で同じ list、同じ step、同じ uses の文字列を何度も指せるので、同じ実体は 1 回だけ見る (alias の数だけ長い文字列を
+    # 読み直さない)。
+    steps = lists.compact.uniq(&:object_id).flatten(1).uniq(&:object_id)
+    uses_list = steps.map do |step|
+      raise UnreadableError unless step.is_a?(Hash)
+      next unless step.key?("uses")
 
-        uses = step["uses"]
-        raise UnreadableError unless uses.is_a?(String)
+      uses = step["uses"]
+      raise UnreadableError unless uses.is_a?(String)
 
-        uses if uses.strip.match?(/\A#{CALL_PREFIX}/)
-      end.compact
+      uses
     end
+    uses_list.compact.uniq(&:object_id).select { |uses| uses.strip.match?(/\A#{CALL_PREFIX}/) }
   end
 
   # personal-ci-check の load_yaml と同じ読み方 (文書は 1 つ、明示の tag・merge key・key の重なり・深い入れ子は読まない。
@@ -521,7 +625,7 @@ module CatalogRequirements
 
     paths = {}
     tree["tree"].each do |e|
-      ok = e.is_a?(Hash) && e["path"].is_a?(String) && TREE_TYPES.include?(e["type"]) &&
+      ok = e.is_a?(Hash) && tree_path?(e["path"]) && TREE_TYPES.include?(e["type"]) &&
            e["sha"].is_a?(String) && e["sha"].match?(SHA_RE) && !paths.key?(e["path"])
       raise Unavailable, "#{what} (応答の形か、途中で切れている)" unless ok
 
@@ -530,10 +634,19 @@ module CatalogRequirements
     tree["tree"]
   end
 
+  # git の tree の path の形 (空の区間、`.` と `..`、NUL、前後の `/` が無い)。違う文字列が同じ file を指さないようにする。
+  def tree_path?(path)
+    path.is_a?(String) && !path.empty? && !path.include?("\0") &&
+      path.split("/", -1).none? { |segment| segment.empty? || segment == "." || segment == ".." }
+  end
+
   def select_documents(entries)
     direct = entries.select { |e| File.dirname(e["path"]) == REQUIREMENTS_DIR }
     readme = direct.find { |e| File.basename(e["path"]) == README }
-    requirements = direct.select { |e| File.basename(e["path"]).match?(CANDIDATE_RE) }
+    requirements = direct.select do |e|
+      name = File.basename(e["path"])
+      name.start_with?(*CANDIDATE_PREFIXES) && name.end_with?(CANDIDATE_SUFFIX)
+    end
     if readme.nil? || requirements.empty? || requirements.size > MAX_REQUIREMENTS
       raise Unavailable, "採用した版の要求の文書がそろっていない"
     end
@@ -544,7 +657,8 @@ module CatalogRequirements
       e["type"] == "blob" && REGULAR_MODES.include?(e["mode"]) && e["size"].is_a?(Integer) &&
         e["size"].between?(1, MAX_DOC_BYTES) && (name == README || name.match?(REQUIREMENT_RE))
     end
-    unless ok && selected.sum { |e| e["size"] } <= MAX_TOTAL_BYTES
+    names = selected.map { |e| File.basename(e["path"]) }
+    unless ok && names.uniq.size == names.size && selected.sum { |e| e["size"] } <= MAX_TOTAL_BYTES
       raise Unavailable, "採用した版の要求の文書の、名前か種類か大きさが決まりの外"
     end
 
