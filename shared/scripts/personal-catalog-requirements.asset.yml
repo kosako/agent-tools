@@ -1,0 +1,29 @@
+schema_version: 1
+name: personal-catalog-requirements
+kind: script
+visibility: personal
+targets:
+  - codex
+  - claude-code
+risk:
+  prompt_injection: low
+  privacy: low
+# script kind は実行コード配布のため常に human review 必須 (#147)。
+# 本 script は #984 の PR で author≠reviewer レビューのうえ承認する。
+# 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
+# approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
+review:
+  human_review: approved
+  approved_build_id: sha256:d5ddb7ffc34d503ab1b6bca6de2ba7bdca81d5cbe3c078ca61c44a7c09a5f025
+  approved_artifact_kind: script
+source:
+  path: shared/scripts/personal-catalog-requirements.rb
+  format: text
+summary: >-
+  今の directory の repo が採用した版の、engineering-catalog の品質の要求の文書を local の directory に置く (#984)。AI を使わず、
+  決まった規則だけで判定する。HEAD の commit の .github/workflows/ci.yml が呼ぶ部品の pin (40 桁の SHA) を、gh api (GET。shell を
+  通さず GH_REPO を外す) で読んだ版の tag に当て、その版の docs/requirements/ の直下の README.md と、quality. か testing. で
+  始まる .md を取る。git の blob の hash を確かめ、全部そろったときだけ --out の directory (repo の外の、まだ無い場所) を作る。
+  版を決められないときは、推測した版や最新の版に替えずに止める。stdout に JSON。exit 0 = 文書を置いた / 1 = 比べられない
+  (理由は reason) / 2 = usage・repo を選ぶ git の環境変数・repo を読めない / 3 = 部品を呼んでいない
+  (docs/catalog-requirements.md)。

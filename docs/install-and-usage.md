@@ -18,7 +18,7 @@
   起動時の npm install の network に依存)で、どれも CI では実行しません
   ([scripts/README.md](../scripts/README.md) の冒頭が正本)。配布 script のうち `gh` を起動するのは
   `personal-safe-gh`・`personal-packet` (publish / pull)・`personal-review-routing-preflight`・`personal-dependabot-pin-check`・
-  `personal-repo-baseline`・`personal-ci-check` (`--since` のときだけ)・`personal-upstream-pin-check`・
+  `personal-repo-baseline`・`personal-ci-check` (`--since` のときだけ)・`personal-upstream-pin-check`・`personal-catalog-requirements`・
   `personal-pr-merge-wait`・`personal-merge-preflight`・`personal-merged-branch-cleanup`・`personal-ci-runner`・
   `personal-codex-worker-run` (check のときだけ)、`codex` を起動するのは
   `personal-codex-worker-preflight` (通常の preflight。`--verify-git-snapshot` 以外)・

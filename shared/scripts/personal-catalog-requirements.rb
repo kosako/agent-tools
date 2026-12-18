@@ -1,0 +1,601 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# catalog-requirements: 今の directory の repo が採用した版の、engineering-catalog の品質の要求の文書を取る (#984)。
+# AI を使わず、決まった規則だけで判定する。運用と規則の正本は docs/catalog-requirements.md。
+#
+# 採用した版: HEAD の commit の `.github/workflows/ci.yml` が呼ぶ engineering-catalog の部品の pin (40 桁の SHA) が指す、
+# 版の tag。作業ツリーの変更、pin の後ろの comment、`.copier-answers.yml` は使わない。決められなければ、推測した版や
+# 最新の版に替えずに止める。
+#
+# 取る文書: その版の `docs/requirements/` の直下の README.md と、名前が `quality.` か `testing.` で始まる `.md`。git の
+# blob の hash を確かめ、全部そろったときだけ `--out` の directory を作る (途中で失敗したら何も残さない)。
+#
+# GitHub の API は `gh api` の GET だけ (shell を通さず、env の GH_REPO は渡さず、host は github.com に固定する)。
+#
+# exit:
+# - 0: ready。文書を --out に置いた。
+# - 1: unavailable。部品を呼んでいる (か、呼んでいる可能性がある) が、比べられない。
+# - 2: usage / --out の不正 / repo を選ぶ git の環境変数を継承している / repo や HEAD を読めない / 想定外の失敗。
+# - 3: not_applicable。部品を呼んでいない。
+# 0・1・3 では stdout に JSON を 1 つ出す。2 では stdout に何も出さず、stderr に 1 行 (usage の誤りは usage も) を出す。
+
+require "date"
+require "digest/sha1"
+require "fileutils"
+require "json"
+require "open3"
+require "psych"
+require "tmpdir"
+require "yaml"
+
+# C locale (LC_ALL=C や LANG の未設定) でも、読む text を UTF-8 として扱う (#432)。
+Encoding.default_external = Encoding::UTF_8 unless Encoding.default_external == Encoding::UTF_8
+
+module CatalogRequirements
+  NAME = "personal-catalog-requirements"
+  CATALOG_REPO = "kosako/engineering-catalog"
+  CI_FILE = ".github/workflows/ci.yml"
+  REQUIREMENTS_DIR = "docs/requirements"
+  README = "README.md"
+  MANIFEST = "manifest.json"
+
+  EXIT_READY = 0
+  EXIT_UNAVAILABLE = 1
+  EXIT_ERROR = 2
+  EXIT_NOT_APPLICABLE = 3
+
+  # repository / index の選び方を変える git の環境変数 (personal-ci-check と同じ集合)。
+  GIT_REPO_ENV = %w[GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+                    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE].freeze
+  TREE_ENTRY_RE = /\A(\d{6}) (blob|tree|commit) ([0-9a-f]{40}|[0-9a-f]{64}) +(\d+|-)\t(.+)\z/m.freeze
+  REGULAR_MODES = %w[100644 100755].freeze
+  SHA_RE = /\A[0-9a-f]{40}\z/.freeze
+
+  # 部品を呼ぶ `uses` の先頭。GitHub は owner と repo の大文字と小文字を区別しない。path は区別する。
+  CALL_PREFIX = %r{(?i:kosako/engineering-catalog)/actions/}.freeze
+  CALL_RE = %r{\A#{CALL_PREFIX}(?<component>[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*)@(?<pin>[0-9a-f]{40})\z}.freeze
+  # 版の tag (頭に 0 を付けない)。
+  VERSION_RE = /\Av(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\z/.freeze
+  # 要求の文書の候補と、その名前の形。候補なのに形が外れれば、飛ばさずに止める (一部の要求だけで比べないため)。
+  CANDIDATE_RE = /\A(?:quality|testing)\..*\.md\z/m.freeze
+  REQUIREMENT_RE = /\A(?:quality|testing)\.[a-z0-9]+(?:-[a-z0-9]+)*\.md\z/.freeze
+
+  MAX_CI_BYTES = 1024 * 1024
+  MAX_DEPTH = 64
+  MAX_REQUIREMENTS = 32
+  MAX_DOC_BYTES = 64 * 1024
+  MAX_TOTAL_BYTES = 512 * 1024
+  PER_PAGE = 100
+  MAX_TAG_PAGES = 10
+  TREE_TYPES = %w[blob tree commit].freeze
+  MAX_API_CALLS = 60
+  MAX_API_SECONDS = 120
+  MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+  READER_GRACE_SECONDS = 1
+
+  class UsageError < StandardError; end
+  # run 全体の失敗 (exit 2)。
+  class RunError < StandardError; end
+  # ci.yml を YAML の workflow として読めない。本文の文字列で、対象外か比べられないかを分ける。
+  class UnreadableError < StandardError; end
+  # 部品を呼んでいない (exit 3)。
+  class NotApplicable < StandardError; end
+  # 比べられない (exit 1)。message は決まった文言だけにする。
+  class Unavailable < StandardError; end
+
+  # AST を作る前に、parse の event で入れ子の深さを数えて打ち切る (personal-ci-check と同じ)。
+  class DepthGuard < Psych::Handler
+    def initialize
+      super
+      @depth = 0
+    end
+
+    def start_sequence(*)
+      enter
+    end
+
+    def start_mapping(*)
+      enter
+    end
+
+    def end_sequence
+      @depth -= 1
+    end
+
+    def end_mapping
+      @depth -= 1
+    end
+
+    private
+
+    def enter
+      @depth += 1
+      raise UnreadableError if @depth > MAX_DEPTH
+    end
+  end
+
+  # GitHub の API を gh で読む (GET だけ)。回数・時間・応答の大きさに上限を置く。process の止め方は personal-ci-check と
+  # 同じで、gh は自分の process group で起動し、pipe を読み終えてから回収する。
+  class GitHubApi
+    attr_reader :calls
+
+    def initialize(dir, seconds: MAX_API_SECONDS, max_bytes: MAX_RESPONSE_BYTES)
+      @dir = dir
+      @deadline = now + seconds
+      @max_bytes = max_bytes
+      @calls = 0
+    end
+
+    # what は、読めなかったときの理由に使う決まった文言。
+    def json(path, what)
+      raise Unavailable, "#{what} (API の呼び出しの上限)" if @calls >= MAX_API_CALLS
+      raise Unavailable, "#{what} (時間の上限)" if now >= @deadline
+
+      @calls += 1
+      out, status = run_gh(["api", "--hostname", "github.com", "--method", "GET", path], what)
+      raise Unavailable, "#{what} (gh の失敗)" unless status.success?
+
+      text = out.force_encoding(Encoding::UTF_8)
+      raise Unavailable, "#{what} (応答の形)" unless text.valid_encoding?
+
+      JSON.parse(text)
+    rescue JSON::ParserError
+      raise Unavailable, "#{what} (応答の形)"
+    end
+
+    private
+
+    def now
+      Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    end
+
+    def run_gh(args, what)
+      out_r, out_w = IO.pipe
+      err_r, err_w = IO.pipe
+      [out_r, err_r].each(&:binmode)
+      begin
+        pid = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
+                                                                    pgroup: true)
+      rescue SystemCallError
+        raise Unavailable, "#{what} (gh を起動できない)"
+      end
+      out_w.close
+      err_w.close
+      readers = [reader(out_r), reader(err_r)]
+      while readers.any?(&:alive?)
+        abandon(pid, readers, "#{what} (応答の大きさの上限)") if readers.any? { |t| t[:over] }
+        abandon(pid, readers, "#{what} (時間の上限)") if now >= @deadline
+        sleep 0.02
+      end
+      status = nil
+      until (status = Process.wait2(pid, Process::WNOHANG)&.last)
+        abandon(pid, readers, "#{what} (時間の上限)") if now >= @deadline
+        sleep 0.02
+      end
+      raise Unavailable, "#{what} (応答の大きさの上限)" if readers.any? { |t| t[:over] }
+
+      [readers[0].value, status]
+    ensure
+      [out_r, out_w, err_r, err_w].each { |io| io&.close unless io&.closed? }
+    end
+
+    # pipe を上限まで読む thread。上限を超えたら :over を立てて読むのを止める。
+    def reader(io)
+      limit = @max_bytes
+      thread = Thread.new do
+        buffer = String.new(encoding: Encoding::BINARY)
+        while (chunk = io.read(64 * 1024))
+          if buffer.bytesize + chunk.bytesize > limit
+            Thread.current[:over] = true
+            break
+          end
+          buffer << chunk
+        end
+        buffer
+      end
+      thread.report_on_exception = false
+      thread
+    end
+
+    def abandon(pid, readers, message)
+      [-pid, pid].each do |target|
+        Process.kill("KILL", target)
+      rescue Errno::ESRCH, Errno::EPERM
+        nil # 自分で終わって zombie になった gh だけの group への kill は、macOS では EPERM になる
+      end
+      Process.wait(pid)
+      readers.each do |thread|
+        thread.kill unless thread.join(READER_GRACE_SECONDS)
+        begin
+          thread.join
+        rescue StandardError
+          nil # 読みかけで止めた thread の例外は使わない
+        end
+      end
+      raise Unavailable, message
+    end
+  end
+
+  module_function
+
+  def usage
+    "usage: #{NAME} --out <絶対 path の、まだ無い directory> | --help"
+  end
+
+  def help
+    <<~TEXT
+      #{usage}
+      今の directory の git repo が、HEAD の commit の #{CI_FILE} で engineering-catalog の部品
+      (#{CATALOG_REPO}/actions/ の下) を呼んでいれば、その pin が指す版の品質の要求の文書を --out に置く。
+      置くのは #{REQUIREMENTS_DIR}/ の直下の README.md と、quality. か testing. で始まる .md と、#{MANIFEST}。
+      全部そろったときだけ --out を作る。GitHub の API は GET だけ。
+      stdout は JSON 1 つ (schema_version / status / reason / catalog / files)。
+      exit: 0 = ready / 1 = unavailable (比べられない) / 2 = usage・repo を読めない・想定外の失敗 /
+            3 = not_applicable (部品を呼んでいない)
+    TEXT
+  end
+
+  def main(argv)
+    if argv == ["--help"] || argv == ["-h"]
+      $stdout.puts help
+      return EXIT_READY
+    end
+    raise UsageError, "--out <絶対 path> だけを渡してください" unless argv.size == 2 && argv[0] == "--out"
+
+    inherited = GIT_REPO_ENV.select { |k| ENV.key?(k) }
+    unless inherited.empty?
+      raise RunError, "#{inherited.join(' / ')} を継承しているので、今の directory の repo を確かめられません (外して実行してください)"
+    end
+
+    report, code = run(Dir.pwd, argv[1])
+    $stdout.puts JSON.pretty_generate(report)
+    code
+  rescue UsageError => e
+    $stderr.puts "#{NAME}: #{e.message}"
+    $stderr.puts usage
+    EXIT_ERROR
+  rescue RunError => e
+    $stderr.puts "#{NAME}: #{e.message}"
+    EXIT_ERROR
+  rescue StandardError, SystemStackError => e
+    # 想定外の例外を Ruby の既定 (exit 1 = unavailable と同じ値) で終わらせない。
+    $stderr.puts "#{NAME}: 想定外の失敗です (#{e.class})"
+    EXIT_ERROR
+  end
+
+  # [report, exit] を返す。
+  def run(dir, out)
+    commit = git(dir, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip
+    parent = check_out!(dir, out)
+    catalog = nil
+    begin
+      pin = adopted_pin(dir, commit)
+      api = GitHubApi.new(dir)
+      catalog = { "repo" => CATALOG_REPO, "version" => version_of(api, pin), "commit" => pin }
+      docs = fetch_documents(api, pin)
+    rescue NotApplicable => e
+      return [report("not_applicable", e.message, nil, []), EXIT_NOT_APPLICABLE]
+    rescue Unavailable => e
+      return [report("unavailable", e.message, catalog, []), EXIT_UNAVAILABLE]
+    end
+
+    files = docs.map { |d| { "name" => d[:name], "sha" => d[:sha], "size" => d[:content].bytesize } }
+    ready = report("ready", nil, catalog, files)
+    write_out(parent, out, docs, ready)
+    [ready, EXIT_READY]
+  end
+
+  def report(status, reason, catalog, files)
+    { "schema_version" => 1, "status" => status, "reason" => reason, "catalog" => catalog, "files" => files }
+  end
+
+  # ---- --out ---------------------------------------------------------------------------------------
+
+  # --out の形を確かめ、親の directory の実体の path を返す。
+  def check_out!(dir, out)
+    raise UsageError, "--out は絶対 path で渡してください" unless out.start_with?("/") && !out.include?("\0")
+    raise UsageError, "--out の最後の名前が使えません" if [".", "..", "/"].include?(File.basename(out)) || out.end_with?("/")
+    raise UsageError, "--out がもうあります (まだ無い directory を渡してください)" if entry?(out)
+
+    parent = begin
+      File.realpath(File.dirname(out))
+    rescue SystemCallError
+      raise UsageError, "--out の親の directory がありません"
+    end
+    raise UsageError, "--out の親が directory ではありません" unless File.directory?(parent)
+
+    roots = [git(dir, "rev-parse", "--show-toplevel"), git(dir, "rev-parse", "--git-common-dir")].map do |raw|
+      File.realpath(raw.chomp.force_encoding(Encoding::UTF_8), dir)
+    end
+    raise UsageError, "--out は repo の外に置いてください" if roots.any? { |root| inside?(parent, root) }
+
+    parent
+  end
+
+  def entry?(path)
+    File.lstat(path)
+    true
+  rescue Errno::ENOENT, Errno::ENOTDIR
+    false
+  end
+
+  # path が root か、その下か。大文字小文字を区別しない file system でも判定できるよう、名前ではなく実体で比べる。
+  def inside?(path, root)
+    loop do
+      return true if File.identical?(path, root)
+
+      up = File.dirname(path)
+      return false if up == path
+
+      path = up
+    end
+  end
+
+  # 親の directory に一時の directory を作ってそろえ、rename で 1 回で現す。
+  def write_out(parent, out, docs, manifest)
+    tmp = Dir.mktmpdir(".#{NAME}-", parent)
+    docs.each { |d| File.binwrite(File.join(tmp, d[:name]), d[:content]) }
+    File.write(File.join(tmp, MANIFEST), "#{JSON.pretty_generate(manifest)}\n")
+    raise RunError, "--out が途中で現れました" if entry?(out)
+
+    File.rename(tmp, File.join(parent, File.basename(out)))
+    tmp = nil
+  rescue SystemCallError => e
+    raise RunError, "--out に書けません (#{e.class})"
+  ensure
+    FileUtils.rm_rf(tmp) if tmp
+  end
+
+  # ---- 採用した版 ------------------------------------------------------------------------------------
+
+  # HEAD の ci.yml が呼ぶ部品の pin を返す。
+  def adopted_pin(dir, commit)
+    content = read_ci(dir, commit)
+    calls = begin
+      component_calls(content)
+    rescue UnreadableError
+      # 読めた所だけで決めない。部品の名前があれば、呼んでいる可能性があるとして止める。
+      raise Unavailable, "ci.yml を読めない (部品を呼んでいる可能性がある)" if content.scrub.match?(CALL_PREFIX)
+
+      raise NotApplicable, "ci.yml を読めないが、部品の名前は無い"
+    end
+    raise NotApplicable, "部品を呼んでいない" if calls.empty?
+
+    pins = calls.map do |uses|
+      m = CALL_RE.match(uses)
+      if m.nil? || m[:component].split("/").any? { |s| [".", ".."].include?(s) }
+        raise Unavailable, "部品の呼び出しが、40 桁の SHA で pin した形でない"
+      end
+
+      m[:pin]
+    end
+    raise Unavailable, "部品の pin が 1 つに決まらない" unless pins.uniq.size == 1
+
+    pins.first
+  end
+
+  def read_ci(dir, commit)
+    tree = commit
+    *parents, name = CI_FILE.split("/")
+    parents.each do |segment|
+      entry = tree_entries(dir, tree).find { |e| e[:name] == segment }
+      raise NotApplicable, "ci.yml が無い" if entry.nil? || entry[:type] != "tree"
+
+      tree = entry[:oid]
+    end
+    entry = tree_entries(dir, tree).find { |e| e[:name] == name }
+    raise NotApplicable, "ci.yml が無い" if entry.nil?
+    unless entry[:type] == "blob" && REGULAR_MODES.include?(entry[:mode])
+      raise Unavailable, "ci.yml が通常の file でない"
+    end
+    raise Unavailable, "ci.yml が大きすぎる" if entry[:size] > MAX_CI_BYTES
+
+    git(dir, "cat-file", "blob", entry[:oid]).force_encoding(Encoding::UTF_8)
+  end
+
+  # steps の uses のうち、部品を呼ぶものを書かれたまま返す。前後の空白は候補の判定でだけ無視し、形の検査で落とす。
+  def component_calls(content)
+    doc = load_yaml(content)
+    jobs = doc.is_a?(Hash) ? doc["jobs"] : nil
+    raise UnreadableError unless jobs.is_a?(Hash) && !jobs.empty?
+
+    lists = jobs.values.map do |job|
+      raise UnreadableError unless job.is_a?(Hash)
+
+      steps = job["steps"]
+      raise UnreadableError unless steps.nil? || steps.is_a?(Array)
+
+      steps
+    end
+    # alias で同じ list を何度も指せるので、同じ実体は 1 回だけ見る。
+    lists.compact.uniq(&:object_id).flat_map do |steps|
+      steps.map do |step|
+        raise UnreadableError unless step.is_a?(Hash)
+        next unless step.key?("uses")
+
+        uses = step["uses"]
+        raise UnreadableError unless uses.is_a?(String)
+
+        uses if uses.strip.match?(/\A#{CALL_PREFIX}/)
+      end.compact
+    end
+  end
+
+  # personal-ci-check の load_yaml と同じ読み方 (文書は 1 つ、明示の tag・merge key・key の重なり・深い入れ子は読まない。
+  # anchor と alias は許す)。
+  def load_yaml(content)
+    raise UnreadableError unless content.valid_encoding?
+
+    Psych::Parser.new(DepthGuard.new).parse(content)
+    documents = Psych.parse_stream(content).children
+    raise UnreadableError unless documents.size == 1
+
+    root = documents.first.root
+    check_ast!(root)
+    doc = if Psych::VERSION.split(".").first.to_i >= 4
+            YAML.safe_load(content, permitted_classes: [Date, Time], aliases: true)
+          else
+            YAML.safe_load(content, [Date, Time], [], true)
+          end
+    check_keys!(root, doc)
+    doc
+  rescue Psych::Exception, ArgumentError
+    raise UnreadableError
+  end
+
+  def check_ast!(root)
+    stack = [root]
+    until stack.empty?
+      node = stack.pop
+      raise UnreadableError if node.respond_to?(:tag) && node.tag
+
+      if node.is_a?(Psych::Nodes::Mapping)
+        node.children.each_slice(2) do |key, _child|
+          raise UnreadableError if !key.is_a?(Psych::Nodes::Scalar) || key.value == "<<"
+        end
+      end
+      node.children&.each { |child| stack.push(child) }
+    end
+  end
+
+  def check_keys!(node, value)
+    case node
+    when Psych::Nodes::Mapping
+      pairs = node.children.each_slice(2).to_a
+      raise UnreadableError unless pairs.map { |key, _child| key.value }.uniq.size == pairs.size
+      raise UnreadableError unless value.is_a?(Hash) && value.size == pairs.size
+
+      values = value.values
+      pairs.each_with_index { |(_key, child), i| check_keys!(child, values[i]) }
+    when Psych::Nodes::Sequence
+      raise UnreadableError unless value.is_a?(Array) && value.size == node.children.size
+
+      node.children.each_with_index { |child, i| check_keys!(child, value[i]) }
+    end
+  end
+
+  # pin を指す版の tag のうち、一番新しいもの。一覧は最後の page まで読む。commit.sha は、注釈つき tag でも、たどった先の
+  # commit を返す。
+  def version_of(api, pin)
+    what = "版の tag の一覧を読めない"
+    matched = []
+    (1..MAX_TAG_PAGES + 1).each do |page|
+      raise Unavailable, "#{what} (page の上限)" if page > MAX_TAG_PAGES
+
+      tags = api.json("repos/#{CATALOG_REPO}/tags?per_page=#{PER_PAGE}&page=#{page}", what)
+      raise Unavailable, "#{what} (応答の形)" unless tags.is_a?(Array) && tags.size <= PER_PAGE
+
+      tags.each do |tag|
+        sha = tag.is_a?(Hash) && tag["commit"].is_a?(Hash) ? tag["commit"]["sha"] : nil
+        unless sha.is_a?(String) && sha.match?(SHA_RE) && tag["name"].is_a?(String)
+          raise Unavailable, "#{what} (応答の形)"
+        end
+
+        version = VERSION_RE.match(tag["name"])
+        matched << [version.captures.map(&:to_i), tag["name"]] if version && sha == pin
+      end
+      break if tags.size < PER_PAGE
+    end
+    raise Unavailable, "pin に当たる版の tag が無い" if matched.empty?
+
+    matched.max.last
+  end
+
+  # ---- 文書 ----------------------------------------------------------------------------------------
+
+  # 採用した版の README と品質の要求を、{name:, sha:, content:} の配列で返す。1 つでも欠ければ Unavailable。
+  def fetch_documents(api, commit)
+    selected = select_documents(read_tree(api, commit))
+    selected.map do |entry|
+      { name: File.basename(entry["path"]), sha: entry["sha"], content: read_document(api, entry) }
+    end
+  end
+
+  def read_tree(api, commit)
+    what = "採用した版の file の一覧を読めない"
+    tree = api.json("repos/#{CATALOG_REPO}/git/trees/#{commit}?recursive=1", what)
+    unless tree.is_a?(Hash) && tree["tree"].is_a?(Array) && tree["truncated"] == false
+      raise Unavailable, "#{what} (応答の形か、途中で切れている)"
+    end
+
+    paths = {}
+    tree["tree"].each do |e|
+      ok = e.is_a?(Hash) && e["path"].is_a?(String) && TREE_TYPES.include?(e["type"]) &&
+           e["sha"].is_a?(String) && e["sha"].match?(SHA_RE) && !paths.key?(e["path"])
+      raise Unavailable, "#{what} (応答の形か、途中で切れている)" unless ok
+
+      paths[e["path"]] = true
+    end
+    tree["tree"]
+  end
+
+  def select_documents(entries)
+    direct = entries.select { |e| File.dirname(e["path"]) == REQUIREMENTS_DIR }
+    readme = direct.find { |e| File.basename(e["path"]) == README }
+    requirements = direct.select { |e| File.basename(e["path"]).match?(CANDIDATE_RE) }
+    if readme.nil? || requirements.empty? || requirements.size > MAX_REQUIREMENTS
+      raise Unavailable, "採用した版の要求の文書がそろっていない"
+    end
+
+    selected = [readme] + requirements.sort_by { |e| e["path"] }
+    ok = selected.all? do |e|
+      name = File.basename(e["path"])
+      e["type"] == "blob" && REGULAR_MODES.include?(e["mode"]) && e["size"].is_a?(Integer) &&
+        e["size"].between?(1, MAX_DOC_BYTES) && (name == README || name.match?(REQUIREMENT_RE))
+    end
+    unless ok && selected.sum { |e| e["size"] } <= MAX_TOTAL_BYTES
+      raise Unavailable, "採用した版の要求の文書の、名前か種類か大きさが決まりの外"
+    end
+
+    selected
+  end
+
+  def read_document(api, entry)
+    what = "採用した版の要求の文書を読めない"
+    blob = api.json("repos/#{CATALOG_REPO}/git/blobs/#{entry['sha']}", what)
+    unless blob.is_a?(Hash) && blob["encoding"] == "base64" && blob["content"].is_a?(String)
+      raise Unavailable, "#{what} (応答の形)"
+    end
+
+    content = begin
+      blob["content"].delete("\n").unpack1("m0")
+    rescue ArgumentError
+      raise Unavailable, "#{what} (応答の形)"
+    end
+    # 大きさを含む git の blob の hash が tree の値と同じなら、その版の file そのもの。
+    unless content.bytesize == entry["size"] &&
+           Digest::SHA1.hexdigest("blob #{content.bytesize}\0".b + content) == entry["sha"]
+      raise Unavailable, "#{what} (hash が違う)"
+    end
+    raise Unavailable, "#{what} (UTF-8 でない)" unless content.dup.force_encoding(Encoding::UTF_8).valid_encoding?
+
+    content
+  end
+
+  # ---- git -----------------------------------------------------------------------------------------
+
+  # `--full-tree`: subdirectory で起動しても、tree の直下を出させる。
+  def tree_entries(dir, treeish)
+    git(dir, "ls-tree", "--full-tree", "-z", "-l", "--end-of-options", treeish).split("\0").map do |raw|
+      m = TREE_ENTRY_RE.match(raw)
+      raise RunError, "git ls-tree の出力を解釈できません" if m.nil?
+
+      { mode: m[1], type: m[2], oid: m[3], size: m[4] == "-" ? nil : m[4].to_i, name: m[5] }
+    end
+  end
+
+  # `--no-lazy-fetch` と `--no-replace-objects` は personal-ci-check と同じ理由 (network に触れず、HEAD の実体を読む)。
+  def git(dir, *args)
+    out, _err, status = Open3.capture3("git", "--no-lazy-fetch", "--no-replace-objects", *args, chdir: dir, binmode: true)
+    unless status.success?
+      raise RunError, "git #{args.first} が失敗しました (今の directory が作業ツリーのある git repo で、HEAD に commit があるか確かめてください)"
+    end
+
+    out
+  rescue SystemCallError => e
+    raise RunError, "git を起動できません (#{e.class})"
+  end
+end
+
+exit CatalogRequirements.main(ARGV) if $PROGRAM_NAME == __FILE__
