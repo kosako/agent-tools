@@ -19,7 +19,8 @@
 # - 2: usage / --out の不正 / repo を選ぶ git の環境変数を継承している / repo や HEAD を読めない / --out か stdout に
 #   書けない / 想定外の失敗。
 # - 3: not_applicable。部品を呼んでいない。
-# 0・1・3 では stdout に JSON を 1 つ出す。2 では stdout に何も出さず、stderr に 1 行 (usage の誤りは usage も同じ行に) を出す。
+# 0・1・3 では stdout に JSON を 1 つ出す。2 では stderr に 1 行 (usage の誤りは usage も同じ行に) を出し、stdout には
+# 何も出さない。ただし stdout への書き込みの途中で失敗したときは、書いた分が残りうる (exit 2 の stdout は使わない)。
 # stdout に書けなかったときは、作った --out を消してから exit 2 にする。
 
 require "date"
@@ -154,9 +155,9 @@ module CatalogRequirements
       Process.clock_gettime(Process::CLOCK_MONOTONIC)
     end
 
-    # 上限は、pipe を読む間と、gh の本体の終わりを待つ間の両方で、毎回の確かめの最初に見る (reader が上限で読むのを
-    # やめて終わっても、group の子が残っていれば止める)。起動した後に例外が出たときも、回収していない gh と group を
-    # 止めて回収する。
+    # 上限は、pipe を読む間と、gh の本体の終わりを待つ間の両方で見る。reader が上限で読むのをやめて終わっても、回収の前に
+    # 見るので、group の子が残っていれば止める。起動した後に例外が出たときも、回収していない gh と group を止めて回収する。
+    # 全部の reader が終わり、上限に当たらず、gh が終わって回収できたら、期限の直後でも結果を使う (読み終えているため)。
     def run_gh(args, what)
       out_r, out_w = IO.pipe
       err_r, err_w = IO.pipe
@@ -173,15 +174,22 @@ module CatalogRequirements
       err_w.close
       readers << reader(out_r)
       readers << reader(err_r)
+      # reader の生死を先に見てから上限を確かめる。全部の reader が終わっていれば、:over はもう変わらないので、この確かめで
+      # 決まる (確かめの後に上限を超えて終わった reader を見落とさない)。
       loop do
+        done = readers.none?(&:alive?)
         stop_at_limit(readers, what)
-        break unless readers.any?(&:alive?)
+        break if done
 
         sleep 0.02
       end
+      # 回収 (wait2) の前には、毎回上限を確かめる。回収した後の PID には signal を送らない。
       status = nil
-      until (status = Process.wait2(@live, Process::WNOHANG)&.last)
+      loop do
         stop_at_limit(readers, what)
+        status = Process.wait2(@live, Process::WNOHANG)&.last
+        break if status
+
         sleep 0.02
       end
       @live = nil
@@ -285,8 +293,12 @@ module CatalogRequirements
       raise RunError, "#{inherited.join(' / ')} を継承しているので、今の directory の repo を確かめられません (外して実行してください)"
     end
 
-    report, code, created = run(Dir.pwd, argv[1])
-    emit(report, created)
+    report, code, pending = run(Dir.pwd, argv[1])
+    if pending
+      write_out(pending, report) { emit(report) }
+    else
+      emit(report)
+    end
     code
   rescue UsageError => e
     $stderr.puts "#{NAME}: #{e.message}。#{usage}"
@@ -300,21 +312,21 @@ module CatalogRequirements
     EXIT_ERROR
   end
 
-  # stdout に JSON を書く。書けなければ (読み手が pipe を閉じた、など)、この実行で作った --out を消して exit 2 にする。
-  # syswrite で書くので、終了の時に残りを flush して失敗することは無い。Ruby 3.x の stdout の EPIPE も、rescue すれば
-  # signal の終了にならない (例外の SIGPIPE の印は、捕まえずに終わったときだけ使われる)。
-  def emit(report, created)
+  # stdout に JSON を書く。書けなければ (読み手が pipe を閉じた、など) RunError にする。--out を作った実行では、write_out が
+  # --out の親の中でこれを呼び、失敗したら作った --out を消す。syswrite で書くので、終了の時に残りを flush して失敗する
+  # ことは無い。Ruby 3.x の stdout の EPIPE も、rescue すれば signal の終了にならない (例外の SIGPIPE の印は、捕まえずに
+  # 終わったときだけ使われる)。途中まで書いた後に失敗したときは、書いた分は取り消せない (exit 2 の stdout は使わない)。
+  def emit(report)
     data = "#{JSON.pretty_generate(report)}\n".b
     until data.empty?
       written = $stdout.syswrite(data)
       data = data.byteslice(written..-1)
     end
   rescue SystemCallError, IOError => e
-    remove_created(created) if created
     raise RunError, "stdout に書けません (#{e.class})"
   end
-
-  # [report, exit, 作った --out の印 (exit 0 のときだけ)] を返す。
+  
+  # [report, exit, 書く物 (exit 0 のときだけ。write_out に渡す)] を返す。
   def run(dir, out)
     commit = git(dir, "rev-parse", "--verify", "--end-of-options", "HEAD^{commit}").strip
     target = check_out!(dir, out)
@@ -332,8 +344,7 @@ module CatalogRequirements
 
     files = docs.map { |d| { "name" => d[:name], "sha" => d[:sha], "size" => d[:content].bytesize } }
     ready = report("ready", nil, catalog, files)
-    created = write_out(target, docs, ready)
-    [ready, EXIT_READY, created]
+    [ready, EXIT_READY, { target: target, docs: docs }]
   end
 
   def report(status, reason, catalog, files)
@@ -342,9 +353,9 @@ module CatalogRequirements
 
   # ---- --out ---------------------------------------------------------------------------------------
 
-  # 書く先。parent は親の directory の実体の path、stat はその実体 (検査した時の dev と ino)、name は --out の最後の名前、
-  # roots は repo の作業ツリーと git の directory の実体の path。
-  Target = Struct.new(:parent, :stat, :name, :roots)
+  # 書く先。given は渡された --out の親の path (書くときはここから入る)、stat は検査した時の親の実体 (dev と ino)、name は
+  # --out の最後の名前、roots は repo の作業ツリーと git の directory の実体の path。
+  Target = Struct.new(:given, :stat, :name, :roots)
 
   # --out の形を確かめ、書く先を返す。
   def check_out!(dir, out)
@@ -364,7 +375,7 @@ module CatalogRequirements
     end
     raise UsageError, "--out は repo の外に置いてください" if roots.any? { |root| inside?(parent, root) }
 
-    Target.new(parent, File.stat(parent), File.basename(out), roots)
+    Target.new(File.dirname(out), File.stat(parent), File.basename(out), roots)
   end
 
   def entry?(path)
@@ -386,62 +397,108 @@ module CatalogRequirements
     end
   end
 
-  # 親の directory に入り (chdir)、検査した実体と同じで、repo の外にあることを確かめ直してから、その中で相対の名前で書く。
-  # 入った後は path ではなく directory そのものを使うので、API を待つ間に親の path が差し替えられても、差し替え先には
-  # 書かない。一時の directory に文書をそろえ、--out の名前を mkdir で先に取ってから (もうあれば止める。空の directory も
-  # 置き換えない)、一時の directory をその名前へ rename する。途中で失敗したら、一時の directory と、取った名前 (空の
-  # まま) を消す。返すのは、作った directory の印 (stdout に書けなかったときに消すため)。
-  # 守らないこと: 実行中に、同じ user の process が親の directory そのものを repo の中へ動かす、取った名前を消して別の
-  # directory を置く。
-  def write_out(target, docs, manifest)
-    Dir.chdir(target.parent) do
+  # --out を書き、stdout に結果を出す (block)。前提: 実行の間、ほかの process が --out の親の directory と --out の名前を
+  # 変えない。前提の外の変更のうち、次は見つけて止める: 親の path が検査の後に別の directory を指すようになった (symlink の
+  # 張り替えを含む)、親が repo の中へ動いた、書く前に --out の名前が現れた。
+  #
+  # 渡された親の path から 1 回だけ入り (chdir)、検査した実体と同じで、repo の外にあることを確かめ直す。その後の、書き込み、
+  # 名前の取得、rename、stdout への出力、失敗したときの後片付けは、すべてその中で相対の名前で行う (path から入り直さない)。
+  # 文書は一時の directory にそろえ、--out の名前を mkdir (0700) で先に取ってから (もうあれば止める。空の directory も置き
+  # 換えない)、一時の directory をその名前へ rename する。
+  #
+  # | 物 | 作る所 | 消す所 |
+  # | 一時の directory | mktmpdir | rename で --out になる。それより前に失敗したら消す |
+  # | 取った名前 (空の directory) | mkdir が返った時 | rename で一時の directory に置き換わる。それより前に失敗したら、同じ
+  # |   |   | 実体 (控えを取れなければ directory) で空のときだけ消す |
+  # | --out | rename が返った時 | stdout に書けなければ、rename の前に控えた一時の directory の実体と同じときだけ消す |
+  #
+  # 後片付けは best effort で、消せなかった物は stderr の 1 行に書く。
+  def write_out(pending, manifest, &block)
+    target = pending[:target]
+    Dir.chdir(target.given) do
       raise RunError, "--out の親が途中で変わりました" unless same_file?(File.stat("."), target.stat)
       raise RunError, "--out は repo の外に置いてください" if target.roots.any? { |root| inside?(File.realpath("."), root) }
 
-      tmp = nil
-      claimed = nil
-      begin
-        tmp = Dir.mktmpdir(".#{NAME}-", ".")
-        docs.each { |d| File.binwrite(File.join(tmp, d[:name]), d[:content]) }
-        File.write(File.join(tmp, MANIFEST), "#{JSON.pretty_generate(manifest)}\n")
-        begin
-          Dir.mkdir(target.name)
-        rescue Errno::EEXIST
-          raise RunError, "--out が途中で現れました"
-        end
-        claimed = File.lstat(target.name)
-        File.rename(tmp, target.name)
-        tmp = nil
-        claimed = nil
-        { target: target, stat: File.lstat(target.name) }
-      rescue SystemCallError => e
-        raise RunError, "--out に書けません (#{e.class})"
-      ensure
-        FileUtils.rm_rf(tmp) if tmp
-        release(target.name, claimed) if claimed
-      end
+      publish(target.name, pending[:docs], manifest, &block)
     end
   rescue SystemCallError => e # 親に入れない (途中で消された、など)
     raise RunError, "--out に書けません (#{e.class})"
   end
 
-  # 取った名前が、まだ自分の作った空の directory なら消す。
-  def release(name, claimed)
-    Dir.rmdir(name) if same_file?(File.lstat(name), claimed)
-  rescue SystemCallError
-    nil
+  # 今の directory (--out の親) の中で、name に文書を置いてから block を呼ぶ。
+  def publish(name, docs, manifest)
+    tmp = nil
+    claimed = false
+    claimed_stat = nil
+    begin
+      tmp = Dir.mktmpdir(".#{NAME}-", ".")
+      docs.each { |d| File.binwrite(File.join(tmp, d[:name]), d[:content]) }
+      File.write(File.join(tmp, MANIFEST), "#{JSON.pretty_generate(manifest)}\n")
+      published = File.lstat(tmp) # rename の後も同じ実体
+      begin
+        Dir.mkdir(name, 0o700)
+      rescue Errno::EEXIST
+        raise RunError, "--out が途中で現れました"
+      end
+      claimed = true
+      claimed_stat = File.lstat(name)
+      File.rename(tmp, name)
+      tmp = nil
+      claimed = false
+    rescue Exception => e # 中断でも後片付けをする
+      left = []
+      left << "一時の directory" if tmp && !remove_tree(tmp)
+      left << "取った --out の名前" if claimed && !release(name, claimed_stat)
+      fail_with(e, left, "--out に書けません")
+    end
+
+    begin
+      yield
+    rescue Exception => e # 中断でも後片付けをする
+      left = unpublish(name, published) ? [] : ["作った --out"]
+      fail_with(e, left, "stdout に書けません")
+    end
   end
 
-  # write_out が作った directory を、同じ実体のときだけ消す。
-  def remove_created(created)
-    target = created[:target]
-    Dir.chdir(target.parent) do
-      next unless same_file?(File.stat("."), target.stat) && same_file?(File.lstat(target.name), created[:stat])
+  # 後片付けの後に、例外を投げ直す。RunError と SystemCallError は、消せなかった物を添えた RunError にする。ほかの例外
+  # (中断など) はそのまま投げ直す。
+  def fail_with(error, left, what)
+    raise error unless error.is_a?(RunError) || error.is_a?(SystemCallError)
 
-      FileUtils.rm_rf(target.name)
-    end
+    message = error.is_a?(RunError) ? error.message : "#{what} (#{error.class})"
+    message += "。#{left.join('、')}を消せませんでした" unless left.empty?
+    raise RunError, message
+  end
+
+  # 一時の directory を消す。消えたら true。
+  def remove_tree(path)
+    FileUtils.rm_rf(path)
+    !File.exist?(path) && !File.symlink?(path)
+  end
+
+  # 取った名前が、まだ自分の作った空の directory なら消す。自分の物が残っていなければ true。実体の控えが無い (mkdir の
+  # 直後の lstat に失敗した) ときは、directory であれば自分の物とみなす (rmdir は空でなければ消さない)。
+  def release(name, stat)
+    current = File.lstat(name)
+    return true unless stat ? same_file?(current, stat) : current.directory?
+
+    Dir.rmdir(name)
+    true
+  rescue Errno::ENOENT
+    true
   rescue SystemCallError
-    nil
+    false
+  end
+
+  # 作った --out を、rename の前に控えた実体と同じときだけ消す。自分の物が残っていなければ true。
+  def unpublish(name, stat)
+    return true unless same_file?(File.lstat(name), stat)
+
+    remove_tree(name)
+  rescue Errno::ENOENT
+    true
+  rescue SystemCallError
+    false
   end
 
   def same_file?(stat, other)

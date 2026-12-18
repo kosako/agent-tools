@@ -16,11 +16,20 @@ personal-catalog-requirements --out <絶対 path の、まだ無い directory>
 `--out` は、親の directory があり、repo の外を指す path にします。repo の作業ツリーと git の directory (linked worktree では共有の
 `.git`) の中は使えません。もうある場所は、空の directory でも使いません。
 
-書くときは、親の directory に入り、検査したときと同じ directory で、repo の外にあることを確かめ直します。その中で一時の
-directory に文書をそろえ、`--out` の名前を先に作って取ってから、一時の directory をその名前へ移します。そのため、API を待つ間に
-親の path が別の場所への symlink に差し替えられても、差し替え先には書きません。実行の途中で別の process が同じ名前の directory を
-作っても、置き換えません。実行中に、同じ user の process が親の directory そのものを repo の中へ動かす場合と、取った名前を消して
-別の directory を置く場合は、守りません。
+実行の間、ほかの process が `--out` の親の directory と `--out` の名前を変えないことを前提にします。前提の外の変更のうち、
+次の 3 つは見つけて止めます。親の path が検査の後に別の directory を指すようになった (symlink の張り替えを含む)、親が repo の中へ
+動いた、書く前に `--out` の名前が現れた、の 3 つです。
+
+書くときは、渡された親の path から 1 回だけ入り、検査したときと同じ directory で、repo の外にあることを確かめ直します。その後の
+書き込み、名前の取得、移動、stdout への出力、失敗したときの後片付けは、すべてその中で行います。文書は一時の directory にそろえ、
+`--out` の名前を先に作って (権限は自分だけ) 取ってから、一時の directory をその名前へ移します。後片付けは best effort で、消せ
+なかった物があれば stderr の行に書きます。
+
+| 物 | 作る所 | 消す所 |
+| --- | --- | --- |
+| 一時の directory | 文書を書く前 | 移すと `--out` になる。それより前に失敗したら消す |
+| 取った名前 (空の directory) | 名前を取った時 | 移すと一時の directory に置き換わる。それより前に失敗したら、取った物と同じで空のときだけ消す |
+| `--out` | 移した時 | stdout に書けなければ、移す前に控えた実体と同じときだけ消す |
 
 ## 採用した版の決め方
 
@@ -77,10 +86,10 @@ stdout は JSON 1 つです。同じものを、置いた directory の `manifes
 | --- | --- | --- |
 | 0 | `ready` | 文書を `--out` に置いた |
 | 1 | `unavailable` | 部品を呼んでいるか、呼んでいる可能性があるが、比べられない。理由は `reason` |
-| 2 | なし | 引数や `--out` の誤り、repo を選ぶ git の環境変数の継承、HEAD を読めない、`--out` か stdout に書けない、想定外の失敗。stdout は空で、理由は stderr の 1 行 |
+| 2 | なし | 引数や `--out` の誤り、repo を選ぶ git の環境変数の継承、HEAD を読めない、`--out` か stdout に書けない、想定外の失敗。理由は stderr の 1 行。stdout は使わない |
 | 3 | `not_applicable` | 部品を呼んでいない |
 
-stdout に書けなかったときは、作った `--out` を消してから exit 2 にします。`reason` は決まった文言だけです。`catalog` は、版が決まるまでに止まったときは `null`、版が決まった後に文書を取れなかったときは
+exit 2 の stdout は空です。ただし stdout への書き込みの途中で失敗したときは、書いた分が残ることがあるので、exit 2 では stdout を使わないでください。stdout に書けなかったときは、作った `--out` を消してから exit 2 にします。`reason` は決まった文言だけです。`catalog` は、版が決まるまでに止まったときは `null`、版が決まった後に文書を取れなかったときは
 版と commit を持ちます。
 
 `reason` は守りの抜け (例: pin が SHA でない) を表すことがあるので、public な場所に写しません。

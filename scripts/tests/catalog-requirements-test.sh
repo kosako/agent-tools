@@ -110,6 +110,17 @@ File.write(File.join(gh_bin, "gh"), <<~'FAKE')
     if route["remove"] # API を待つ間に、親の directory を消す
       Dir.rmdir(route["remove"])
     end
+    if route["repoint"] # API を待つ間に、親の symlink を別の directory へ張り替える
+      link, to = route["repoint"]
+      File.unlink(link)
+      File.symlink(to, link)
+    end
+    if route["quiet_child"] # 自分の stderr を閉じ、どちらの pipe も持たない子を同じ group に残す
+      $stderr.reopen(File::NULL)
+      child = Process.spawn("sleep", route["quiet_child"].to_s, out: File::NULL, err: File::NULL)
+      File.write(File.join(dir, "quiet.pid"), child.to_s)
+      Process.detach(child)
+    end
     # 同じ group の子が pipe を握ったまま残る。close_err なら子は stderr を持たない。orphan_first なら、出力の前に子を
     # 起動して pid を書く (上限を超えた出力で gh が止められる前に、子が必ずいるように)。
     orphan = lambda do
@@ -189,7 +200,7 @@ def run(repo, with: {}, out: nil, env: {}, args: nil, watch: true)
   holder = File.join($tmp, "out#{$out_count}")
   FileUtils.mkdir_p(holder)
   out ||= File.join(holder, "docs")
-  parent = args ? holder : File.dirname(out)
+  parent = args ? holder : File.expand_path(File.dirname(out), repo) # 相対の --out は、子の cwd (repo) が基準
   before = watch && File.directory?(parent) ? Dir.children(parent) : nil
   stdout, stderr, st = Open3.capture3(GH_ENV.merge(env), "ruby", $script, *(args || ["--out", out]), chdir: repo)
   json = JSON.parse(stdout) rescue nil
@@ -479,6 +490,15 @@ check("C16 API を待つ間に親の path が repo に差し替わっても、�
       error?(r, "途中で変わりました") && Dir.children(good).sort == good_before && Dir.children("#{swapdir}.moved").empty?)
 
 tag_json = JSON.generate([tag("v0.1.0", OTHER), tag("v0.2.0", PIN)])
+first_target = File.join($tmp, "link-a")
+second_target = File.join($tmp, "link-b")
+FileUtils.mkdir_p([first_target, second_target])
+parent_link = File.join($tmp, "parent-link")
+File.symlink(first_target, parent_link)
+r = run(good, with: routes.merge(tag_page(1) => { "raw" => tag_json, "repoint" => [parent_link, second_target] }),
+        out: File.join(parent_link, "docs"), watch: false)
+check("C16 親が symlink で、API を待つ間に張り替えられたら、どちらにも書かない",
+      error?(r, "途中で変わりました") && Dir.children(first_target).empty? && Dir.children(second_target).empty?)
 movedir = File.join($tmp, "move")
 FileUtils.mkdir_p(movedir)
 moved = File.join(good, "moved-parent")
@@ -585,10 +605,49 @@ module FailingFile
       Dir.mkdir(to)
       $competitor = File.lstat(to)
     end
+    $claimed_mode = File.lstat(to).mode & 0o777 if $compete && File.directory?(to)
+    result = super
+    $renamed = true
+    result
+  end
+
+  # $lstat_after_mkdir なら、mkdir の直後の 1 回を失敗させる。$lstat_after_rename なら、rename の後の --out の lstat を
+  # 失敗させ続ける。
+  def lstat(name)
+    if $lstat_after_mkdir && $just_made
+      $just_made = false
+      raise Errno::EIO, "test"
+    end
+    raise Errno::EIO, "test" if $lstat_after_rename && $renamed && File.basename(name.to_s) == "docs"
+
     super
   end
 end
 File.singleton_class.prepend(FailingFile)
+
+module MarkMkdir
+  def rmdir(*args)
+    raise Errno::EACCES, "test" if $fail_rmdir
+
+    super
+  end
+
+  def mkdir(*args)
+    result = super
+    $just_made = true if $lstat_after_mkdir && File.basename(args.first.to_s) == "docs" # 取った名前だけ
+    result
+  end
+end
+Dir.singleton_class.prepend(MarkMkdir)
+
+# $check_delay なら、上限を確かめた直後に待つ (確かめと reader の終わりの間の順序を決める)。
+module SlowCheck
+  def stop_at_limit(*args)
+    super
+    sleep $check_delay if $check_delay
+  end
+end
+C::GitHubApi.prepend(SlowCheck)
 
 saved = ENV.to_h.slice("PATH", "FAKE_GH_DIR")
 GH_ENV.each { |k, v| ENV[k] = v unless k == "GH_REPO" }
@@ -637,6 +696,15 @@ begin
   message, took = probe.call({ "raw" => "x" * 101, "orphan" => 30, "orphan_first" => true }, max_bytes: 100, seconds: 6)
   check("C15 開いたままの pipe でも、届いた分で大きさの上限を見る (#{message}, #{took.round(1)}s)", message.include?("大きさの上限") && took < 4)
   check("C15 その gh の子も止める", gone.call(pid_of.call("orphan.pid")))
+  # 確かめの直後に両方の reader が終わり (上限を超えた stdout と、閉じた stderr)、gh も終わる。回収の前に上限を見て、
+  # どちらの pipe も持たない group の子を止める。
+  FileUtils.rm_f(File.join($gh_dir, "quiet.pid"))
+  $check_delay = 0.3
+  message, took = probe.call({ "raw" => "x" * 101, "quiet_child" => 30 }, max_bytes: 100, seconds: 20)
+  $check_delay = nil
+  check("C15 確かめの後に reader が上限を超えて終わっても、回収の前に止める (#{message}, #{took.round(1)}s)",
+        message.include?("大きさの上限"))
+  check("C15 pipe を持たない group の子も止める", gone.call(pid_of.call("quiet.pid")))
   # gh を起動した後に reader の thread を作れなくても、gh と group を止めて回収する。
   $thread_countdown = 2
   message, = probe.call({ "raw" => "{}", "sleep" => 30 })
@@ -651,36 +719,75 @@ begin
   end
   check("C15 呼び出しの数の上限", message.to_s.include?("呼び出しの上限") && api.calls == C::MAX_API_CALLS)
 
-  # run を同じ process で呼び、書き込みの途中の失敗と、rename の直前の競合を作る。
-  in_process = lambda do |label|
+  # main を同じ process で呼び、書き込みの途中の失敗、rename の直前の競合、lstat の失敗、stdout の失敗を作る。
+  # 返すのは [exit (想定外の例外なら文字列), stderr, --out の親, --out]。
+  in_process = lambda do |label, stdout = StringIO.new|
     File.write(File.join($gh_dir, "routes.json"), JSON.generate(routes))
     holder = File.join($tmp, "in-process-#{label}")
     FileUtils.mkdir_p(holder)
     out = File.join(holder, "docs")
-    result = begin
-      C.run(good, out)
+    err = StringIO.new
+    saved_out, saved_err = $stdout, $stderr
+    code = begin
+      $stdout, $stderr = stdout, err
+      Dir.chdir(good) { C.main(["--out", out]) }
     rescue Exception => e # 想定外の例外も、check の失敗として記録する
-      e
+      "例外 #{e.class}"
+    ensure
+      $stdout, $stderr = saved_out, saved_err
     end
-    [result, holder, out]
+    [code, err.string, holder, out]
   end
+  complete = ->(dir) { File.directory?(dir) && Dir.children(dir).sort == (WANT + ["manifest.json"]).sort }
   $fail_write = true
-  result, holder, = in_process.call("write")
+  code, err, holder, = in_process.call("write")
   $fail_write = false
-  check("C15 文書を書く途中の失敗では、何も残さない",
-        result.is_a?(C::RunError) && result.message.include?("書けません") && Dir.children(holder).empty?)
+  check("C15 文書を書く途中の失敗では、何も残さない (#{code})", code == 2 && err.include?("書けません") && Dir.children(holder).empty?)
   $fail_rename = true
-  result, holder, = in_process.call("rename")
+  code, err, holder, = in_process.call("rename")
   $fail_rename = false
-  check("C15 rename の失敗では、一時の directory も取った名前も残さない",
-        result.is_a?(C::RunError) && result.message.include?("書けません") && Dir.children(holder).empty?)
+  check("C15 rename の失敗では、一時の directory も取った名前も残さない (#{code})",
+        code == 2 && err.include?("書けません") && Dir.children(holder).empty?)
+  # 後片付けにも失敗したら (rmdir を失敗させるので、一時の directory も取った名前も残る)、消せなかった物を stderr の 1 行に書く。
+  $fail_rename = true
+  $fail_rmdir = true
+  code, err, holder, = in_process.call("cleanup")
+  $fail_rename = false
+  $fail_rmdir = false
+  check("C15 後片付けに失敗したら、消せなかった物を書く (#{code})",
+        code == 2 && err.lines.size == 1 && err.include?("一時の directory、取った --out の名前を消せませんでした") &&
+          Dir.children(holder).include?("docs") && Dir.children(holder).size == 2)
   $compete = true
   $competitor = nil
-  result, holder, out = in_process.call("compete")
+  $claimed_mode = nil
+  code, _, holder, out = in_process.call("compete")
   $compete = false
   check("C16 rename の直前に別の process が空の directory を作れない (名前を先に取る)",
-        result.is_a?(Array) && result[1].zero? && $competitor.nil? && Dir.children(holder) == ["docs"] &&
-          Dir.children(out).sort == (WANT + ["manifest.json"]).sort)
+        code.zero? && $competitor.nil? && Dir.children(holder) == ["docs"] && complete.call(out))
+  check("C16 取った名前は自分だけが使える (#{format('%o', $claimed_mode.to_i)})", $claimed_mode == 0o700)
+  $lstat_after_mkdir = true
+  $just_made = false
+  code, err, holder, = in_process.call("lstat-claim")
+  $lstat_after_mkdir = false
+  check("C15 名前を取った直後の lstat が失敗しても、取った名前を残さない (#{code})",
+        code == 2 && err.include?("書けません") && Dir.children(holder).empty?)
+  $lstat_after_rename = true
+  $renamed = false
+  code, _, holder, out = in_process.call("lstat-renamed")
+  $lstat_after_rename = false
+  check("C15 rename の後の lstat に頼らない (#{code})", code.zero? && Dir.children(holder) == ["docs"] && complete.call(out))
+  # stdout に書く直前に、親の directory が repo の外の別の名前へ動く。親の path から入り直さずに、作った --out を消す。
+  breaking = Object.new
+  breaking.define_singleton_method(:write) { |*| raise Errno::EPIPE }
+  breaking.define_singleton_method(:flush) { breaking } # 子を起動する前の flush
+  breaking.define_singleton_method(:syswrite) do |_data|
+    File.rename($breaking_holder, "#{$breaking_holder}.away")
+    raise Errno::EPIPE
+  end
+  $breaking_holder = File.join($tmp, "in-process-stdout")
+  code, err, = in_process.call("stdout", breaking)
+  check("C16 stdout の失敗の前に親が動いても、作った --out を消す (#{code})",
+        code == 2 && err.include?("stdout に書けません") && Dir.children("#{$breaking_holder}.away").empty?)
   ENV["PATH"] = "/nonexistent"
   check("C15 gh が無い", probe.call([]).first.include?("gh を起動できない"))
 ensure
