@@ -38,6 +38,9 @@
 
 今の Claude の session が、run dir の所見 (単位ごとの `result.json`) を読み、上の規則で確かめます。所見が
 多ければ subagent に分けてよく、その brief には上の規則と、data の境界と、値の受け渡しの規則を書きます。
+手順 0c の比較の単位の所見 (`CATALOG.md`。ID がその単位の `U<n>-` で始まるもの) を確かめるときは、自分で読むときも subagent の brief にも、`CATALOG.md` の
+「brief に書くこと」(渡した文書の directory、版と commit、run の日付、比較の単位の番号、当てる範囲、比べ方と所見の書き方の全文) を
+使います。
 結果は `refutation.schema.json` の形で run dir の `refutation.json` に書きます (ID は上の振り直した形)。
 
 ## 検証役が Codex のとき
@@ -58,7 +61,7 @@ script で起動するときは、下の表と brief の規則のうち、次の
 - schema: `--schema` に渡した file を、script が run dir に `schema.json` として写します (自分で copy しません)。
 - brief の制約: read-only、subagent なし、data の境界、値の受け渡し、heredoc なし、network に触れない、local の note を
   読まない、は script が brief の先頭に足します。brief には、入力の file の場所、「判定の規則」の全文、下の `upstream` と
-  GitHub にしか根拠の無い所見の扱い、出力 (入力の所見 1 件につき 1 つの判定) を書きます。
+  GitHub にしか根拠の無い所見の扱い、比較の所見があるときの資料と規則 (下)、出力 (入力の所見 1 件につき 1 つの判定) を書きます。
 
 | 項目 | 監査 (CODEX-LAUNCH.md) | 反証 |
 | --- | --- | --- |
@@ -78,6 +81,9 @@ brief には、`CODEX-LAUNCH.md` の brief の制約 (read-only、subagent な�
 - 根拠が GitHub にしか無い所見 (`ci` の単位の run の記録の所見。evidence が GitHub の run や job の link) は、GitHub に
   触れずに確かめられなければ uncertain にし、推測で confirmed や refuted にしない (uncertain の所見があれば、sweep は
   CI の窓の時刻を進めず、次の run が見直す。`SKILL.md` 手順 8)。
+- 手順 0c の比較の単位の所見 (`CATALOG.md`。ID がその単位の `U<n>-` で始まるもの) が入力にあれば、`CATALOG.md` の「brief に書くこと」の全文 (渡した文書の
+  directory、版と commit、run の日付、比較の単位の番号 (ID の接頭辞 `U<n>-`)、規則をその接頭辞の所見にだけ当てること、data の
+  境界、比べ方と所見の書き方の規則、新しい版や別の版を探さないこと)。
 - 出力: 最終 message は schema に従う JSON だけ。入力の所見 1 件につき 1 つの判定。
 
 ## 結果の取り込み
@@ -103,6 +109,8 @@ brief には、`CODEX-LAUNCH.md` の brief の制約 (read-only、subagent な�
 - 代表の判定を、まとめた所見にも当てる。前の batch の代表にまとめた所見には、その代表の判定を当てる
   (反証し直さない)。ただし、前の代表が refuted か uncertain で、新しい所見に前の根拠に無い根拠があれば、まとめずに
   新しい代表として入力に入れる (新しい根拠を、前の判定で落とさないため)。
+- 手順 0c の比較の単位の所見 (`CATALOG.md`) は、まとめる照合に入れない。ほかの所見の代表にも、ほかの代表にまとめる側にもせず、
+  それぞれを自分の代表として 1 件ずつ入力に入れ、batch の `findings` に ID を書く (`exhaust.merged` には入れない)。
 - 所見が多ければ、1 つの batch を複数の起動に分けてよい (2026-10-05 の run は 1 起動 約 10 件で、3〜5 本を
   並べた)。同時に走る batch は 1 つまでで、batch の中の起動は並べてよい。
 - 記録は、起動ごとに、起動の前に `batches/<k>/<j>/refute-run` に directory を書き、結果を `batches/<k>/<j>/refutation.json`
