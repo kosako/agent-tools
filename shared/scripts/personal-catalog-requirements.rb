@@ -380,7 +380,8 @@ module CatalogRequirements
     raise UsageError, "--out の親が directory ではありません" unless File.directory?(parent)
 
     roots = [git(dir, "rev-parse", "--show-toplevel"), git(dir, "rev-parse", "--git-common-dir")].map do |raw|
-      File.realpath(raw.chomp.force_encoding(Encoding::UTF_8), dir)
+      # git が付けた LF だけを外す (chomp は CR も外すので、名前が CR で終わる作業ツリーを別の path に読み違える)。
+      File.realpath(raw.delete_suffix("\n").force_encoding(Encoding::UTF_8), dir)
     end
     raise UsageError, "--out は repo の外に置いてください" if roots.any? { |root| inside?(parent, root) }
 

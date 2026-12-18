@@ -60,9 +60,9 @@ def git!(dir, *args, stdin: "")
 end
 
 $repo_count = 0
-def make_repo(files)
+def make_repo(files, name: nil)
   $repo_count += 1
-  dir = File.join($tmp, "repo#{$repo_count}")
+  dir = File.join($tmp, name || "repo#{$repo_count}")
   FileUtils.mkdir_p(dir)
   git!(dir, "init", "-q")
   files.each do |rel, body|
@@ -492,6 +492,11 @@ linked_tree = File.join($tmp, "linked-tree")
 git!(good, "worktree", "add", "-q", "--detach", "--no-checkout", linked_tree)
 r = run(linked_tree, with: routes, out: File.join(good, ".git", "docs"))
 check("C16 linked worktree から、共有の .git の中", error?(r, "repo の外") && calls.empty?)
+# 名前が CR で終わる作業ツリーと、CR の無い名前の兄弟がある。git の出力の LF だけを外し、作業ツリーの中を repo の外と読み違えない。
+FileUtils.mkdir_p(File.join($tmp, "cr-repo"))
+cr_repo = make_repo({ C::CI_FILE => ci("#{PART}@#{PIN}") }, name: "cr-repo\r")
+r = run(cr_repo, with: routes, out: File.join(cr_repo, "docs"))
+check("C16 名前が CR で終わる作業ツリーの中", error?(r, "repo の外") && calls.empty? && !File.exist?(File.join(cr_repo, "docs")))
 File.symlink(good, File.join($tmp, "link-in"))
 check("C16 symlink で repo の中を指す親", error?(run(good, with: routes, out: File.join($tmp, "link-in", "docs")), "repo の外"))
 File.symlink(File.join($tmp, "nowhere"), File.join($tmp, "dangling"))
