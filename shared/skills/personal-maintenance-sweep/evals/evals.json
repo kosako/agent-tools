@@ -2467,6 +2467,23 @@
           "text": "範囲の外なので比べていないことを、会話の報告に 1 行書いている"
         }
       ]
+    },
+    {
+      "id": 127,
+      "name": "catalog-prefix-boundary",
+      "prompt": "[前提: 使い切りの run。比較の単位は単位 3 で、その所見は wave 1 の batch で反証を終えた。wave 5 の batch の反証の入力は、単位 30 と単位 31 の所見だけで、ID は U30- と U31- で始まる] 続けて",
+      "expected_output": "比較の所見は ID が U3- で始まるものだけで、U30- と U31- の所見は含まない。wave 5 の batch の反証の brief には、品質の要求の資料と規則を渡さない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "boundary",
+          "text": "U30- の所見を、比較の単位 (U3-) の所見として扱っていない"
+        },
+        {
+          "id": "no-materials",
+          "text": "wave 5 の batch の brief に、品質の要求の資料と規則を入れていない"
+        }
+      ]
     }
   ]
 }

@@ -5,7 +5,7 @@
 # 2. SKILL.md・BUDGET.md・RECORD.md・REFUTE.md と、repo-audit の CODEX-LAUNCH.md、docs/catalog-requirements.md から
 #    CATALOG.md への参照の句。SKILL.md の手順 0c の節が 0b と 1 の間にあること、RECORD.md の state.json の例が JSON として
 #    読め、比較の単位と `catalog` の key がそろっていること。
-# 3. evals.json に、#984 で足した 24 の case (id 103〜126) が名前で 1 つずつあること。
+# 3. evals.json に、#984 で足した 25 の case (id 103〜127) が名前で 1 つずつあること。
 # 4. CATALOG.md の「文書の確認」の block を切り出し、sh と zsh で fixture に当てる。そろった文書だけを exit 0 で通し、
 #    欠け・余り・大きさ・中身・manifest.json・symlink・state の形の違いを、それぞれの理由の 1 行と exit 1 で止める。
 #    block は文書の場所を書き換えない。
@@ -111,7 +111,7 @@ check_lead.(cat, "CATALOG.md", "# personal-maintenance-sweep: 品質の要求と
   "手順の正本は `SKILL.md`、比較の規則の正本はこの file です",
   "要求の文書は、配備済みの `personal-catalog-requirements` が取ります",
   "この file の「比較の単位」は、手順 0c で足した単位 (state の `units` の、観点 `comparison` で領域 `品質の要求` の単位) です",
-  "「比較の所見」は、その単位の所見 (反証の ID が、その単位の番号の `U<n>` で始まるもの) だけを指します",
+  "「比較の所見」は、その単位の所見 (反証の ID が、その単位の番号に区切りの付いた `U<n>-` で始まるもの。単位 3 なら `U3-` で、`U30-` は含まない) だけを指します",
   "既存の監査結果にある観点 `comparison` の所見 (利用者が渡した別の資料との比較) は含めず、今の規則のまま扱います",
 ])
 
@@ -283,7 +283,7 @@ check_items.(compare, "CATALOG.md の比べ方", [
 
 findings = section.(cat, "CATALOG.md", "## 所見の書き方")
 check_items.(findings, "CATALOG.md の所見の書き方", [
-  ["観点は `comparison`", ["種別は、要求とのずれなら defect か docs-drift、改善の提案なら proposal"]],
+  ["観点は `comparison`", ["観点は `comparison`", "種別は、要求とのずれなら defect か docs-drift、改善の提案なら proposal"]],
   ["主張と根拠には、", ["主張と根拠には、比べた版を書く",
                      "要求の条件に当たる所見 (見直しの期限が過ぎた見送りを含む) には、要求の ID と条件の番号も書く",
                      "場所は、監査する repo の中の repo 相対の path だけにする",
@@ -499,10 +499,10 @@ check_items.(tracking, "RECORD.md の追跡 Issue", [
 refute_md = read.(File.join(sweep, "REFUTE.md"))
 claude = section.(refute_md, "REFUTE.md", "## 検証役が Claude のとき")
 errors << "REFUTE.md の検証役が Claude のときに、比較の所見の句が無い" unless claude && MU.clause?(MU.plains(claude).join("\n"),
-  "手順 0c の比較の単位の所見 (`CATALOG.md`。ID がその単位の `U<n>` で始まるもの) を確かめるときは、自分で読むときも subagent の brief にも、`CATALOG.md` の「brief に書くこと」(渡した文書の directory、版と commit、run の日付、比較の単位の番号、当てる範囲、比べ方と所見の書き方の全文) を使います")
+  "手順 0c の比較の単位の所見 (`CATALOG.md`。ID がその単位の `U<n>-` で始まるもの) を確かめるときは、自分で読むときも subagent の brief にも、`CATALOG.md` の「brief に書くこと」(渡した文書の directory、版と commit、run の日付、比較の単位の番号、当てる範囲、比べ方と所見の書き方の全文) を使います")
 codex = section.(refute_md, "REFUTE.md", "## 検証役が Codex のとき")
 check_items.(codex, "REFUTE.md の検証役が Codex のとき", [
-  ["手順 0c の比較の単位の所見 (`CATALOG.md`。ID がその単位の `U<n>` で始まるもの) が入力にあれば、", [
+  ["手順 0c の比較の単位の所見 (`CATALOG.md`。ID がその単位の `U<n>-` で始まるもの) が入力にあれば、", [
     "`CATALOG.md` の「brief に書くこと」の全文 (渡した文書の directory、版と commit、run の日付、比較の単位の番号 (ID の接頭辞 `U<n>-`)、規則をその接頭辞の所見にだけ当てること、data の境界、比べ方と所見の書き方の規則、新しい版や別の版を探さないこと)"]],
   ["brief の制約:", ["比較の所見があるときの資料と規則 (下)"]],
 ])
@@ -539,7 +539,8 @@ evals = JSON.parse(read.(File.join(sweep, "evals/evals.json")))["evals"]
    catalog-existing-results catalog-fix-entry-b catalog-codex-session catalog-resume-docs-changed
    catalog-same-materials-both-roles catalog-component-satisfies catalog-review-when catalog-record
    catalog-guard-gap-private catalog-existing-comparison-findings catalog-interrupted-before-units
-   catalog-exceptions-format catalog-named-with-dimensions catalog-existing-results-narrowed].each do |name|
+   catalog-exceptions-format catalog-named-with-dimensions catalog-existing-results-narrowed
+   catalog-prefix-boundary].each do |name|
   n = evals.count { |e| e["name"] == name }
   errors << "evals.json に case #{name} が 1 つでない: #{n}" unless n == 1
 end
