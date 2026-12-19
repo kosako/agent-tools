@@ -204,53 +204,90 @@ module CiCheck
     # gh は自分の process group で起動し、出力の pipe の読み終わりと、gh の本体の終わりの両方を期限で見る (gh が
     # 起動した子が pipe を握っていれば、本体が終わっても pipe は閉じない)。gh を回収 (wait) するのは pipe を読み終えた
     # 後だけにする。回収するまで gh の PID と process group の id は再利用されないので、期限を過ぎて abandon が送る
-    # signal の先は、必ずこの gh とその group になる (回収済みの PID に signal を送らない)。
+    # signal の先は、必ずこの gh とその group になる (回収済みの PID に signal を送らない)。起動した後に例外が出たとき
+    # (reader の thread を作れない、割り込まれた、など) も、回収していない gh と group を止めて回収する (#987)。
     def run_gh(args)
       out_r, out_w = IO.pipe
       err_r, err_w = IO.pipe
-      pid = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
-                                                                  pgroup: true)
+      @live = nil # 起動して、まだ回収していない gh の PID
+      readers = []
+      # 起動と PID の記録の間で割り込まれると、起動した gh を見失うので、その間は thread の割り込みを保留する (best effort)。
+      Thread.handle_interrupt(Object => :never) do
+        @live = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
+                                                                      pgroup: true)
+      end
       out_w.close
       err_w.close
-      readers = [Thread.new { out_r.read }, Thread.new { err_r.read }]
-      readers.each { |reader| reader.report_on_exception = false }
+      readers << reader(out_r)
+      readers << reader(err_r)
       while readers.any?(&:alive?)
-        abandon(pid, readers) if Time.now >= @deadline
+        abandon(readers) if Time.now >= @deadline
         sleep 0.05
       end
+      # 回収 (wait2) と @live を消すことの間は割り込みを保留し、回収した PID に signal を送らない (best effort)。
       status = nil
-      until (status = Process.wait2(pid, Process::WNOHANG)&.last)
-        abandon(pid, readers) if Time.now >= @deadline
+      loop do
+        Thread.handle_interrupt(Object => :never) do
+          status = Process.wait2(@live, Process::WNOHANG)&.last
+          @live = nil if status
+        end
+        break if status
+
+        abandon(readers) if Time.now >= @deadline
         sleep 0.05
       end
       [readers[0].value, status]
     rescue SystemCallError
       raise EventError, "gh を起動できない"
     ensure
-      [out_r, err_r].each { |io| io&.close unless io&.closed? }
+      begin
+        stop(readers) if @live
+      ensure
+        [out_r, out_w, err_r, err_w].each { |io| io&.close unless io&.closed? }
+      end
     end
 
-    # 期限を過ぎた: まだ回収していない gh の本体と group を止めてから回収し、pipe の EOF (子の終わり) を待たずに reader
-    # の thread を止めて回収して、EventError にする。gh の group から別の group に移った子が pipe を握っていても、ここで
-    # 待ち続けない (その子は止められない)。
-    def abandon(pid, readers)
-      [-pid, pid].each do |target|
-        Process.kill("KILL", target)
-      rescue Errno::ESRCH, Errno::EPERM
-        # 止めるものが無い。未回収の gh が自分で終わって zombie になり、group にほかの子がいないと、macOS は group への
-        # kill に EPERM を返す (group は自分の gh のもの)。
-        nil
-      end
-      Process.wait(pid)
-      readers.each do |reader|
-        reader.kill unless reader.join(READER_GRACE_SECONDS)
-        begin
-          reader.join
-        rescue StandardError
-          nil # 読みかけで止めた thread の例外は使わない
+    # pipe を読み切る thread。
+    def reader(io)
+      thread = Thread.new { io.read }
+      thread.report_on_exception = false
+      thread
+    end
+
+    # 期限を過ぎた: gh と group を止めて回収し、EventError にする。
+    def abandon(readers)
+      stop(readers)
+      raise EventError, "時間が上限の #{MAX_API_SECONDS} 秒を超える"
+    end
+
+    # まだ回収していない gh の本体と group を止めてから回収し、pipe の EOF (子の終わり) を待たずに reader の thread を
+    # 止めて回収する。gh の group から別の group に移った子が pipe を握っていても、ここで待ち続けない (その子は止められ
+    # ない)。signal を送るのは、回収する前の PID (@live) だけ。回収したら @live を消すので、同じ PID に 2 回は送らない。
+    def stop(readers)
+      Thread.handle_interrupt(Object => :never) do # 止めて回収し @live を消すまでは、割り込みを保留する
+        pid = @live
+        if pid
+          [-pid, pid].each do |target|
+            Process.kill("KILL", target)
+          rescue Errno::ESRCH, Errno::EPERM
+            # 止めるものが無い。未回収の gh が自分で終わって zombie になり、group にほかの子がいないと、macOS は group
+            # への kill に EPERM を返す (group は自分の gh のもの)。
+            nil
+          end
+          begin
+            Process.wait(pid)
+          rescue Errno::ECHILD
+            nil
+          end
+          @live = nil
         end
       end
-      raise EventError, "時間が上限の #{MAX_API_SECONDS} 秒を超える"
+      readers.each do |thread|
+        thread.kill unless thread.join(READER_GRACE_SECONDS)
+        thread.join
+      rescue StandardError
+        nil # 読みかけで止めた thread や、読む途中で失敗した thread の例外は使わない
+      end
     end
   end
 
