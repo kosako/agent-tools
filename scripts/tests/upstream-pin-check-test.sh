@@ -128,10 +128,15 @@ File.write(File.join(gh_bin, "gh"), <<~'FAKE')
       sleep route["close_and_sleep"]
     end
     if route["orphan"]
-      # linger なら、子を残したまま本体も走り続ける (本体の pid も file に残す)。
-      File.write(File.join(dir, "gh.pid"), Process.pid.to_s)
+      # linger なら、子を残したまま本体も走り続ける (本体の pid も file に残す)。pid の file は、一時の名前に書いてから
+      # rename する (file が見えた時点で pid を読めるように)。
+      put = lambda do |name, value|
+        File.write(File.join(dir, "#{name}.tmp"), value)
+        File.rename(File.join(dir, "#{name}.tmp"), File.join(dir, name))
+      end
+      put.call("gh.pid", Process.pid.to_s)
       child = Process.spawn("sleep", route["orphan"].to_s, pgroup: route["detached"] ? true : nil)
-      File.write(File.join(dir, "orphan.pid"), child.to_s)
+      put.call("orphan.pid", child.to_s)
       Process.detach(child)
       sleep route["linger"] if route["linger"]
     end
@@ -391,9 +396,27 @@ begin
     end
   end
   pid_in = ->(name) { File.read(File.join(gh_dir, name)).to_i rescue 0 }
-  # 止まって回収されたか。自分の子は回収するまで zombie で Process.kill(0) が通り、gh の子は init に回収されるまで
-  # 残りうるので、短い期限の中で消えるのを待つ。消えなければ (check が落ちる)、test の後始末として止める。
-  gone = lambda do |pid|
+  # gh (この process の直接の子) が止まって回収されたか。回収は呼び出しの中で済んでいるはずなので、待たずに waitpid で
+  # 見る (ECHILD なら回収済み)。終わっていて未回収なら、ここで回収して失敗にする。走り続けていれば、test の後始末として
+  # 止めて回収する。未回収の子の PID は再利用されないので、別の process に signal を送らない。
+  reaped = lambda do |pid|
+    return false unless pid.to_i.positive? # PID が無い (起動していない) なら、確かめられないので失敗にする
+
+    begin
+      done = Process.wait(pid, Process::WNOHANG)
+    rescue Errno::ECHILD
+      return true
+    end
+    if done.nil?
+      Process.kill("KILL", pid)
+      Process.wait(pid)
+    end
+    false
+  end
+  # gh の子 (この process の孫) が止まったか。init に回収されるまで残りうるので、短い期限の中で消えるのを待つ。消えなくても
+  # signal は送らない (回収された PID が再利用されていると、別の process を止めうるため)。残った子は fixture の sleep の
+  # 上限で終わる。
+  stopped = lambda do |pid|
     return false unless pid.to_i.positive? # PID が無い (起動していない) なら、確かめられないので失敗にする
 
     limit = Time.now + 3
@@ -402,14 +425,8 @@ begin
         Process.kill(0, pid)
         sleep 0.05
       end
-    rescue Errno::ESRCH
+    rescue Errno::ESRCH, Errno::EPERM # EPERM はほかの user の process で、自分が起動した子ではない
       return true
-    end
-    begin
-      Process.kill("KILL", pid)
-      Process.wait(pid, Process::WNOHANG)
-    rescue Errno::ESRCH, Errno::EPERM, Errno::ECHILD
-      nil
     end
     false
   end
@@ -434,19 +451,19 @@ begin
   $thread_wait_for = File.join(gh_dir, "orphan.pid")
   message = fault_call.call({ "orphan" => 30, "linger" => 30, "body" => {} }, 20)
   check("thread error: the ThreadError is raised (#{message})", message == "例外 ThreadError")
-  check("thread error: gh is stopped and reaped", gone.call(pid_in.call("gh.pid")))
-  check("thread error: the child in the group of gh is stopped", gone.call(pid_in.call("orphan.pid")))
+  check("thread error: gh is stopped and reaped", reaped.call(pid_in.call("gh.pid")))
+  check("thread error: the child in the group of gh is stopped", stopped.call(pid_in.call("orphan.pid")))
   # reader の thread が読む途中で失敗しても、期限で止めたときは gh を回収してから決まった失敗 (UpstreamError) にする。
   $fail_pipe_read = true
   message = fault_call.call({ "sleep" => 30, "body" => {} }, 1)
   $fail_pipe_read = false
   check("reader error: the deadline still ends in UpstreamError (#{message})", message.include?("時間が上限"))
-  check("reader error: gh is stopped and reaped", gone.call($spawned))
+  check("reader error: gh is stopped and reaped", reaped.call($spawned))
   # 起動の直後 (PID を覚える前) に割り込まれても、gh を見失わずに止めて回収する (best effort)。
   $interrupt_after = :spawn
   message = fault_call.call({ "sleep" => 30, "body" => {} }, 20)
   check("interrupt after spawn (best effort): Interrupt is raised (#{message})", message == "例外 Interrupt")
-  check("interrupt after spawn (best effort): gh is stopped and reaped", gone.call($spawned))
+  check("interrupt after spawn (best effort): gh is stopped and reaped", reaped.call($spawned))
   # 回収の直後 (PID を消す前) に割り込まれても、回収した PID と group に signal を送らない (best effort)。
   $events = []
   $interrupt_after = :wait2
