@@ -350,6 +350,11 @@ module CodexWorkerRun
       JSON.generate(input)
     end
 
+    # worker の本文を写す転記が personal-packet の入力の上限に収まるか。collect の通常の経路と停止の経路が共通に使う (#1001)。
+    def within_input_limit?(operation, values)
+      worker_update_json(operation, values).bytesize <= WORKER_INPUT_LIMIT
+    end
+
     def update_packet(operation, values)
       out, rc = capture(packet("worker-update", @issue.to_s, "--stdin"), worker_update_json(operation, values))
       # 成功の応答後の読み直しが失敗しても、起動の記録は残す。
@@ -406,10 +411,19 @@ module CodexWorkerRun
         command(git(@clone, "switch", "-c", @branch, "--no-track", "refs/remotes/origin/#{@branch}"), "clone-command")
       else
         command(git(@repo, "fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"), "clone-command")
-        start = command(git(@repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"), "clone-command").chomp
+        main_tip = command(git(@repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"), "clone-command").chomp
         command(git(@clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", "refs/remotes/origin/main"), "clone-command")
-        command(git(@clone, "switch", "-c", @branch, start), "clone-command")
+        command(git(@clone, "switch", "-c", @branch, main_tip), "clone-command")
       end
+      # worker が docs の文体検査に使う比較元 (#990)。check と同じく、main worktree の origin/main との merge-base にする。
+      # clone の origin/main は main worktree の local の main を写すので使わない。既存の branch では fetch し直さず、main worktree が
+      # 最後に fetch した origin/main の objects を clone に取り込む (直線に積んだ branch では、main が進んでも merge-base は動かない)。
+      unless main_tip
+        main_tip = command(git(@repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"), "clone-command").chomp
+        command(git(@clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", "refs/remotes/origin/main"), "clone-command")
+      end
+      @style_base = command(git(@clone, "merge-base", main_tip, "HEAD"), "clone-command").strip
+      stop("clone-command") unless @style_base.match?(/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/)
     end
 
     def ref_exists?(ref)
@@ -824,6 +838,10 @@ module CodexWorkerRun
             role = "orchestrator/claude"
           end
         end
+        # 本文を写す停止も、注記と次の入口を含めた JSON で上限を判定する (#1001)。超えたら本文を写さず、元の停止区分の固定文にする。
+        oversized = role == "worker/codex" &&
+                    !within_input_limit?("stop", { "run" => @run, "role" => role }.merge(transcription(entry, following)))
+        role = "orchestrator/claude" if oversized
         if role == "orchestrator/claude"
           if code == "nonce-mismatch"
             entry = "停止の区分: executor-exit。理由: nonce-mismatch。result.md は転記していない。\n" \
@@ -832,6 +850,11 @@ module CodexWorkerRun
           elsif code == "result-too-large"
             entry = "停止の区分: executor-result。理由: result-too-large。最終 message の転記用 JSON が 64 KiB を超えた。"
             following = "最終 message を確認し、短く書き直す修正 round を記録して再開する。"
+          elsif oversized
+            entry = "停止の区分: #{category}。理由: #{code}。done.txt の exit: #{exit_code.nil? ? '不明' : exit_code}。\n" \
+                    "最終 message の転記用 JSON が 64 KiB を超えたので、result.md は転記していない。\n" \
+                    "退避: wip-status.txt、wip-staged.patch、wip-unstaged.patch、wip-untracked.tar。"
+            following = "停止理由と退避した変更、run dir の result.md を確かめてから、再開を判断する。"
           else
             entry = "停止の区分: #{category}。done.txt の exit: #{exit_code.nil? ? '不明' : exit_code}。\n" \
                     "退避: wip-status.txt、wip-staged.patch、wip-unstaged.patch、wip-untracked.tar。"
@@ -886,7 +909,7 @@ module CodexWorkerRun
         values = { "run" => @run }
         values["role"] = "worker/codex" if question
         values.merge!(transcription(entry, following))
-        stop_executor("result-too-large", 0) if worker_update_json(operation, values).bytesize > WORKER_INPUT_LIMIT
+        stop_executor("result-too-large", 0) unless within_input_limit?(operation, values)
         if question
           update_packet("stop", values)
           @stopped_packet, @retryable, @blocked_at = true, false, "executor-result"
@@ -1298,7 +1321,9 @@ module CodexWorkerRun
         日本語は短い文で書きます。文をダッシュで区切らず、太字の見出しに本文を続ける箇条書きを避けます。
         commit 前に message を ~/.codex/agent-tools/scripts/personal-ja-style-check --title-line --stdin に通します。
         docs と skill の本文 (Markdown) を変えたら、commit 前に clone の root で
-        ~/.codex/agent-tools/scripts/personal-ja-style-check --base "$(git merge-base origin/main HEAD)" にも通します。
+        ~/.codex/agent-tools/scripts/personal-ja-style-check --base #{@style_base} にも通します。
+        この比較元は、公開前の検査と同じく、起動のときの origin/main との merge-base です。
+        clone の origin/main は古いことがあるので、比較元に使いません。
         どちらも、指摘を直すか、そのままにする理由を持ちます。既存の指摘は、その節を書き直すときだけ直します。
 
         ## session の記録

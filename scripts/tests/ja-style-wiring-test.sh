@@ -154,7 +154,7 @@ else
     {
       "避ける型" => "運用 instruction の「日本語の文章」の型 (ダッシュの区切り、太字の見出しの箇条書き、長い文の連続、打ち消しの連続と慣用) を避けて書く。",
       "commit の前に通す" => "commit の前に message を配備済みの `personal-ja-style-check --title-line --stdin` (`~/.codex/agent-tools/scripts/personal-ja-style-check`) に通し、指摘を直すか理由を持つ (指摘だけで gate ではなく、指摘があっても exit 0。#556)。",
-      "docs を --base に通す" => "docs と skill の本文 (Markdown) を変えたら、commit の前に `personal-ja-style-check --base \"$(git merge-base origin/main HEAD)\"` にも通し、変更で増えた指摘を直すか理由を持つ (#925)。",
+      "docs を --base に通す" => "docs と skill の本文 (Markdown) を変えたら、commit の前に `personal-ja-style-check --base <比較元の OID>` にも通し、変更で増えた指摘を直すか理由を持つ (#925)。",
     }.each do |label, phrase|
       errors << "#{worker} の文章の規則の bullet に#{label}の句が無い" unless squash.call(rule).include?(squash.call(phrase))
     end

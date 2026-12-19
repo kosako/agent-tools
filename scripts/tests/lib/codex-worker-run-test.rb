@@ -340,6 +340,37 @@ remote = launch
 assert(git(CLONE, "rev-parse", "HEAD") == remote_tip, "origin branch tip selected")
 assert(git(CLONE, "branch", "--show-current") == "feat/7-test", "origin branch selected")
 
+# worker の docs の文体検査の比較元は、check と同じく main worktree の origin/main との merge-base (#990)。
+# main worktree の local の main を古いまま置き、remote の main だけを進める。clone の origin/main はその local の main を写す。
+style_base = lambda do |run_dir|
+  File.read(File.join(run_dir, "brief.md"))[/personal-ja-style-check --base ([0-9a-f]{40}) にも通します。/, 1]
+end
+File.rename(CLONE, File.join(ROOT, "style-base-previous-clone"))
+git(ORIGIN, "commit", "--allow-empty", "-qm", "advance origin main")
+advanced = git(ORIGIN, "rev-parse", "HEAD")
+assert(git(MAIN, "rev-parse", "refs/heads/main") == BASE, "local main stays behind the remote main")
+reset_packet("branch: feat/7-style\n")
+reset_herdr
+fresh = launch
+assert(git(CLONE, "rev-parse", "HEAD") == advanced, "a new branch starts at the fetched origin main")
+assert(git(CLONE, "merge-base", "origin/main", "HEAD") == BASE, "the clone's origin/main is the stale local main")
+assert(style_base.call(fresh["run_dir"]) == git(MAIN, "merge-base", "refs/remotes/origin/main", git(CLONE, "rev-parse", "HEAD")),
+       "a new branch brief uses the merge-base check uses")
+# 既存の branch を再利用する起動。worker の commit の後に main worktree の origin/main が進み、その objects は clone に無い。
+reset_packet("branch: feat/7-style\nlast_run: #{fresh['run_dir'].to_json}\n")
+File.write(File.join(CLONE, "style.txt"), "worker commit\n")
+git(CLONE, "add", "style.txt")
+git(CLONE, "commit", "-qm", "worker style fixture")
+git(ORIGIN, "commit", "--allow-empty", "-qm", "advance origin main again")
+git(MAIN, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+reset_herdr
+# 再利用の起動は main worktree で network の fetch をしない。main worktree の fetch を失敗させても、比較元を取れる。
+reused = launch(0, { "FAKE_GIT_FAIL" => "fetch", "FAKE_GIT_FAIL_ROOT" => MAIN })
+git(MAIN, "fetch", "-q", "--no-tags", "--", CLONE, "refs/heads/feat/7-style:refs/heads/feat/7-style")
+check_base = git(MAIN, "merge-base", "refs/remotes/origin/main", "refs/heads/feat/7-style")
+assert(check_base == advanced && git(CLONE, "merge-base", "origin/main", "HEAD") == BASE, "the reused clone keeps a stale origin/main")
+assert(style_base.call(reused["run_dir"]) == check_base, "a reused branch brief uses the merge-base check uses")
+
 # packet check の拒否と dependency の欠損。
 git(MAIN, "add", "-f", ".agent-packets/7.md")
 blocked("launch-record", "packet-check")
