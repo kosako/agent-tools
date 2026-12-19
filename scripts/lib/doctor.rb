@@ -81,11 +81,28 @@ module Doctor
 
     def check_runtime
       report("ok", "ruby", "#{RUBY_VERSION} (psych #{Psych::VERSION})")
-      if system("git", "--version", out: File::NULL, err: File::NULL)
-        report("ok", "git", "available")
-      else
+      unless git_succeeds?("--version")
         report("warn", "git", "not available; repo cleanliness cannot be checked")
+        return
       end
+      report("ok", "git", "available")
+      check_git_no_lazy_fetch
+    end
+
+    # 配布 script の一部 (personal-ci-check など) は、git の global option `--no-lazy-fetch` を付けて git を起動する
+    # (#999)。対応しない git は未知の option として exit 129 で止まり、script は固定の message で失敗する。何も読み書き
+    # しない `--version` に付けて起動し、通るかで対応を見る。git が無いときは呼ばない (上の warn だけを出す)。
+    def check_git_no_lazy_fetch
+      if git_succeeds?("--no-lazy-fetch", "--version")
+        report("ok", "git", "supports --no-lazy-fetch")
+      else
+        report("warn", "git", "`git --no-lazy-fetch --version` failed; distributed scripts that pass --no-lazy-fetch " \
+                              "(personal-ci-check and others) fail with this git (see docs/install-and-usage.md)")
+      end
+    end
+
+    def git_succeeds?(*args)
+      system("git", *args, out: File::NULL, err: File::NULL)
     end
 
     # status report を doctor に統合する。

@@ -6,7 +6,11 @@
 ## 前提条件
 
 - **Ruby**: macOS 標準の Ruby で動きます(YAML stdlib のみ使用)。追加 gem は不要。
-- **git**: clone / pull に使います。
+- `git` は clone / pull に使います。git を起動する配布 script の一部 (`personal-ci-check` など) は、git の global option
+  `--no-lazy-fetch` を付けて起動します。partial clone で取得していない object を remote から取りに行かないためで、
+  この option に対応した git が要ります。対応しない git では、それらの script が git の失敗として止まります。
+  `doctor` は `git --no-lazy-fetch --version` を起動して対応を見ます。通れば `ok: git: supports --no-lazy-fetch`、
+  通らなければ warn の 1 行を出します (exit は変えない)。
 - **pipeline scripts**(build / register / connect / sync / status / doctor と各種 check)は
   ネットワーク不要・追加 gem 不要で、手元だけで完結します(status / doctor は repo 状態の
   確認に `git` 実行ファイルを使う。無い環境でも crash せず該当項目が degrade するだけ)。
