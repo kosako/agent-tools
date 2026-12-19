@@ -368,20 +368,28 @@ RUBY
 # この pid が題材の group になる。runner が題材を止めたかは、後片付けの前に、題材の group が残っていないかでも見る
 # (同じ test を 2 回起動して片方だけを止める runner も落とす)。runner が題材を止めないときも、準備が期限までに
 # 終わらないときも、下の後片付けが題材の group を止める (#994)。
-# 後片付けは、始まった印の hang.cleanup を置いてから記録を読む。題材は、記録してから印を見て、印があれば自分で
-# 終わる。その記録は、後片付けに読まれなかったかもしれないため。記録できないとき (一時 dir が消えた後など) も
-# 自分で終わる。どちらも、子を起動する前に終わる。
+# 題材が残らないことは、続けてよい印の hang.go で保つ。不変条件は次の 3 つ。
+# - harness は、signal ごとの iteration で runner を起動する前に hang.go を作る。後片付け (ensure) は、最初に
+#   hang.go を消し、それから runner を止めて記録を読む。
+# - 題材は、pid を記録した後、hang.go があるときだけ先へ進む。題材の shell は set -e で動き、記録や印の書き込みに
+#   失敗したら終わる。
+# - 題材の loop (b-test の loop と、a-test が起動する子の loop) は、各回で hang.go を見て、無ければ終わる。
+# これで、記録の前後や印を見る前のどこで止まっても、再開した題材は hang.go が無いので終わる。後片付けが消した
+# ときも、一時 dir ごと消えたときも同じ。後片付けが記録した group を KILL するのは、題材が自分で終わるのを待たない
+# ためで、題材が残らないことは KILL に頼らない。
 mkdir "$tmp/hang"
-mk "$tmp/hang" a-test.sh "echo \$\$ >> '$tmp/hang.groups' || exit 1; [ ! -e '$tmp/hang.cleanup' ] || exit 0; echo 'a started'; sleep 60 & echo \$! > '$tmp/hang.child'; : > '$tmp/hang.ready'; wait"
-mk "$tmp/hang" b-test.sh "echo \$\$ >> '$tmp/hang.groups' || exit 1; [ ! -e '$tmp/hang.cleanup' ] || exit 0; trap '' TERM; echo \$\$ > '$tmp/hang.stubborn'; while :; do sleep 0.1; done"
+mk "$tmp/hang" a-test.sh "set -e; echo \$\$ >> '$tmp/hang.groups'; [ -e '$tmp/hang.go' ] || exit 0; echo 'a started'; ( while [ -e '$tmp/hang.go' ]; do sleep 0.1; done ) & echo \$! > '$tmp/hang.child'; : > '$tmp/hang.ready'; wait"
+mk "$tmp/hang" b-test.sh "set -e; echo \$\$ >> '$tmp/hang.groups'; [ -e '$tmp/hang.go' ] || exit 0; trap '' TERM; echo \$\$ > '$tmp/hang.stubborn'; while [ -e '$tmp/hang.go' ]; do sleep 0.1; done"
 mk "$tmp/hang" c-test.sh 'echo never'
 for sig in TERM INT; do
-  rm -f "$tmp/hang.ready" "$tmp/hang.stubborn" "$tmp/hang.child" "$tmp/hang.groups" "$tmp/hang.cleanup"
+  rm -f "$tmp/hang.ready" "$tmp/hang.stubborn" "$tmp/hang.child" "$tmp/hang.groups"
   # sh は、後ろで走らせる command の INT を無視に設定する。runner に届くように、Ruby から起動して送る。
   ruby - "$runner" "$tmp" "$sig" <<'RUBY' || fail "hang: $sig: see above"
 runner, tmp, sig = ARGV
 out = File.join(tmp, "hang.out")
 hang = File.join(tmp, "hang")
+# 題材が先へ進んでよい印 (上の不変条件)。
+go = File.join(tmp, "hang.go")
 # 準備 (2 本の題材が印を書くまで) と停止 (signal から runner の終わりまで) は、別々の期限で待つ。
 READY_SECONDS = 20
 STOP_SECONDS = 20
@@ -427,6 +435,7 @@ left_groups = lambda do |seconds|
   end
 end
 begin
+  File.write(go, "")
   pid = Process.spawn("ruby", runner, "--dir", hang, "--jobs", "2", out: [out, "w"], err: %i[child out], pgroup: true)
   ready_limit = Time.now + READY_SECONDS
   sleep 0.05 until ready.call || Time.now > ready_limit
@@ -460,14 +469,16 @@ begin
     exit 1
   end
 ensure
-  # runner が止めなかった題材を残さない (test が落ちるとき、準備が終わらないとき、例外のときも)。最初に、後片付けが
-  # 始まった印を置く。この後に記録した題材は、印を見て自分で終わる (上の題材の作り)。runner を止めて回収した後に、
-  # 記録した group を KILL し、消えるのを待つ (後ろの確認と食い違わないように)。孫の sleep は a-test の group に
-  # 居るので、group と一緒に止まる。
+  # runner が止めなかった題材を残さない (test が落ちるとき、準備が終わらないとき、例外のときも)。最初に hang.go を
+  # 消す (上の不変条件)。この後の題材は、どこにいても自分で終わる。それから runner を止めて回収し、記録した group を
+  # KILL して、消えるのを待つ (後ろの確認と食い違わないように)。a-test の子は a-test の group に居るので、group と
+  # 一緒に止まる。
   begin
-    File.write(File.join(tmp, "hang.cleanup"), "")
-  rescue SystemCallError
+    File.delete(go)
+  rescue Errno::ENOENT
     nil
+  rescue SystemCallError => e
+    warn "hang: cannot remove #{go} (#{e.class}); the fixture may keep running"
   end
   kill_runner.call if pid && !done && !runner_reaped
   settle_limit = Time.now + 5
