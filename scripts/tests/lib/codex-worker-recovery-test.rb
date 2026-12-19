@@ -82,7 +82,9 @@ before = File.binread(PACKET)
 failed = invoke("check", 1, { "FAKE_WARNING" => "1" }, args)
 assert(failed.values_at("blocked_at", "reason_code") == %w[public-safety gate-warning], "warning classification")
 assert(File.binread(PACKET) == before && row["state"] == "open" && row["last_run"] == initial["run_dir"], "check preserves open / last_run")
-ready = invoke("check", 0, { "FAKE_WARNING" => "1" }, args + ["--accept-warnings"])
+digest = File.read(File.join(initial["run_dir"], "gate-publish.err"))[/digest: ([0-9a-f]{64})$/, 1]
+assert(digest, "warning stop shows the digest to accept")
+ready = invoke("check", 0, { "FAKE_WARNING" => "1" }, args + ["--accept-warnings", digest])
 assert(ready["status"] == "READY" && ready["head_oid"] == head && File.binread(PACKET) == before, "human acceptance then check succeeds")
 puts "ok: recovery check BLOCKED -> READY (open / last_run preserved)"
 

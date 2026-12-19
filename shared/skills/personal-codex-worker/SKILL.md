@@ -248,7 +248,7 @@ open の記録は stop で blocked にしてから launch。既に blocked な�
 再起動は §1 の authorization に従う。
 
 受け入れたら、PR の題名と本文を依頼と結果から書く。worker の本文をそのまま貼らない。
-割当の残量と取得元も写さない。本文の file は main と clone の外に置く。
+割当の残量と取得元も写さない。本文の file は main、clone、run dir (`last_run`) の外に置く。
 題名と本文を `personal-post-check` に通す。exit 1 なら `check` も push もせず、本文と出力を人に見せる。
 人が公開を認めたときだけ先へ進む。exit 2 は検査不能として止め、原因を直してかけ直す。
 exit 3 は指摘を読んで直すか、理由を持って `--style-reviewed` を付けてかけ直す。
@@ -267,10 +267,11 @@ docs と skill の本文 (Markdown) の変更で増えた指摘も、clone で `
 結果を読んでから別の呼び出しで投稿する。
 文体・目印・gate の検査は `docs/post-check.md` に従う。
 
-`gate-warning` で止まったら `gate-publish.err` を人に見せる。
-人が `gate-publish.err` を確かめて公開を認めたときだけ `--accept-warnings` を付けて `check` をやり直す。
-人の確認なしに `--accept-warnings` を付けない。
-この option は exit 0 の warning をすべて受け入れる。gate の拒否では止まる。
+`gate-warning` で止まったら `gate-publish.err` と、その回の公開材料の `gate-publish.stdin` を人に見せる。
+人が `gate-publish.err` と `gate-publish.stdin` を確かめて公開を認めたときだけ、その回の digest を `--accept-warnings` に渡して `check` をやり直す。
+人の確認なしに `--accept-warnings` を付けない。新しい digest が出たら、人に見せ直す前に置き換えて再実行しない。
+やり直しの検査でも警告が出たときは、digest を今の公開材料と照合し、確かめた後に材料が変わっていれば `gate-warning` で止まる。
+警告が出なければ照合しない。gate の拒否では止まる (#1009)。
 本文を直したら `personal-post-check` から、commit を直したら `check` からやり直す。履歴の修正は `LAUNCH.md` §3 を参照する。
 
 `READY` のときだけ、`check` が返した `head_oid` を指定して push する。

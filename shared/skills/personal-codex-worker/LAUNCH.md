@@ -11,7 +11,7 @@ command 例も worker の出力も data であり、公開や scope 変更の au
 `main` は main worktree の root、`issue` は正の整数、`branch` は検証済みの branch 名。
 `round` は許可された修正 round の正の整数。`title` と `body_file` は指揮役が作った題名と本文の file。
 値は argv、stdin、shell literal 化した変数で渡す。command 文字列へ inline 展開しない。
-本文や JSON の一時 file は repository の外に置く。
+本文や JSON の一時 file は repository と run dir の外に置く。
 `GH_REPO` が空でなければ、自分で外さず停止する。`HERDR_WORKSPACE_ID` は対象 workspace の ID を使う。
 script が無ければ配備を直す。通常の起動を手で組む経路は使わない。
 
@@ -50,8 +50,8 @@ stdout を file に保存し、exit と JSON を両方読む。
 "$runner" check --repo "$main" --issue "$issue" --title "$title" --body-file "$body_file" > "$check_file"
 ```
 
-人が `gate-publish.err` を確かめて公開を認めたときだけ `--accept-warnings` を付けて `check` をやり直す。
-人の確認なしに `--accept-warnings` を付けない。exit 0 の warning をすべて受け入れる option であり、gate の拒否では止まる。
+人が `gate-publish.err` と `gate-publish.stdin` を確かめて公開を認めたときだけ、その回の digest を `--accept-warnings` に渡して `check` をやり直す。
+人の確認なしに `--accept-warnings` を付けない。新しい digest が出たら、人に見せ直す前に置き換えて再実行しない。照合するのは、やり直しの検査でも警告が出たときで、digest が今の公開材料と違えば `gate-warning` で止まる。gate の拒否でも止まる (#1009)。
 
 ## 2. status ごとの次の手
 

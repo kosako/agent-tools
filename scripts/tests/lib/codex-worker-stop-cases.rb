@@ -105,7 +105,7 @@ module CodexWorkerStopCases
     # 段の変更を検出する。追加時には呼出し元の context と回復表も見直す。
     stages = methods.values.flat_map { |body| calls(body).select { |n, _| n == "stage" }.map { |_, a| a.map { |v| literal(v) } } }.uniq.sort
     expected_stages = {
-      "environment" => "preflight", "packet" => "launch-record", "records" => "launch-record",
+      "environment" => "preflight", "packet" => "launch-record", "body-place" => "authorization", "records" => "launch-record",
       "workspace" => "launch-path", "branch" => "authorization", "run-directory" => "launch-path",
       "clone" => "clone", "commit-prerequisites" => "clone", "preflight" => "preflight",
       "run-location" => "launch-path", "artifacts" => "launch-path", "run-record" => "launch-record",
@@ -123,6 +123,7 @@ module CodexWorkerStopCases
     contexts = {}
     add = lambda { |names, commands, at| names.split.each { |name| (contexts[name] ||= []).concat(commands.map { |c| [c, at] }) } }
     add.call("parse read_publish_input", all, "authorization")
+    add.call("check_body_place", ["check"], "authorization")
     add.call("packet_rows target", all, "launch-record")
     add.call("packet_rows target", ["collect"], "transcription")
     add.call("read_packet", read, "launch-record") # 下で reason ごとに authorization を選ぶ。

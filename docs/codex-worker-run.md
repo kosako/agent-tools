@@ -104,7 +104,7 @@ packet の検査前に止まる場合は、state や記録の有無自体を確�
 | `check` | `BLOCKED` | `preflight` | `gh-repo` | 状態・run / last_run を保持。書込なし | 人が GH_REPO を確認 | 人が env を直し、同じ subcommand |
 | `check` | `BLOCKED` | `preflight` | `io` | 状態・run / last_run を保持。書込なし | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
 | `check` | `BLOCKED` | `public-safety` | `destination` | open または review / last_run を保持。書込なし | 人が診断と公開内容を確認。指揮役は push を止める | 「check の回復」の順で原因を直して check。題名と本文を変えたら personal-post-check から再実行 |
-| `check` | `BLOCKED` | `public-safety` | `gate-warning` | open または review / last_run を保持。書込なし | 人が診断と公開内容を確認。指揮役は push を止める | 人が gate-publish.err を確かめて公開を認めたときだけ --accept-warnings を付けて check。stop は記録しない |
+| `check` | `BLOCKED` | `public-safety` | `gate-warning` | open または review / last_run を保持。書込なし | 人が診断と公開内容を確認。指揮役は push を止める | 人が gate-publish.err と gate-publish.stdin を確かめて公開を認めたときだけ、その回の digest を --accept-warnings に渡して check。stop は記録しない |
 | `check` | `BLOCKED` | `public-safety` | `io` | open または review / last_run を保持。書込なし | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
 | `check` | `BLOCKED` | `public-safety` | `marker` | open または review / last_run を保持。書込なし | 人が診断と公開内容を確認。指揮役は push を止める | 「check の回復」の順で原因を直して check。題名と本文を変えたら personal-post-check から再実行 |
 | `check` | `BLOCKED` | `public-safety` | `merge-commit` | open または review / last_run を保持。書込なし | 人が診断と公開内容を確認。指揮役は push を止める | 「check の回復」の順で原因を直して check。題名と本文を変えたら personal-post-check から再実行 |
@@ -228,7 +228,8 @@ open または review と last_run を保持し、停止区分・理由・人の
 入力や記録が不正だった場合も、その状態を自動で open に変えません。
 原因を直して check をやり直します。worker が直すなら許可された round、launch、collect を先に行います。
 履歴を書き換える場合は後述の「check の段と停止」の順を守ります。
-人が `gate-publish.err` を確かめて公開を認めたときだけ `--accept-warnings` を付けて `check` をやり直します。
+人が `gate-publish.err` と `gate-publish.stdin` を確かめて公開を認めたときだけ、その回の digest を `--accept-warnings` に渡して
+`check` をやり直します。
 題名と本文を変えた場合は `personal-post-check` からやり直します。
 
 ## skill との責務の対応
@@ -591,14 +592,15 @@ packet、snapshot の照合、public-safety gate の検出処理は実物で検�
 ## check の入力と出力
 
 ```text
-personal-codex-worker-run check --repo <main worktree の root> --issue <N> --title <題名> --body-file <file> [--accept-warnings]
+personal-codex-worker-run check --repo <main worktree の root> --issue <N> --title <題名> --body-file <file> [--accept-warnings <digest>]
 ```
 
 対象は完了の転記後の `last_run` です。packet の state は `open` または `review` を受け付けます。
 今の依頼が、その run の起動のときと同じと確かめられなければ止まります (「依頼の照合」)。
 未回収の `run` がある、`last_run` が無い、state が対象外の場合は `launch-record` で止まります。
 題名は空でない1行、本文は UTF-8 の空でない regular file にします。
-本文の file は main と clone の外に置きます。symlink は受け付けません。
+本文の file は main、clone、`last_run` (run dir) の外に置きます。symlink は受け付けません。
+check が `last_run` に書く file (`snapshot-verify.txt`、`gate-publish.err`、`gate-publish.stdin`) の hardlink も受け付けません (#1009)。
 `GH_REPO` は空にします。herdr と codex は呼びません。
 
 成功時は exit 0、stdout は次の JSON 1行です。
@@ -615,7 +617,7 @@ personal-codex-worker-run check --repo <main worktree の root> --issue <N> --ti
 `personal-ja-style-check --base <base_oid> --json` をかけて数えます (#925)。参考は数えず、指摘だけでは止めません。
 検査が exit 0 以外のときと、出力の `base` が `base_oid` と違うか形が合わないときは、`style` で止まります。
 `marker` は個人 project の目印が通れば `ok`、対象外または判定不能なら `skipped` です。
-`--accept-warnings` を付け、gate の警告を受け入れて成功した場合は `"accepted_warnings":true` も返します。
+`--accept-warnings <digest>` を付け、gate の警告を受け入れて成功した場合は `"accepted_warnings":true` も返します。
 警告が無い場合は、この項目を返しません。
 
 ## check の段と停止
@@ -629,6 +631,7 @@ personal-codex-worker-run check --repo <main worktree の root> --issue <N> --ti
 | input | authorization | `input`: 引数、main root、本文の形式と置き場 |
 | environment | preflight | `gh-repo`: GH_REPO が空でない |
 | packet | launch-record | `packet-check` / `packet-list` / `check-record`: packet と回収済み run (`collected-head` の記録を含む)。`request-changed` / `request-unrecorded`: 起動のときの依頼との一致 |
+| body-place | authorization | `input`: 本文の file が `last_run` の中に無く、check が `last_run` に書く file の hardlink でもないか (#1009。最初の書き込みより前) |
 | snapshot | fetch | `snapshot-mismatch`: last_run の preflight.json との照合 |
 | clone-state | fetch | `clone-head` / `clone-dirty` / `clone-command`: clone の HEAD が branch を指すか、未 commit の変更が無いか (両方に当たれば `clone-head`)。HEAD が `collected-head` と同じか |
 | fetch | fetch | `fetch`: clone から main への取り込み。non-fast-forward も拒否 |
@@ -666,14 +669,19 @@ message と author・committer は、`i18n.logOutputEncoding` の設定によら
 gate の `--stdin` は、allow pragma (`public-safety: allow`) のある行も検査します。
 差分の取得には `--text --no-textconv --no-ext-diff` を指定します。
 材料の git が1つでも失敗すれば、部分的な内容だけで gate を通しません。
-git と gate の stderr は `gate-publish.err` に保存します。
+git と gate の stderr は `gate-publish.err` に保存します。`--stdin` に渡した byte 列は `gate-publish.stdin` に保存します。
 既定では、gate の exit 0 に加え、`public-safety-gate: warning:` の行が無いことも必要です。
 exit が 0 でなければ、warning や `--accept-warnings` の有無によらず `publish-gate` で止まります。
-exit 0 で warning がある場合は、`--accept-warnings` が無ければ `gate-warning` で止まります。
+exit 0 で warning がある場合は、`--accept-warnings` の digest が `gate-publish.stdin` の SHA-256 と同じでなければ
+`gate-warning` で止まります (#1009)。
+止まったときは、`gate-publish.err` の末尾に、その回の digest の行を足します。渡した digest が違ったときは、そのことの行も足します。
+warning が無いときは、digest を渡していても照合しません (受け入れる警告が無いため、確かめた後に警告の消える書き換えをしても止めません)。
 
-`gate-warning` で止まったら、指揮役は `gate-publish.err` を人に見せます。
-人が意図した内容だと確かめたときだけ、`--accept-warnings` を付けて `check` をやり直します。
-指揮役は人の確認なしに、この option を付けません。
+`gate-warning` で止まったら、指揮役は `gate-publish.err` と `gate-publish.stdin` を人に見せます (`stdin:<行>` は `gate-publish.stdin` の行)。
+人が意図した内容だと確かめたときだけ、その回の digest を `--accept-warnings` に渡して `check` をやり直します。
+指揮役は人の確認なしに、この option を付けません。新しい digest が出たら、人に見せ直す前に置き換えて再実行しません。
+承認が結び付くのは `--stdin` に渡した材料だけで、head の OID、公開先、`--paths` の入力は、それぞれの検査が見ます。
+`READY` の後、PR を作るまでの間に題名と本文を書き換えても、この照合では見つけません (`personal-post-check` と `check` をやり直します)。
 一度目の `check` が main に branch を取り込んでいても、同じ tip なら再度の取り込みは通ります。
 warning を受け入れても、公開先と個人 project の目印の検査は行います。
 `READY` を得た後、返された `head_oid` で下記の push の手順へ進みます。
@@ -705,7 +713,8 @@ owner を判定できない場合は `marker: skipped` とします。
 packet は open のまま置き、既に review ならその状態を保ちます。
 `check` は open か review だけを受け付け、blocked にすると再検査できず、原因を直さない限り同じ段で止まるためです。
 停止区分、理由、人の次の手を返却の Next step に書き、直した後に `check` をやり直します。
-gate-warning では、人が `gate-publish.err` を確かめて公開を認めたときだけ `--accept-warnings` を付けます。
+gate-warning では、人が `gate-publish.err` と `gate-publish.stdin` を確かめて公開を認めたときだけ、その回の digest を
+`--accept-warnings` に渡します。
 worker に直させる場合は、`worker-update round` で修正 round の項を依頼に足してから `launch` で起動します。
 
 ## 公開前後の指揮役の手順

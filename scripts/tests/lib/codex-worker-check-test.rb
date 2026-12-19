@@ -109,6 +109,7 @@ FAKE
         exit 2
       fi
       if [ "$1" = --stdin ] && [ -n "${FAKE_GATE_WARNING+set}" ]; then
+        cat > "$FAKE_GATE_STDIN_COPY" || exit 1
         echo "public-safety-gate: warning: PRIVATE-BODY" >&2
         [ -n "${FAKE_GATE_FAIL+set}" ] && exit 1
         exit 0
@@ -130,6 +131,18 @@ FAKE
     fi
     exec "$0-real" "$@"
   WRAPPER
+end
+# 警告の分岐で gate が受け取った byte 列の写し (#1009。承認の digest をこの byte 列と照合する)。
+ENV["FAKE_GATE_STDIN_COPY"] = File.join(ROOT, "gate-stdin-copy.bin")
+ANY_DIGEST = "0" * 64
+# gate-warning で止めた回の digest を gate-publish.err の末尾の行から読み、gate-publish.stdin と gate の受け取った byte 列の両方と照合する。
+def warning_digest
+  err = File.read(File.join(RUN, "gate-publish.err"))
+  digest = err[/^personal-codex-worker-run: 警告を受け入れるときの digest: ([0-9a-f]{64})$/, 1]
+  assert(digest && err.end_with?("digest: #{digest}\n"), "warning digest is the last line of gate-publish.err")
+  assert(digest == Digest::SHA256.file(File.join(RUN, "gate-publish.stdin")).hexdigest &&
+         digest == Digest::SHA256.file(ENV.fetch("FAKE_GATE_STDIN_COPY")).hexdigest, "digest matches the bytes given to the gate")
+  digest
 end
 # Local patterns make each public material independently detectable, without real secrets.
 FileUtils.mkdir_p(File.join(ENV.fetch("HOME"), ".config/agent-tools"))
@@ -469,7 +482,7 @@ failure("public-safety", "publish-gate")
 assert(check_events.map(&:last).include?("--paths") && check_events.none? { |e| e.last == "--stdin" || e.first == "gh" },
        "local-only path stops before content gate and destination")
 assert(File.read(File.join(RUN, "gate-publish.err")).include?("local-only-file"), "path finding saved")
-failure("public-safety", "publish-gate", {}, args: ["--accept-warnings"])
+failure("public-safety", "publish-gate", {}, args: ["--accept-warnings", ANY_DIGEST])
 branch
 commit_path("x.local")
 git(CLONE, "rm", "--", "x.local")
@@ -522,25 +535,70 @@ assert(File.read(File.join(RUN, "gate-publish.err")).include?("PRIVATE-BODY"), "
 failure("public-safety", "gate-warning", { "FAKE_GATE_WARNING" => "1" })
 assert(check_events.none? { |a| a.first == "gh" }, "gate warning prevents gh")
 assert(git(MAIN, "rev-parse", "refs/heads/#{name}") == head, "warning stop already imported branch")
-result = invoke_check(0, { "FAKE_GATE_WARNING" => "1" }, args: ["--accept-warnings"])
+digest = warning_digest
+assert(!File.read(File.join(RUN, "gate-publish.err")).include?("違います"), "no mismatch note without a digest")
+result = invoke_check(0, { "FAKE_GATE_WARNING" => "1" }, args: ["--accept-warnings", digest])
 assert(result["status"] == "READY" && result["accepted_warnings"] == true && result["head_oid"] == head,
        "accepted warning retries the same imported head")
 assert(check_events.map(&:first) == %w[personal-ja-style-check personal-ja-style-check personal-public-safety-gate personal-public-safety-gate gh gh gh personal-work-marker-check],
        "accepted warning still checks destination and marker")
 assert(File.read(File.join(RUN, "gate-publish.err")).include?("public-safety-gate: warning:"), "accepted warning retained")
+assert(!File.read(File.join(RUN, "gate-publish.err")).include?("digest:"), "accepted warning adds no digest line")
+# #1009: 確かめた回と違う digest、確かめた後に本文が変わった、のどちらも gate-warning で止め、新しい digest を出す。
+failure("public-safety", "gate-warning", { "FAKE_GATE_WARNING" => "1" }, args: ["--accept-warnings", ANY_DIGEST])
+assert(File.read(File.join(RUN, "gate-publish.err")).include?("--accept-warnings の digest が今の公開材料と違います"), "mismatch is noted")
+assert(warning_digest == digest, "same material gives the same digest")
+assert(check_events.none? { |a| a.first == "gh" }, "digest mismatch prevents gh")
+File.write(BODY, "PRIVATE-BODY changed\nCloses #7\n")
+failure("public-safety", "gate-warning", { "FAKE_GATE_WARNING" => "1" }, args: ["--accept-warnings", digest])
+changed = warning_digest
+assert(changed != digest, "a changed body changes the digest")
+File.write(BODY, "PRIVATE-BODY\nCloses #7\n")
 failure("public-safety", "gate-warning", { "FAKE_GATE_WARNING" => "1" })
-result = invoke_check(0, {}, args: ["--accept-warnings"])
-assert(!result.key?("accepted_warnings"), "no warning was accepted when gate is clean")
-failure("public-safety", "publish-gate", { "FAKE_GATE_FAIL" => "1" }, args: ["--accept-warnings"])
+# 警告が無ければ digest を照合しない (受け入れる警告が無い)。
+result = invoke_check(0, {}, args: ["--accept-warnings", ANY_DIGEST])
+assert(result["status"] == "READY" && !result.key?("accepted_warnings"), "no warning was accepted when gate is clean")
+failure("public-safety", "publish-gate", { "FAKE_GATE_FAIL" => "1" }, args: ["--accept-warnings", digest])
 failure("public-safety", "publish-gate", { "FAKE_GATE_WARNING" => "1", "FAKE_GATE_FAIL" => "1" })
 assert(File.read(File.join(RUN, "gate-publish.err")).include?("public-safety-gate: warning:"), "failed gate warning retained")
-assert(check_events.none? { |a| a.first == "gh" }, "failed gate with warning prevents gh")
-failure("public-safety", "publish-gate", { "FAKE_GATE_WARNING" => "1", "FAKE_GATE_FAIL" => "1" }, args: ["--accept-warnings"])
-assert(check_events.none? { |a| a.first == "gh" }, "accepting warnings cannot bypass a failed gate")
-failure("public-safety", "destination", { "FAKE_GATE_WARNING" => "1", "FAKE_GH_VIEW_FAIL" => "1" }, args: ["--accept-warnings"])
-failure("public-safety", "marker", { "FAKE_GATE_WARNING" => "1" }, title: "wrong issue (#8)", args: ["--accept-warnings"])
-result = invoke_check(2, {}, args: ["--accept-warnings", "--accept-warnings"])
-assert(result["reason_code"] == "input", "duplicate accept-warnings rejected")
+assert(!File.read(File.join(RUN, "gate-publish.err")).include?("digest:"), "a rejected gate adds no digest line")
+failure("public-safety", "publish-gate", { "FAKE_GATE_WARNING" => "1", "FAKE_GATE_FAIL" => "1" }, args: ["--accept-warnings", digest])
+failure("public-safety", "destination", { "FAKE_GATE_WARNING" => "1", "FAKE_GH_VIEW_FAIL" => "1" }, args: ["--accept-warnings", digest])
+failure("public-safety", "gate-warning", { "FAKE_GATE_WARNING" => "1" }, title: "wrong issue (#8)")
+failure("public-safety", "marker", { "FAKE_GATE_WARNING" => "1" }, title: "wrong issue (#8)", args: ["--accept-warnings", warning_digest])
+# #1009: 本文の file を packet の last_run の中に置かせない。check が書く gate-publish.stdin を本文にすると、検査した本文と
+# PR を作るときに読む本文が変わる。check を起動したときの XDG_STATE_HOME によらず last_run そのもので照合し、hardlink の
+# 別名も拒む。拒んだときは file を書き換えない。
+stdin_body = File.join(RUN, "gate-publish.stdin")
+File.write(stdin_body, "PRIVATE-BODY\nCloses #7\n")
+result = invoke_check(2, { "FAKE_GATE_WARNING" => "1" }, body: stdin_body)
+assert(result["reason_code"] == "input" && result["blocked_at"] == "authorization", "a body inside last_run is rejected")
+assert(File.read(stdin_body) == "PRIVATE-BODY\nCloses #7\n", "a rejected body file is not overwritten")
+other_state = File.join(ROOT, "other-state")
+FileUtils.mkdir_p(other_state)
+result = invoke_check(2, { "FAKE_GATE_WARNING" => "1", "XDG_STATE_HOME" => other_state }, body: stdin_body)
+assert(result["reason_code"] == "input", "a body inside last_run is rejected whatever XDG_STATE_HOME is")
+assert(File.read(stdin_body) == "PRIVATE-BODY\nCloses #7\n", "the body stays with another XDG_STATE_HOME")
+linked_body = File.join(ROOT, "linked-body.md")
+File.unlink(linked_body) if File.exist?(linked_body)
+File.link(stdin_body, linked_body)
+result = invoke_check(2, { "FAKE_GATE_WARNING" => "1" }, body: linked_body)
+assert(result["reason_code"] == "input", "a hardlink to a check output is rejected")
+assert(File.read(linked_body) == "PRIVATE-BODY\nCloses #7\n", "a hardlinked body is not overwritten")
+File.unlink(linked_body)
+File.unlink(stdin_body)
+# check が書かない file でも、last_run の中には置かせない (本文の置き場の規則)。
+run_body = File.join(RUN, "pr-body.md")
+File.write(run_body, "PRIVATE-BODY\nCloses #7\n")
+assert(invoke_check(2, {}, body: run_body)["reason_code"] == "input", "any body inside last_run is rejected")
+File.unlink(run_body)
+# 値の無い形、形の違う値、2 回の指定は入力の誤り。
+[["--accept-warnings"], ["--accept-warnings", "--title"], ["--accept-warnings", digest.upcase], ["--accept-warnings", digest[0, 63]],
+ ["--accept-warnings", digest + "0"], ["--accept-warnings", ""],
+ ["--accept-warnings", digest, "--accept-warnings", digest]].each do |extra|
+  result = invoke_check(2, {}, args: extra)
+  assert(result["reason_code"] == "input", "accept-warnings input rejected: #{extra.size} args")
+end
 result = invoke_check(0, {}, title: "実装する—検査する (#7)")
 assert(result["style_findings"] > 0, "style findings counted without blocking")
 # 文体の検査の参考 (note) は findings に入らないので、style_findings に数えない (#925)。

@@ -19,10 +19,11 @@ module CodexWorkerRun
     personal-codex-worker-run collect --repo <root> --issue <N> [--wait-minutes <M>]
     personal-codex-worker-run retry-empty --repo <root> --issue <N>
     collect: 結果を回収する。retry-empty: 1 回目の空の結果を再実行する。
-    personal-codex-worker-run check --repo <root> --issue <N> --title <題名> --body-file <file> [--accept-warnings]
+    personal-codex-worker-run check --repo <root> --issue <N> --title <題名> --body-file <file> [--accept-warnings <digest>]
     check: 回収済みの commit と公開先を検査する。push と PR 作成は行わない。
-    --accept-warnings: 呼び出し側は人が gate-publish.err を確かめたときだけ付ける。
-      script は exit 0 の warning をすべて受け入れる。gate の拒否では止まる。
+    --accept-warnings <digest>: 呼び出し側は、人が gate-publish.err と gate-publish.stdin を確かめて公開を認めたときだけ、
+      その回の gate-publish.err の digest (64 字の小文字の 16 進) を付ける。script は、今の公開材料の digest が同じときだけ
+      exit 0 の warning を受け入れる。違えば gate-warning で止める。gate の拒否では止まる。
     stdout: JSON 1 行。exit: 0 STARTED / DONE / READY、1 BLOCKED、2 入力の誤り、3 RUNNING。
   TEXT
   REASONS = {
@@ -158,14 +159,12 @@ module CodexWorkerRun
         unless allowed.include?(key) && !opts.key?(key)
           raise Stop.new("input", "BLOCKED", 2)
         end
-        if key == "--accept-warnings"
-          opts[key] = "true"
-          next
-        end
         raise Stop.new("input", "BLOCKED", 2) if args.empty?
         opts[key] = args.shift
       end
-      @accept_warnings = opts.key?("--accept-warnings")
+      # 警告の承認は、人が確かめた回の公開材料の digest に結び付ける (#1009)。値の形が違えば入力の誤り。
+      @accept_digest = opts["--accept-warnings"]
+      raise Stop.new("input", "BLOCKED", 2) if @accept_digest && !@accept_digest.match?(/\A[0-9a-f]{64}\z/)
       @issue = opts["--issue"].to_i if opts["--issue"].to_s.match?(/\A[0-9]+\z/)
       valid = opts.values.all? { |v| v.valid_encoding? && !v.match?(/[[:cntrl:]]/) } &&
               @issue && @issue.positive? && opts["--repo"].to_s.start_with?("/") &&
@@ -196,6 +195,7 @@ module CodexWorkerRun
       roots = [@repo, "#{@repo}-clones/#{@issue}"]
       roots.map! { |root| File.exist?(root) ? File.realpath(root) : root }
       raise Stop.new("input", "BLOCKED", 2) if roots.any? { |root| real.start_with?(root + "/") }
+      @body_real = real
       body = File.binread(real).force_encoding(Encoding::UTF_8)
       raise Stop.new("input", "BLOCKED", 2) unless body.valid_encoding? && !body.strip.empty?
       @publish_text = opts.fetch("--title") + "\n\n" + body
@@ -942,6 +942,17 @@ module CodexWorkerRun
       count.to_i
     end
 
+    # 本文の file が packet の last_run の中にあるか、check が last_run に書く file と同じ file (hardlink などの別名) なら止める
+    # (#1009)。そこを本文にすると、check が書き換えた後の内容で PR が作られ、検査した本文と変わる。last_run を読んだ直後、
+    # 最初の書き込み (snapshot-verify.txt) より前に照合する。
+    CHECK_OUTPUTS = %w[snapshot-verify.txt gate-publish.err gate-publish.stdin].freeze
+    def check_body_place
+      run = File.realpath(@run)
+      inside = @body_real.start_with?(run + "/")
+      aliased = CHECK_OUTPUTS.any? { |name| File.exist?(File.join(run, name)) && File.identical?(@body_real, File.join(run, name)) }
+      raise Stop.new("input", "BLOCKED", 2) if inside || aliased
+    end
+
     def read_check_record
       command(packet("check", @issue.to_s), "packet-check")
       @row = target(packet_rows)
@@ -1072,11 +1083,20 @@ module CodexWorkerRun
       File.open(File.join(@run, "gate-publish.err"), "ab") { |file| file.write(err) }
       stop("publish-gate") unless rc == 0
 
+      # 人が warning の行 (stdin:<行>) を突き合わせられるよう、gate に渡す byte 列をそのまま残し、その digest で承認を照合する。
+      File.binwrite(File.join(@run, "gate-publish.stdin"), material)
+      digest = Digest::SHA256.hexdigest(material)
       _out, rc, err = capture([sibling("personal-public-safety-gate"), "--stdin"], material)
       File.open(File.join(@run, "gate-publish.err"), "ab") { |file| file.write(err) }
       stop("publish-gate") unless rc == 0
       @accepted_warnings = err.b.match?(/^public-safety-gate: warning:/)
-      stop("gate-warning") if @accepted_warnings && !@accept_warnings
+      return unless @accepted_warnings && @accept_digest != digest
+
+      note = @accept_digest ? "personal-codex-worker-run: --accept-warnings の digest が今の公開材料と違います (確かめた後に変わりました)\n" : ""
+      File.open(File.join(@run, "gate-publish.err"), "ab") do |file|
+        file.write((note + "personal-codex-worker-run: 警告を受け入れるときの digest: #{digest}\n").b)
+      end
+      stop("gate-warning")
     end
 
     def check_destination
@@ -1111,6 +1131,7 @@ module CodexWorkerRun
 
     def check
       stage("packet", "launch-record") { read_check_record }
+      stage("body-place", "authorization") { check_body_place }
       stage("snapshot", "fetch") { verify_snapshot(@run) }
       stage("clone-state", "fetch") { check_clone_state }
       stage("fetch", "fetch") do
