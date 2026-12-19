@@ -267,10 +267,10 @@ docs と skill の本文 (Markdown) の変更で増えた指摘も、clone で `
 結果を読んでから別の呼び出しで投稿する。
 文体・目印・gate の検査は `docs/post-check.md` に従う。
 
-`gate-warning` で止まったら `gate-publish.err` を人に見せる。
-人が `gate-publish.err` を確かめて公開を認めたときだけ `--accept-warnings` を付けて `check` をやり直す。
-人の確認なしに `--accept-warnings` を付けない。
-この option は exit 0 の warning をすべて受け入れる。gate の拒否では止まる。
+`gate-warning` で止まったら `gate-publish.err` と、その回の公開材料の `gate-publish.stdin` を人に見せる。
+人が `gate-publish.err` と `gate-publish.stdin` を確かめて公開を認めたときだけ、その回の digest を `--accept-warnings` に渡して `check` をやり直す。
+人の確認なしに `--accept-warnings` を付けない。新しい digest が出たら、人に見せ直す前に置き換えて再実行しない。
+digest は今の公開材料と照合され、確かめた後に材料が変われば `gate-warning` で止まる。gate の拒否でも止まる (#1009)。
 本文を直したら `personal-post-check` から、commit を直したら `check` からやり直す。履歴の修正は `LAUNCH.md` §3 を参照する。
 
 `READY` のときだけ、`check` が返した `head_oid` を指定して push する。

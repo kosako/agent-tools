@@ -208,8 +208,10 @@ Issue コメントへ写すのは **`結果` の最新節 + `次の入口` の�
   exit 1 (definite: secret / 実 home path / local pattern が 1 件でもある) と exit 2 (検査エラー:
   local pattern file の regex 壊れ等。本文を検査できていない) はどちらも投稿しない。suspicious (gate は
   exit 0 のまま警告を出す) でも、`publish` は投稿せず exit 1 で止まる (#413)。`--dry-run` で本文と警告を
-  人に見せ、人が意図した内容だと確かめたときだけ `--accept-warnings` を付けて投稿する (agent が自分の
-  判断で付けない)。
+  人に見せ、人が意図した内容だと確かめたときだけ、その回に stderr へ出た digest を `--accept-warnings <digest>` に
+  渡して投稿する (agent が自分の判断で付けない。#1009)。digest は、投稿する本文から先頭の marker の行と直後の空行を
+  除いた byte 列の SHA-256 で、確かめた後に本文が変わると一致せず、投稿せずに止まる。`--dry-run` は digest の一致を見ない。
+  警告が消える書き換えは照合しない (受け入れる警告が無いため)。
   公開する本文では、誤検知でも `public-safety: allow` (allow pragma) は効かない。gate の stdin mode の決まりで (#1009)、
   該当行を直してから publish し直す。
   **planning tool の URL は local pattern file (`~/.config/agent-tools/public-safety-patterns.local`)

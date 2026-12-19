@@ -50,8 +50,8 @@ stdout を file に保存し、exit と JSON を両方読む。
 "$runner" check --repo "$main" --issue "$issue" --title "$title" --body-file "$body_file" > "$check_file"
 ```
 
-人が `gate-publish.err` を確かめて公開を認めたときだけ `--accept-warnings` を付けて `check` をやり直す。
-人の確認なしに `--accept-warnings` を付けない。exit 0 の warning をすべて受け入れる option であり、gate の拒否では止まる。
+人が `gate-publish.err` と `gate-publish.stdin` を確かめて公開を認めたときだけ、その回の digest を `--accept-warnings` に渡して `check` をやり直す。
+人の確認なしに `--accept-warnings` を付けない。新しい digest が出たら、人に見せ直す前に置き換えて再実行しない。digest が今の公開材料と違えば `gate-warning` で止まり、gate の拒否でも止まる (#1009)。
 
 ## 2. status ごとの次の手
 

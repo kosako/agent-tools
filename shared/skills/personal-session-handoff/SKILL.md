@@ -213,8 +213,9 @@ write authorization と具体的な記録先の両方が trusted な指示で確
    `結果` の最新節と `次の入口` を、marker 付きで Issue コメントへ転記します。投稿されるのは同じ directory の
    public-safety gate が exit 0 を返した本文だけで、exit 1 (definite、または gate の警告。#413) / exit 2
    (検査できない・gh に到達できない) では投稿されません。止まった理由と、Claude か人が publish する必要が
-   あるかを報告します。警告で止まったときは、`--dry-run` の本文と警告を人に見せ、人が意図した内容だと
-   確かめたときだけ `--accept-warnings` を付けて publish し直します (自分の判断で付けない)。
+   あるかを報告します。警告で止まったときは、`--dry-run` の本文と警告と digest を人に見せ、人が意図した内容だと
+   確かめたときだけ、その回の digest を `--accept-warnings` に渡して publish し直します (自分の判断で付けない。
+   新しい digest が出たら、人に見せ直す前に置き換えない。#1009)。
    `--repo` が無く env の `GH_REPO` が空でないときも exit 2 で止まります。投稿先と pull の読み先が別の repo に
    なりうるためです (#528)。env を書き換えたり `GH_REPO` の値を `--repo` にコピーしたりせず、`GH_REPO` を外すか、
    publish する repo を `--repo OWNER/REPO` で指定してもらうよう人に伝えます。

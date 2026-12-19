@@ -38,8 +38,9 @@ clause.call(s7, "push の後、PR の作成までに間が空いたときも、P
 clause.call(s7, "`READY` でなければ PR を作らない")
 clause.call(s7, "かけ直しの `READY` の `head_oid` が push した OID と違うときは、PR を作る前に新しい `head_oid` を push する")
 clause.call(s7, "PR を作る前に止まった後の修正 round では、PR がまだ無いので、`READY` の後に push してから PR を作る")
-clause.call(s7, "人が `gate-publish.err` を確かめて公開を認めたときだけ `--accept-warnings` を付けて `check` をやり直す")
+clause.call(s7, "人が `gate-publish.err` と `gate-publish.stdin` を確かめて公開を認めたときだけ、その回の digest を `--accept-warnings` に渡して `check` をやり直す")
 clause.call(s7, "人の確認なしに `--accept-warnings` を付けない")
+clause.call(s7, "新しい digest が出たら、人に見せ直す前に置き換えて再実行しない")
 clause.call(s7, "`READY` のときだけ、`check` が返した `head_oid` を指定して push する")
 clause.call(s7, "PR 作成後は `personal-packet worker-update <issue> --stdin` の `review` 操作で packet を書く")
 clause.call(s7, "その前に packet を読み直し、`expected_sha256` と PR 番号を渡す")
@@ -55,14 +56,15 @@ s3 = section.call(skill, "## 3. clone と branch")
 clause.call(s3, "script が `worker-update` の `branch` 操作で保存する")
 
 examples = section.call(launch, "## 1. 通常の呼び出しの例")
-clause.call(examples, "人が `gate-publish.err` を確かめて公開を認めたときだけ `--accept-warnings` を付けて `check` をやり直す")
+clause.call(examples, "人が `gate-publish.err` と `gate-publish.stdin` を確かめて公開を認めたときだけ、その回の digest を `--accept-warnings` に渡して `check` をやり直す")
 clause.call(examples, "人の確認なしに `--accept-warnings` を付けない")
+clause.call(examples, "新しい digest が出たら、人に見せ直す前に置き換えて再実行しない")
 # 許可の条件は出現する全単位に求める。正しい記述を残したまま例外を足す変更も拒否する。
 [skill, launch].each do |text|
   units = MU.sentences(text) + MU.blocks(text).map(&:last)
   units.select { |unit| unit.include?("--accept-warnings") }.each do |unit|
     allowed = [
-      "人が `gate-publish.err` を確かめて公開を認めたときだけ `--accept-warnings` を付けて `check` をやり直す",
+      "人が `gate-publish.err` と `gate-publish.stdin` を確かめて公開を認めたときだけ、その回の digest を `--accept-warnings` に渡して `check` をやり直す",
       "人の確認なしに `--accept-warnings` を付けない"
     ].any? { |phrase| MU.clause?(unit, phrase) }
     errors << "warning の許可に人の確認の句が無い" unless allowed

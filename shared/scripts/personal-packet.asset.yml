@@ -19,7 +19,7 @@ risk:
 # #871 で、最新の写しや marker 日時が読めない pull を停止させた。
 review:
   human_review: approved
-  approved_build_id: sha256:84e2acdcec42406a875f33b4d917cd4ebc93e16a294f9d87440840cb3760742e
+  approved_build_id: sha256:72151d2f049cde11e3fdfd3459d0ef17328db96de711c8e1b8ef10e8d5d10d9c
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-packet.rb

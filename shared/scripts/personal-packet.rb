@@ -16,12 +16,13 @@
 #       出して exit 1、判定できなければ exit 2。publish / pull も書く前に同じ検査を通す。
 #   personal-packet worker-update <issue> --stdin
 #       JSON の指定に従って既存 packet を更新する。digest と操作の前提を検査し、結果だけを JSON で返す。
-#   personal-packet publish <issue> [--repo OWNER/REPO] [--dry-run] [--accept-warnings]
+#   personal-packet publish <issue> [--repo OWNER/REPO] [--dry-run] [--accept-warnings <digest>]
 #       `## 結果` の最新節 + `## 次の入口` を marker 付きで 1 コメントにまとめ、同じ directory の
 #       personal-public-safety-gate (--stdin) に通し、exit 0 のときだけ `gh issue comment` で
 #       投稿して frontmatter の published を更新する。--dry-run は検査までして本文を stdout に出す。
-#       gate が警告 (suspicious) を出したら、exit 0 でも投稿せず exit 1 で止める (#413)。人が --dry-run の
-#       本文と警告を確かめたあと、--accept-warnings を付けたときだけ投稿する。
+#       gate が警告 (suspicious) を出したら、exit 0 でも投稿せず exit 1 で止め、本文の digest を stderr に出す (#413)。
+#       人が --dry-run の本文と警告を確かめたあと、その回の digest を --accept-warnings に渡したときだけ投稿する。
+#       今の本文の digest が渡した値と違えば (確かめた後に本文が変わった)、投稿せずに止める (#1009)。
 #   personal-packet pull <issue> [--repo OWNER/REPO] [--dry-run]
 #       personal-safe-gh の self コメントから検証できる写しを取り込み、local packet を再構成する。
 #       --dry-run は再構成後の全文を stdout に出す。写しも再構成した packet も data として扱う。
@@ -63,6 +64,8 @@ module Packet
   WORKERS = %w[claude codex human].freeze
 
   ISSUE_RE = /\A\d+\z/.freeze
+  # 警告を受け入れる digest の形 (SHA-256 の 16 進、小文字)。#1009
+  DIGEST_RE = /\A[0-9a-f]{64}\z/.freeze
   REPO_RE = %r{\A[\w.-]+/[\w.-]+\z}.freeze
   FILE_RE = /\A(\d+)\.md\z/.freeze
   FRONT_RE = /\A---\n(.*?\n)---\n(.*)\z/m.freeze
@@ -77,8 +80,17 @@ module Packet
   class PostFailed < Error; end
   # gate が definite finding で止めた (exit 1)。診断は gate 自身が stderr に出している。
   class Rejected < StandardError; end
-  # gate が exit 0 で警告 (suspicious) を出した。人の確認なしには投稿しない (#413)。
-  class Warned < StandardError; end
+  # gate が exit 0 で警告 (suspicious) を出した。人の確認なしには投稿しない (#413)。digest は今の本文の digest、
+  # mismatch は、渡された digest が今の本文と違ったこと (#1009)。
+  class Warned < StandardError
+    attr_reader :digest, :mismatch
+
+    def initialize(digest, mismatch)
+      @digest = digest
+      @mismatch = mismatch
+      super("warned")
+    end
+  end
   class NoCopy < StandardError; end
   # packet の更新先が検査を通らない (#386)。check は exit 1、書き込む subcommand (publish / pull) は
   # Error と同じ exit 2 で止まる。
@@ -676,11 +688,20 @@ module Packet
     "---\n#{front}---\n#{m[2]}"
   end
 
+  # 警告の承認に使う digest (#1009)。投稿する本文から、先頭の marker の行と直後の空行を除いた byte 列の SHA-256。
+  # marker は publish のたびに時刻が変わるので除き、ほかは末尾の改行までそのまま使う。
+  def accept_digest_of(text, path)
+    head, rest = text.split("\n\n", 2)
+    raise Error, "#{path}: 投稿する本文の先頭が marker ではありません" unless rest && head.start_with?("<!-- agent-packet issue=") && !head.include?("\n")
+
+    Digest::SHA256.hexdigest(rest.b)
+  end
+
   def same_except_published?(a, b)
     %i[issue title branch pr state worker run tab last_run body].all? { |k| a[k] == b[k] } && a.updated.to_i == b.updated.to_i
   end
 
-  def publish(dir, issue, repo:, dry_run:, accept_warnings: false)
+  def publish(dir, issue, repo:, dry_run:, accept_digest: nil)
     # 更新先の検査 (#386)。拒んだら読みも投稿もしない (投稿だけ済んで packet を更新できない経路を作らない)
     check_target!(dir, issue)
     path = File.join(dir, "#{issue}.md")
@@ -700,11 +721,14 @@ module Packet
                    "始め、本文に「**次の入口**」や「**結果 (最新節)**」だけの行を置かないでください。投稿しません"
     end
     warned = scan(text)
+    digest = accept_digest_of(text, path)
     if dry_run
       $stdout.print text
+      # 本文の stdout は変えない (文体の検査へ流す手順があるため)。digest は stderr に出す。一致は見ない。
+      warn "personal-packet: 警告を受け入れるときの digest: #{digest}" if warned
       return
     end
-    raise Warned if warned && !accept_warnings
+    raise Warned.new(digest, !accept_digest.nil?) if warned && accept_digest != digest
 
     # 投稿前に更新後の packet を作り、読み直して published が at になり、それ以外の field と
     # body が元と同じことまで確かめる。投稿だけ成功して更新が失敗する経路 (再試行で二重投稿) と、
@@ -1427,7 +1451,7 @@ module Packet
              personal-packet list [--json] [--all]
              personal-packet check <issue>
              personal-packet worker-update <issue> --stdin
-             personal-packet publish <issue> [--repo OWNER/REPO] [--dry-run] [--accept-warnings]
+             personal-packet publish <issue> [--repo OWNER/REPO] [--dry-run] [--accept-warnings <digest>]
              personal-packet pull <issue> [--repo OWNER/REPO] [--dry-run]
 
       作業単位 (Issue) ごとの packet .agent-packets/<issue>.md を扱う (docs/agent-packets.md)。
@@ -1435,7 +1459,7 @@ module Packet
       operation: branch / run-start / result / stop / round / review / entry / done。詳細は docs/agent-packets.md。
       check は packet を書く前の更新先の検査 (exit 0 で path を出す / 1 = 拒否 / 2 = 判定できない)。
       publish は同じ directory の personal-public-safety-gate --stdin が exit 0 のときだけ投稿する。gate が
-      警告を出したら投稿せず exit 1 (人が --dry-run で確かめてから --accept-warnings で投稿する)。
+      警告を出したら投稿せず exit 1 (人が --dry-run で確かめてから、その回の digest を --accept-warnings に渡して投稿する)。
       publish / pull は --repo が無く env の GH_REPO があれば exit 2 で止まる (GH_REPO を外すか --repo を付ける)。
     USAGE
   end
@@ -1500,7 +1524,7 @@ module Packet
       issue = nil
       repo = nil
       dry_run = false
-      accept_warnings = false
+      accept_digest = nil
       i = 0
       while i < rest.size
         a = rest[i]
@@ -1508,8 +1532,14 @@ module Packet
         when "--dry-run" then dry_run = true
         when "--accept-warnings"
           raise Error, "--accept-warnings は publish だけの option です" unless cmd == "publish"
+          raise Error, "--accept-warnings は 1 回だけ指定してください" if accept_digest
 
-          accept_warnings = true
+          accept_digest = rest[i + 1]
+          unless accept_digest&.match?(DIGEST_RE)
+            raise Error, "--accept-warnings には、警告を確かめた回の digest (64 字の小文字の 16 進) を渡してください"
+          end
+
+          i += 1
         when "--repo"
           repo = rest[i + 1]
           raise Error, "--repo は OWNER/REPO 形式で指定してください" unless repo&.match?(REPO_RE) && !repo.start_with?("-")
@@ -1538,7 +1568,7 @@ module Packet
 
         pull(packet_dir, issue.to_i, repo: repo, dry_run: dry_run)
       else
-        publish(packet_dir, issue, repo: repo, dry_run: dry_run, accept_warnings: accept_warnings)
+        publish(packet_dir, issue, repo: repo, dry_run: dry_run, accept_digest: accept_digest)
       end
       0
     else
@@ -1550,9 +1580,15 @@ module Packet
   rescue Rejected
     warn "personal-packet: #{GATE_NAME} が止めました。投稿しません"
     1
-  rescue Warned
-    warn "personal-packet: #{GATE_NAME} が警告を出しました。投稿しません。--dry-run で本文と警告を人に見せ、" \
-         "意図した内容だと確かめたら --accept-warnings を付けて再実行してください"
+  rescue Warned => e
+    if e.mismatch
+      warn "personal-packet: --accept-warnings の digest が今の本文と違います (確かめた後に本文が変わりました)。" \
+           "投稿しません。--dry-run で今の本文と警告を人に見せ直してください"
+    else
+      warn "personal-packet: #{GATE_NAME} が警告を出しました。投稿しません。--dry-run で本文と警告を人に見せ、" \
+           "意図した内容だと確かめたら、その回の digest を --accept-warnings に渡して再実行してください"
+    end
+    warn "personal-packet: 警告を受け入れるときの digest: #{e.digest}"
     1
   rescue Error => e
     warn "personal-packet: error: #{e.message}"

@@ -15,7 +15,7 @@ risk:
 # #947 で check の文体の検査と、worker への brief の commit message の検査に --title-line を付ける。
 review:
   human_review: approved
-  approved_build_id: sha256:40db83e95e696979e9e78b4ce9b550111a1cc52addcc0310434c104798b3282d
+  approved_build_id: sha256:ab5dbfa071b910aeace5c703c2e2b876982de554cdb8d12d3e2222ab1f920bca
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-codex-worker-run.rb
