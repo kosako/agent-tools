@@ -15,7 +15,7 @@ risk:
 # #845 で NUL 区切りの path 検査口を追加し、公開前の検査にも使用する。
 review:
   human_review: approved
-  approved_build_id: sha256:8043e745b591c2409250ca6fe92316eb2e9de8d82ee172e960fd79d935a2873f
+  approved_build_id: sha256:66b843991f5a45acd93fe1b2084e060cb9ede97b0aa3a5b4786702f8931fa035
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-public-safety-gate.rb

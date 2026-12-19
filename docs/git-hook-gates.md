@@ -37,7 +37,8 @@ hard な床は従来どおりここに載せない (credential 隔離 / egress /
 運用 instruction)。push の前には、push で公開される累積差分・各 commit の差分と message・branch 名と、
 その push で作る PR の題名と本文をまとめて `--stdin` に通す (#413。hook ではなく手順の側で、各 skill と
 運用 instruction。pre-push の stage には gate を置かない)。CI には置かない (push した時点で public に
-なるので、公開前の確認にならない)。トレーラ喪失 (squash / rebase) への対処は消費側 preflight (#202 の
+なるので、公開前の確認にならない)。worker の `check` は、各 commit の author と committer の名前とメールも
+通す (#1009)。トレーラ喪失 (squash / rebase) への対処は消費側 preflight (#202 の
 routing-preflight) の領分。
 
 ## 構成と配線(所有分界)
@@ -124,7 +125,8 @@ local pattern file のみ。diff は `--text --no-textconv` で取る (#414): bi
 | definite | private key block (`-----BEGIN ... PRIVATE KEY-----` と PGP の `PRIVATE KEY BLOCK`) / 既知 token 形 (GitHub `ghp_` `gho_` `ghu_` `ghs_` `ghr_` `github_pat_`、AWS `AKIA`、Slack `xox[baprs]-`、Anthropic `sk-ant-`、OpenAI `sk-proj-` `sk-svcacct-` `sk-admin-` と旧形式の `sk-` + 英数字 48 文字、Stripe `sk_live_` `sk_test_`) / 実 `$HOME` path の literal / `*.local` `*.local.md` `.agent-packets/` `.agent-session-progress/` 配下の staged 追加または `--paths` の入力 / local pattern 一致 | exit 1 で block |
 | suspicious | 汎用 credential 代入ヒューリスティック | 警告のみ (block しない) |
 
-- **escape (明示確認)**: レビュー済みの誤検知は該当行に `public-safety: allow` を書く。
+- **escape (明示確認)**: レビュー済みの誤検知は該当行に `public-safety: allow` を書く。効くのは pre-commit mode と
+  commit-msg mode だけで、下の stdin mode では効かせない (#1009)。
 - **local pattern file**: `~/.config/agent-tools/public-safety-patterns.local`
   (1 行 1 Ruby regex、`#` コメント可・untracked のユーザー正本)。planning tool の
   domain 等、**public repo に書けないパターンはここに置く** (tracked な gate 本体には
@@ -146,7 +148,9 @@ local pattern file のみ。diff は `--text --no-textconv` で取る (#414): bi
   usage + exit 2 (dispatcher は pre-commit に引数を渡さない)。
 
 **stdin mode (`--stdin`)**: pre-commit mode と同じ pattern (definite + local pattern file +
-実 `$HOME`、allow pragma も同じ) で stdin の text を行単位に scan する。git には触らず、
+実 `$HOME`) で stdin の text を行単位に scan する。allow pragma は効かせず、pragma のある行も他の行と同じく検査する
+(#1009)。公開する本文は、worker の結果や監査の結果を写した文など、外から来た文を含みうるため。pragma を含むだけの行は
+finding にならない。止まったときは該当行を直す。git には触らず、
 path 判定 (`local-only-file`) は対象外。finding は `stdin:<line>` で報告し、exit 契約も
 同じ。公開する text を公開の前に通す検査口で、Issue / PR / コメントの題名と本文を投稿する前と、push で
 公開される内容 (累積差分・各 commit の差分と message・branch 名・その push で作る PR の題名と本文) を push

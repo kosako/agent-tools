@@ -148,7 +148,7 @@ module CodexWorkerStopCases
     add.call("backup_changes commits_this_run", ["collect"], "clone")
     add.call("check", ["check"], "fetch")
     add.call("check_trailers", ["check"], "trailer")
-    add.call("publish_git check_merges check_style check_docs_style check_publish_gate check_destination check_marker", ["check"], "public-safety")
+    add.call("publish_git check_merges check_style check_docs_style identity_material check_publish_gate check_destination check_marker", ["check"], "public-safety")
     cases = Set.new
     generic_io = false
     methods.each do |method, body|

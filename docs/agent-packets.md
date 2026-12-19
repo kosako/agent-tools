@@ -210,7 +210,8 @@ Issue コメントへ写すのは **`結果` の最新節 + `次の入口` の�
   exit 0 のまま警告を出す) でも、`publish` は投稿せず exit 1 で止まる (#413)。`--dry-run` で本文と警告を
   人に見せ、人が意図した内容だと確かめたときだけ `--accept-warnings` を付けて投稿する (agent が自分の
   判断で付けない)。
-  レビュー済みの誤検知は該当行に `public-safety: allow` を書く (commit と同じ escape)。
+  公開する本文では、誤検知でも `public-safety: allow` (allow pragma) は効かない。gate の stdin mode の決まりで (#1009)、
+  該当行を直してから publish し直す。
   **planning tool の URL は local pattern file (`~/.config/agent-tools/public-safety-patterns.local`)
   に domain を置いてはじめて止まる** (gate 本体は public repo なので持たない。不在なら外部 URL は
   素通りする)。packet を運用する machine には先に置く。
@@ -530,7 +531,8 @@ orchestrator (Claude) が packet を Codex の worker に委譲するときの�
   記録」、手順は委譲 skill。
 - **PR**: orchestrator が PR に含まれる追加 commit (base OID から head までの
   `git log <base-oid>..<head-oid>`。共有祖先は含めない) の trailer がすべて Codex のみであることを
-  確認し、続けて公開する内容 (累積差分・各 commit の差分・全 commit の message・branch 名・PR の題名と本文) を
+  確認し、続けて公開する内容 (累積差分・各 commit の差分・全 commit の message・各 commit の author と committer・branch 名・
+  PR の題名と本文) を
   public-safety の gate に通して、exit 0 で警告が無いときだけ push し、PR を作る (#413。警告が出たら人に見せて
   判断を仰ぐ。手順は委譲 skill の §7 と `LAUNCH.md` §9)。gate が無い・exit 0 でないとき
   (`Blocked at: public-safety`) は push も PR 作成もせず、packet は open のまま置く (既に review なら保持)。

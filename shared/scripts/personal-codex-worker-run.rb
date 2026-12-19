@@ -1040,6 +1040,20 @@ module CodexWorkerRun
       @docs_style_findings = inputs.sum { |input| input["findings"].size }
     end
 
+    # 公開範囲の各 commit の author と committer の名前とメールを、1 欄 1 行の材料にする (#1009)。push で公開される値なので、
+    # 差分や message と同じく gate に通す。mailmap は通さず、commit にある元の値を読む。取得した記録が公開範囲の commit と
+    # 1 対 1 で対応しないとき (一部の commit が欠けたとき、欄に NUL があって区切りがずれたときを含む) は、材料が欠けるので
+    # publish-material で止める。
+    # 値は header の 1 行から読むので改行を含まない。値は出力しない。
+    def identity_material(commits)
+      raw = publish_git("log", "-z", "--no-mailmap", "--format=%H%x00%an%x00%ae%x00%cn%x00%ce", @range)
+      fields = raw.split("\0", -1)
+      stop("publish-material") unless fields.pop == ""
+      records = fields.each_slice(5).to_a
+      stop("publish-material") unless records.map(&:first).sort == commits.sort
+      records.map { |record| record.drop(1).join("\n") + "\n" }.join.b
+    end
+
     def check_publish_gate
       commits = publish_git("rev-list", "--reverse", @range).lines.map(&:chomp)
       paths = commits.map do |oid|
@@ -1049,6 +1063,7 @@ module CodexWorkerRun
       material = publish_git("diff", @base, @head, "--text", "--no-textconv", "--no-ext-diff")
       material << publish_git("log", "--format=%B", @range)
       material << publish_git("log", "-p", "--format=", @range, "--text", "--no-textconv", "--no-ext-diff")
+      material << identity_material(commits)
       material << @branch.b << "\n" << @publish_text.b
 
       _out, rc, err = capture([sibling("personal-public-safety-gate"), "--paths"], paths)

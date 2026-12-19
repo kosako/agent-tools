@@ -178,8 +178,17 @@ st = PublicSafetyGate.scan_text("clean\nx = '#{gh_token}'\nsee /Users/ghost-user
                                 [], "/Users/ghost-user")
 check("scan_text が stdin:line を帰属",
       st.map { |f| [f.file, f.line, f.name] } == [["stdin", 2, "github-token"], ["stdin", 3, "home-path"]])
-check("scan_text も allow pragma を尊重",
+check("scan_text の既定は allow pragma を尊重 (commit-msg mode)",
       PublicSafetyGate.scan_text("x = '#{gh_token}' # public-safety: allow\n", [], nil).empty?)
+# #1009: stdin mode は allow pragma を効かせない。印の行も他の行と同じく検査し、行番号も変えない
+check("allow_pragma: false では印のある行も検出 (行番号つき)",
+      PublicSafetyGate.scan_text("public-safety: allow\nx = '#{gh_token}' # public-safety: allow\n", [], nil, allow_pragma: false)
+        .map { |f| [f.line, f.name] } == [[2, "github-token"]])
+check("allow_pragma: false で印だけの行は finding なし",
+      PublicSafetyGate.scan_text("see public-safety: allow\n", [], nil, allow_pragma: false).empty?)
+check("allow_pragma: false でも local pattern と home を検出",
+      PublicSafetyGate.scan_text("internal-tool-x /Users/ghost-user/a # public-safety: allow\n", [["local-pattern:1", /internal-tool-x/]],
+                                 "/Users/ghost-user", allow_pragma: false).map(&:name) == ["local-pattern:1", "home-path"])
 check("scan_text が local pattern を definite で検出",
       PublicSafetyGate.scan_text("see internal-tool-x\n", [["local-pattern:1", /internal-tool-x/]], nil)
         .map { |f| [f.line, f.name, f.severity] } == [[1, "local-pattern:1", :definite]])
@@ -323,6 +332,12 @@ set -e
 echo "$out" | grep -q "leak.txt:1" || fail "finding should name file:line: $out"
 echo "$out" | grep -q "github-token" || fail "finding should name pattern: $out"
 echo "$out" | grep -q "$gh_token" && fail "finding must not echo the secret value"
+echo "$out" | grep -q "を書いて" || fail "pre-commit hint should still offer the pragma (#1009): $out"
+(cd "$repo" && git rm -q --cached leak.txt && rm leak.txt)
+# #1009: pre-commit mode は今のまま allow pragma を効かせる (人が commit の前に見る行の escape)
+printf 'token = "%s" # public-safety: allow\n' "$gh_token" > "$repo/leak.txt"
+(cd "$repo" && git add leak.txt)
+(cd "$repo" && as_human ruby "$pubsafe_src" >/dev/null 2>&1) || fail "pre-commit: allow pragma should still exempt the line"
 (cd "$repo" && git rm -q --cached leak.txt && rm leak.txt)
 
 # #414: binary とみなす file (`-diff` 属性 / NUL を含む内容) と textconv を設定した file も、元の中身の追加行を見る。
@@ -479,9 +494,27 @@ echo "$out" | grep -q "stdin:2: \[github-token\]" || fail "stdin finding should 
 echo "$out" | grep -q "$gh_token" && fail "stdin mode must not echo the secret value"
 echo "$out" | grep -q "再実行" || fail "stdin mode hint should say re-run, not re-commit: $out"
 
-printf 'token = "%s" # public-safety: allow\n' "$gh_token" | \
-  (cd "$tmp/nogit" && as_human ruby "$pubsafe_src" --stdin 2>/dev/null) || \
-  fail "stdin mode: allow pragma should pass"
+# #1009: stdin mode では allow pragma が効かない。印と token が同じ行なら止め、案内は印を勧めない
+set +e
+out=$(printf 'clean\nx = "%s" # public-safety: allow\n' "$gh_token" | (cd "$tmp/nogit" && as_human ruby "$pubsafe_src" --stdin 2>&1))
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "stdin mode: allow pragma must not exempt a token (rc=$rc)"
+echo "$out" | grep -q "stdin:2: \[github-token\]" || fail "stdin mode: pragma line should carry stdin:line: $out"
+echo "$out" | grep -q "$gh_token" && fail "stdin mode must not echo the secret value on a pragma line"
+echo "$out" | grep -q "を書いて" && fail "stdin mode hint must not suggest the pragma: $out"
+echo "$out" | grep -q "public-safety: allow\` は効きません" || fail "stdin mode hint should say the pragma does not apply: $out"
+set +e
+out=$(printf 'see public-safety: allow here\n' | (cd "$tmp/nogit" && as_human ruby "$pubsafe_src" --stdin 2>&1))
+rc=$?
+set -e
+[ "$rc" -eq 0 ] && [ -z "$out" ] || fail "stdin mode: a pragma-only line should pass quietly (rc=$rc): $out"
+set +e
+out=$(printf 'password = "%s" # public-safety: allow\n' hunter2secret | (cd "$tmp/nogit" && as_human ruby "$pubsafe_src" --stdin 2>&1))
+rc=$?
+set -e
+[ "$rc" -eq 0 ] || fail "stdin mode: suspicious on a pragma line should not block (rc=$rc)"
+echo "$out" | grep -q "^public-safety-gate: warning: stdin:1: \[credential-assignment\]" || fail "stdin mode: suspicious on a pragma line should warn: $out"
 
 # local pattern file は stdin でも効く / 壊れていれば exit 2
 echo "secret-project-zeta" > "$tmp/home/.config/agent-tools/public-safety-patterns.local"
@@ -542,6 +575,11 @@ set -e
 echo "$out" | grep -q "commit-msg:3: \[github-token\]" || fail "commit-msg finding should carry commit-msg:line: $out"
 echo "$out" | grep -q "$gh_token" && fail "commit-msg mode must not echo the secret value"
 echo "$out" | grep -q "commit message を直して" || fail "commit-msg mode hint should mention the commit message: $out"
+echo "$out" | grep -q "を書いて" || fail "commit-msg mode hint should still offer the pragma (#1009): $out"
+# #1009: commit-msg mode は今のまま allow pragma を効かせる (人が commit の前に見る行の escape)
+printf 'subject\n\nsee x = "%s" # public-safety: allow\n' "$gh_token" > "$msgf"
+(cd "$tmp/nogit" && as_human ruby "$pubsafe_src" --commit-msg "$msgf" >/dev/null 2>&1) || \
+  fail "commit-msg mode: allow pragma should still exempt the line"
 # local pattern (私物の語) も block する。comment 行、scissors に似た行、正規の scissors 行より後も見る
 echo "secret-project-zeta" > "$tmp/home/.config/agent-tools/public-safety-patterns.local"
 printf 'subject\n\nabout secret-project-zeta\n' > "$msgf"

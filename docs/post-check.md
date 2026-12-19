@@ -103,7 +103,7 @@ exit 0 を確かめてから、別の呼び出しで投稿します。検査と�
 - operating-loop の「Public safety check」「PR の完了条件」「merge 後に見つかった誤り」が、PR と Issue の作成の前の使い方
   (`--marker-kind pr`、`--marker-kind escape-issue`) を指します。
 - `personal-codex-worker` の PR の作成では、題名と本文を `personal-post-check` に通してから `check` にかけます。
-  `check` は題名と本文に加えて、差分と commit message、branch 名も gate に通します。
+  `check` は題名と本文に加えて、差分と commit message、commit の author と committer、branch 名も gate に通します。
   題名か本文に gate の警告があると、post-check と `check` の両方で人の確認を求めます。
   同じ本文への重複検査は、この委譲の手順では例外として行います。
 - `personal-maintenance-sweep` の起票・fix の PR は、今の手順 (検査を 1 つずつ) のままです。

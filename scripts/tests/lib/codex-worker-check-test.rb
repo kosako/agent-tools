@@ -58,6 +58,23 @@ write_fake_git(<<~'FAKE')
     messages) for arg in "$@"; do [ "$arg" = --format=%B ] && fail_here=1; done ;;
     patches) for arg in "$@"; do [ "$arg" = -p ] && fail_here=1; done ;;
     paths) [ "${3-}" = diff-tree ] && fail_here=1 ;;
+    identity) for arg in "$@"; do [ "$arg" = --no-mailmap ] && fail_here=1; done ;;
+    identity-short)
+      # identity の取得だけを、exit 0 のまま 1 commit 分に縮める (#1009。材料の欠けを見るか)。
+      for arg in "$@"; do
+        if [ "$arg" = --no-mailmap ]; then exec "$FAKE_GIT_REAL" "$@" -n 1; fi
+      done ;;
+    identity-other)
+      # identity の取得だけを、同じ数の別の commit (main の最後の 1 つ) に差し替える (#1009。OID の対応を見るか)。
+      case " $* " in *" --no-mailmap "*)
+        i=0 n=$#
+        for arg in "$@"; do
+          i=$((i + 1))
+          [ "$i" -eq 1 ] && set --
+          if [ "$i" -eq "$n" ]; then set -- "$@" HEAD~1..HEAD; else set -- "$@" "$arg"; fi
+        done
+        exec "$FAKE_GIT_REAL" "$@" ;;
+      esac ;;
   esac
   if [ -n "$fail_here" ]; then
     echo PRIVATE-BODY >&2
@@ -551,6 +568,69 @@ reset_packet("branch: #{name}\nlast_run: #{RUN.to_json}\n")
 commit
 failure("public-safety", "publish-gate")
 
+# #1009: 公開する材料では、例外の印 (public-safety: allow) のある行も検査する。印を含むだけの行は止めない。
+PRAGMA = ["public-safety", "allow"].join(": ")
+branch
+commit("pragma message publish-denied-value # #{PRAGMA}\n\n#{TRAILER}")
+failure("public-safety", "publish-gate")
+assert(File.read(File.join(RUN, "gate-publish.err")).include?("[local-pattern:1]"), "pragma message line is scanned")
+branch
+commit("implementation\n\n#{TRAILER}", "publish-denied-value # #{PRAGMA}\n")
+failure("public-safety", "publish-gate")
+branch
+commit("implementation\n\n#{TRAILER}", "the #{PRAGMA} pragma is only mentioned here\n")
+result = invoke_check(0)
+assert(result["status"] == "READY", "a pragma-only line passes the publish gate")
+File.write(BODY, "PRIVATE-BODY # #{PRAGMA} publish-denied-value\nCloses #7\n")
+failure("public-safety", "publish-gate")
+File.write(BODY, "PRIVATE-BODY\nCloses #7\n")
+
+# #1009: 各 commit の author と committer の名前とメールも公開する材料。どの欄も 1 つずつ検査する。途中の commit も見る。
+IDENTITY_ENV = { "GIT_AUTHOR_NAME" => "Safe Author", "GIT_AUTHOR_EMAIL" => "author@example.invalid",
+                 "GIT_COMMITTER_NAME" => "Safe Committer", "GIT_COMMITTER_EMAIL" => "committer@example.invalid" }.freeze
+def identity_commit(overrides, content = "identity\n")
+  File.write(File.join(CLONE, "work.txt"), content)
+  git(CLONE, "add", "work.txt")
+  run_cmd(IDENTITY_ENV.merge(overrides), REAL_GIT, "-C", CLONE, "commit", "--allow-empty", "-qm", "identity\n\n#{TRAILER}")
+end
+{ "GIT_AUTHOR_NAME" => "Name publish-denied-value", "GIT_AUTHOR_EMAIL" => "publish-denied-value@example.invalid",
+  "GIT_COMMITTER_NAME" => "Name publish-denied-value", "GIT_COMMITTER_EMAIL" => "publish-denied-value@example.invalid" }.each do |key, value|
+  branch
+  identity_commit(key => value)
+  identity_commit({}, "later\n")
+  result = failure("public-safety", "publish-gate")
+  assert(File.read(File.join(RUN, "gate-publish.err")).include?("[local-pattern:1]"), "#{key} is scanned")
+  assert(!JSON.generate(result).include?("publish-denied-value"), "#{key} value is not returned")
+end
+# mailmap は通さない。mailmap の後の値だけが denied なら止めない。元の値だけが denied なら止める。mailmap は main の設定で渡す
+# (.mailmap を commit すると、その差分が先に止まるため)。
+IDENTITY_MAILMAP = File.join(ROOT, "identity.mailmap")
+File.write(IDENTITY_MAILMAP, "Name publish-denied-value <publish-denied-value@example.invalid> Safe Author <author@example.invalid>\n")
+git(MAIN, "config", "mailmap.file", IDENTITY_MAILMAP)
+git(MAIN, "config", "log.mailmap", "true")
+branch
+identity_commit({})
+result = invoke_check(0)
+assert(result["status"] == "READY", "mailmap-only value does not stop")
+File.write(IDENTITY_MAILMAP, "Safe Author <author@example.invalid> Name <publish-denied-value@example.invalid>\n")
+branch
+identity_commit("GIT_AUTHOR_EMAIL" => "publish-denied-value@example.invalid", "GIT_AUTHOR_NAME" => "Name")
+failure("public-safety", "publish-gate")
+git(MAIN, "config", "--unset", "mailmap.file")
+git(MAIN, "config", "--unset", "log.mailmap")
+# 取得した記録が公開範囲の commit より少ない (exit 0) なら、材料が欠けるので止める。
+branch
+identity_commit({})
+identity_commit({}, "second\n")
+failure("public-safety", "publish-material", { "FAKE_CHECK_GIT_STEP" => "identity-short" })
+assert(check_events.none? { |a| a.first == "personal-public-safety-gate" || a.first == "gh" }, "short identity material prevents gate")
+# 数が同じでも、別の commit の記録なら止める。
+assert(git(MAIN, "rev-list", "--count", "HEAD").to_i >= 2, "main has a parent for the substitute range")
+branch
+identity_commit({})
+failure("public-safety", "publish-material", { "FAKE_CHECK_GIT_STEP" => "identity-other" })
+assert(check_events.none? { |a| a.first == "personal-public-safety-gate" || a.first == "gh" }, "other identity material prevents gate")
+
 branch
 commit
 failure("public-safety", "destination", { "FAKE_GH_VIEW_FAIL" => "1" })
@@ -625,8 +705,8 @@ end
   assert(result["blocked_at"] == at, "git failure classified")
   assert(check_events.none? { |a| a.first == "personal-public-safety-gate" || a.first == "gh" }, "git failure prevents publication gate and destination")
 end
-%w[origin-fetch head base messages patches paths].each do |step|
-  at = %w[messages patches paths].include?(step) ? "public-safety" : "trailer"
+%w[origin-fetch head base messages patches paths identity].each do |step|
+  at = %w[messages patches paths identity].include?(step) ? "public-safety" : "trailer"
   code = at == "trailer" ? "trailer" : "publish-material"
   failure(at, code, { "FAKE_CHECK_GIT_STEP" => step })
   assert(check_events.none? { |a| a.first == "personal-public-safety-gate" || a.first == "gh" }, "late git failure prevents gate and destination")
