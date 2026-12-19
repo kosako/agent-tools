@@ -114,9 +114,10 @@ const homes = {
   noexec: makeHome("noexec", "real", 0o644),
   exit1: makeHome("exit1", "#!/bin/sh\nexit 1\n", 0o755),
   garbage: makeHome("garbage", "#!/bin/sh\necho 'not json at all'\n", 0o755),
-  // pid を cwd (= fake ctx の directory) に書いてから寝る。group kill で子 (sh) と孫 (sleep) が
-  // 消えることを確かめるため。引数 warmup では pid を書かずに終わる (下の warm-up 用)。
-  slow: makeHome("slow", `#!/bin/sh\ncase "$1" in warmup) exit 0 ;; esac\necho $$ > child.pid\nsleep 5 &\necho $! > grandchild.pid\nwait\n`, 0o755),
+  // pid を cwd (= fake ctx の directory) に足してから寝る。group kill で子 (sh) と孫 (sleep) が
+  // 消えることを確かめるため。起動のたびに 1 行ずつ足す (上書きすると、続けて timeout を起こす case で初回の pid を
+  // 見られない。#993)。引数 warmup では pid を書かずに終わる (下の warm-up 用)。
+  slow: makeHome("slow", `#!/bin/sh\ncase "$1" in warmup) exit 0 ;; esac\necho $$ >> child.pid\nsleep 5 &\necho $! >> grandchild.pid\nwait\n`, 0o755),
   // timeout の止め方 (#467)。termClean の子は TERM で終わる。termIgnorer の子は TERM を無視し、stdio を閉じて
   // 残る (親が TERM で終わると、group に member が居ても close が先に来る形)。
   termClean: makeHome("term-clean", termScript("sleep 15 &"), 0o755),
@@ -557,21 +558,22 @@ const failOpenCases = [
   ["script times out", homes.slow],
 ]
 
-async function assertGroupKilled(label) {
-  await new Promise((r) => setTimeout(r, KILL_SETTLE_MS))
-  for (const name of ["child.pid", "grandchild.pid"]) {
-    const pid = Number(readFileSync(join(ctxDir, name), "utf8").trim())
-    assert(Number.isInteger(pid) && pid > 0, `${label}: ${name} was not written by the fake script`)
-    let alive = true
-    try {
-      process.kill(pid, 0)
-    } catch (error) {
-      alive = error.code !== "ESRCH"
-    }
-    if (alive) process.kill(pid, "SIGKILL")
-    assert(!alive, `${label}: process group kill left ${name} ${pid} alive`)
-    rmSync(join(ctxDir, name))
+// slow を starts 回起動した case の終わりに、どの回の子と孫も group kill で消えたことを見る (#993)。記録した pid が
+// KILL_SETTLE_MS 以内に消えるのを待ち、残っていたものは判定の前に KILL する (test が落ちるときも残さない)。記録は
+// 消す (次の case に持ち越さない)。
+async function assertGroupKilled(label, starts) {
+  const names = ["child.pid", "grandchild.pid"]
+  const recorded = names.map((name) => [name, readLines(join(ctxDir, name)).map(Number)])
+  const valid = (pid) => Number.isInteger(pid) && pid > 1
+  const pids = recorded.flatMap(([, list]) => list.filter(valid))
+  await waitFor(() => !pids.some(isAlive), KILL_SETTLE_MS)
+  const alive = recorded.flatMap(([name, list]) => list.flatMap((pid, i) => (valid(pid) && isAlive(pid) ? [{ name, start: i + 1, pid }] : [])))
+  for (const { pid } of alive) process.kill(pid, "SIGKILL")
+  for (const name of names) rmSync(join(ctxDir, name), { force: true })
+  for (const [name, list] of recorded) {
+    assert(list.length === starts && list.every(valid), `${label}: the fake script must write one pid to ${name} per start (${starts}), got ${JSON.stringify(list)}`)
   }
+  assert(alive.length === 0, `${label}: process group kill left ${alive.map(({ name, start, pid }) => `${name} of start ${start} (${pid})`).join(", ")} alive`)
 }
 
 for (const [label, home] of failOpenCases) {
@@ -588,7 +590,7 @@ for (const [label, home] of failOpenCases) {
   assertWarns(client, 1, `P5 ${label} (warn once per script)`)
   if (home === homes.slow) {
     assert(elapsed >= SHORT_TIMEOUT_MS - 50, `P5 ${label}: resolved before the timeout (${elapsed} ms)`)
-    await assertGroupKilled(`P5 ${label}`)
+    await assertGroupKilled(`P5 ${label}`, 2)
   }
   console.log(`ok P5 fail-open: ${label}`)
 }
@@ -1349,7 +1351,7 @@ for (const [label, home] of failOpenCases) {
   assertWarns(client, 1, `E6 ${label} (warn once per script)`)
   if (home === homes.slow) {
     assert(elapsed >= SHORT_TIMEOUT_MS - 50, `E6 ${label}: resolved before the timeout (${elapsed} ms)`)
-    await assertGroupKilled(`E6 ${label}`)
+    await assertGroupKilled(`E6 ${label}`, 2)
   }
   console.log(`ok E6 fail-open: ${label}`)
 }
@@ -1546,7 +1548,7 @@ for (const [label, home] of failOpenCases) {
   assertWarns(client, 1, `Q4 ${label} (warn once per script)`)
   if (home === homes.slow) {
     assert(elapsed >= SHORT_TIMEOUT_MS - 50, `Q4 ${label}: resolved before the timeout (${elapsed} ms)`)
-    await assertGroupKilled(`Q4 ${label}`)
+    await assertGroupKilled(`Q4 ${label}`, 2)
   }
   console.log(`ok Q4 fail-open: ${label}`)
 }

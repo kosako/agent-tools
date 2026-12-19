@@ -558,6 +558,45 @@ RUBY
 # ---- 4. 文書の確認の block --------------------------------------------------------------------------------------------
 [ -s "$tmp/block.sh" ] || fail "文書の確認の block を切り出せない"
 
+# 文書の場所の snapshot を、path ごとに 1 行で出す (#996)。lstat で読んだ種類、権限、owner、link の数、大きさ、mtime に、
+# 通常の file は中身の SHA-256 を、symlink は参照先の文字列を足し、参照先も辿って同じ形で出す (symlink を通した
+# 書き込みも見る)。存在しない path は absent の 1 行にする (block が作れば、後の snapshot が変わる)。ほかの理由で
+# 読めないときは exit 1 で終わり、test を落とす。引数: 文書の場所。
+cat > "$tmp/snapshot.rb" <<'RUBY'
+require "digest"
+hops = {}
+walk = lambda do |path, label|
+  st = begin
+    File.lstat(path)
+  rescue Errno::ENOENT
+    puts "#{label}\tabsent"
+    next
+  end
+  line = [label, st.ftype, format("%04o", st.mode & 0o7777), st.uid, st.gid, st.nlink, st.size,
+          "#{st.mtime.to_i}.#{format('%09d', st.mtime.nsec)}"]
+  case st.ftype
+  when "file"
+    puts((line + [Digest::SHA256.file(path).hexdigest]).join("\t"))
+  when "link"
+    target = File.readlink(path)
+    puts((line + [target]).join("\t"))
+    resolved = File.expand_path(target, File.dirname(path))
+    if hops.key?(resolved)
+      puts "#{label} ->\tloop"
+    else
+      hops[resolved] = true
+      walk.call(resolved, "#{label} ->")
+    end
+  when "directory"
+    puts line.join("\t")
+    Dir.children(path).sort.each { |name| walk.call(File.join(path, name), "#{label}/#{name}") }
+  else
+    puts line.join("\t")
+  end
+end
+walk.call(ARGV.fetch(0), ".")
+RUBY
+
 # fixture: そろった文書 (README と要求 1 つ) と manifest.json、state の catalog の JSON を作る。
 # 引数: 作る directory、state の JSON を書く file。
 make_fixture() {
@@ -589,7 +628,7 @@ edit_state() {
 # 引数: shell、case の名前、文書の directory、state の file、期待する exit、期待する stderr の行 (exit 0 なら空)。
 expect() {
   _sh=$1 _name=$2 _dir=$3 _state=$4 _rc=$5 _msg=$6
-  ls -laR "$_dir" > "$tmp/before" 2>&1 || true
+  ruby --disable-gems "$tmp/snapshot.rb" "$_dir" > "$tmp/before" || fail "$_sh: $_name: 文書の場所の snapshot を取れない (block の前)"
   _got=0
   catalog_dir="$_dir" catalog_state=$(cat "$_state") "$_sh" "$tmp/block.sh" > "$tmp/out" 2> "$tmp/err" || _got=$?
   [ "$_got" -eq "$_rc" ] || fail "$_sh: $_name: exit が $_rc でない ($_got): $(cat "$tmp/err")"
@@ -601,8 +640,8 @@ expect() {
     [ "$(wc -l < "$tmp/err" | tr -d ' ')" = 1 ] || fail "$_sh: $_name: stderr が 1 行でない: $(cat "$tmp/err")"
     [ "$(cat "$tmp/err")" = "catalog: $_msg" ] || fail "$_sh: $_name: stderr が違う: $(cat "$tmp/err") (want catalog: $_msg)"
   fi
-  ls -laR "$_dir" > "$tmp/after" 2>&1 || true
-  cmp -s "$tmp/before" "$tmp/after" || fail "$_sh: $_name: block が文書の場所を書き換えた"
+  ruby --disable-gems "$tmp/snapshot.rb" "$_dir" > "$tmp/after" || fail "$_sh: $_name: 文書の場所の snapshot を取れない (block の後)"
+  cmp -s "$tmp/before" "$tmp/after" || fail "$_sh: $_name: block が文書の場所を書き換えた: $(diff "$tmp/before" "$tmp/after")"
 }
 
 shells=sh

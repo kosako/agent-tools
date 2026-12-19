@@ -364,47 +364,102 @@ exit(@failed.zero? ? 0 : 1)
 RUBY
 
 # --- T5: INT と TERM ---------------------------------------------------------------------------------
+# 題材の test は、最初に自分の pid を hang.groups に足す。runner は test を新しい group の leader として起動するので、
+# この pid が題材の group になる。runner が題材を止めないときも、準備が期限までに終わらないときも、下の後片付けが
+# group ごと止める (#994)。
 mkdir "$tmp/hang"
-mk "$tmp/hang" a-test.sh "echo 'a started'; sleep 60 & echo \$! > '$tmp/hang.child'; : > '$tmp/hang.ready'; wait"
-mk "$tmp/hang" b-test.sh "trap '' TERM; echo \$\$ > '$tmp/hang.stubborn'; while :; do sleep 0.1; done"
+mk "$tmp/hang" a-test.sh "echo \$\$ >> '$tmp/hang.groups'; echo 'a started'; sleep 60 & echo \$! > '$tmp/hang.child'; : > '$tmp/hang.ready'; wait"
+mk "$tmp/hang" b-test.sh "echo \$\$ >> '$tmp/hang.groups'; trap '' TERM; echo \$\$ > '$tmp/hang.stubborn'; while :; do sleep 0.1; done"
 mk "$tmp/hang" c-test.sh 'echo never'
 for sig in TERM INT; do
-  rm -f "$tmp/hang.ready" "$tmp/hang.stubborn" "$tmp/hang.child"
+  rm -f "$tmp/hang.ready" "$tmp/hang.stubborn" "$tmp/hang.child" "$tmp/hang.groups"
   # sh は、後ろで走らせる command の INT を無視に設定する。runner に届くように、Ruby から起動して送る。
   ruby - "$runner" "$tmp" "$sig" <<'RUBY' || fail "hang: $sig: see above"
 runner, tmp, sig = ARGV
 out = File.join(tmp, "hang.out")
-pid = Process.spawn("ruby", runner, "--dir", File.join(tmp, "hang"), "--jobs", "2", out: [out, "w"], err: %i[child out], pgroup: true)
-limit = Time.now + 20
-sleep 0.05 until (File.exist?("#{tmp}/hang.ready") && File.size?("#{tmp}/hang.stubborn")) || Time.now > limit
-Process.kill(sig, pid)
+hang = File.join(tmp, "hang")
+# 準備 (2 本の題材が印を書くまで) と停止 (signal から runner の終わりまで) は、別々の期限で待つ。
+READY_SECONDS = 20
+STOP_SECONDS = 20
+ready = -> { File.exist?("#{tmp}/hang.ready") && File.size?("#{tmp}/hang.stubborn") }
+pid = nil
 done = nil
-sleep 0.05 until (done = Process.wait2(pid, Process::WNOHANG)) || Time.now > limit
-Process.kill("KILL", -pid) unless done
-child = File.read("#{tmp}/hang.child").to_i
-gone = [child, File.read("#{tmp}/hang.stubborn").to_i].all? do |p|
+runner_reaped = false
+# runner の group を KILL して回収する。
+kill_runner = lambda do
   begin
-    Process.kill(0, p)
-    false
-  rescue Errno::ESRCH
-    true
-  end
-end
-stubborn = File.read("#{tmp}/hang.stubborn").to_i
-# runner が止めなかった題材を残さない (test が落ちるときも)。
-[child, stubborn].each do |p|
-  begin
-    Process.kill("KILL", p) if p > 1
-  rescue Errno::ESRCH
+    Process.kill("KILL", -pid)
+  rescue Errno::ESRCH, Errno::EPERM
     nil
   end
+  begin
+    Process.wait(pid)
+  rescue Errno::ECHILD
+    nil
+  end
+  runner_reaped = true
 end
-text = File.read(out)
-ok = done && done[1].exitstatus == 1 && gone && text.include?("interrupted; running: #{tmp}/hang/a-test.sh, #{tmp}/hang/b-test.sh") &&
-     text.include?("a started") && !text.include?("c-test.sh") && !text.include?("total ")
-unless ok
-  warn "done=#{done.inspect} gone=#{gone} text=#{text}"
-  exit 1
+begin
+  pid = Process.spawn("ruby", runner, "--dir", hang, "--jobs", "2", out: [out, "w"], err: %i[child out], pgroup: true)
+  ready_limit = Time.now + READY_SECONDS
+  sleep 0.05 until ready.call || Time.now > ready_limit
+  unless ready.call
+    warn "the fixture did not get ready within #{READY_SECONDS} s: #{File.exist?(out) ? File.read(out) : ''}"
+    exit 1
+  end
+  Process.kill(sig, pid)
+  stop_limit = Time.now + STOP_SECONDS
+  sleep 0.05 until (done = Process.wait2(pid, Process::WNOHANG)) || Time.now > stop_limit
+  kill_runner.call unless done
+  child = File.read("#{tmp}/hang.child").to_i
+  stubborn = File.read("#{tmp}/hang.stubborn").to_i
+  gone = [child, stubborn].all? do |p|
+    begin
+      Process.kill(0, p)
+      false
+    rescue Errno::ESRCH
+      true
+    end
+  end
+  text = File.read(out)
+  ok = done && done[1].exitstatus == 1 && gone && text.include?("interrupted; running: #{tmp}/hang/a-test.sh, #{tmp}/hang/b-test.sh") &&
+       text.include?("a started") && !text.include?("c-test.sh") && !text.include?("total ")
+  unless ok
+    warn "done=#{done.inspect} gone=#{gone} text=#{text}"
+    exit 1
+  end
+ensure
+  # runner が止めなかった題材を残さない (test が落ちるとき、準備が終わらないとき、例外のときも)。runner を止めて
+  # 回収した後に、題材が足した group と孫の pid を KILL する。pid を書く前の題材は、argv の目印 (題材の dir) で探して
+  # group ごと止める。最後に、止めたものが消えるのを待つ (後ろの pgrep と食い違わないように)。
+  kill_runner.call if pid && !done && !runner_reaped
+  recorded = %w[hang.groups hang.child hang.stubborn].flat_map do |name|
+    File.read(File.join(tmp, name)).split.map(&:to_i)
+  rescue Errno::ENOENT
+    []
+  end
+  found = IO.popen(["pgrep", "-f", hang], &:read).split.map(&:to_i)
+  pids = (recorded + found).uniq.select { |p| p > 1 && p != Process.pid }
+  targets = pids.flat_map { |p| [-p, p] }
+  targets.each do |t|
+    begin
+      Process.kill("KILL", t)
+    rescue Errno::ESRCH, Errno::EPERM
+      nil
+    end
+  end
+  left = lambda do
+    targets.select do |t|
+      begin
+        Process.kill(0, t)
+        true
+      rescue Errno::ESRCH, Errno::EPERM
+        false
+      end
+    end
+  end
+  settle_limit = Time.now + 5
+  sleep 0.05 until left.call.empty? || Time.now > settle_limit
 end
 RUBY
 done
