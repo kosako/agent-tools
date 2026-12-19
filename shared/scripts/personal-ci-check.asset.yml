@@ -14,9 +14,11 @@ risk:
 # 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 # #880 で、libyaml (0.2.6 から) の入れ子の上限の失敗を DepthGuard と同じ理由に揃えた。
+# #987 で、gh を起動した後の例外 (reader の thread を作れない、割り込まれた、など) でも、gh と group を止めて
+# 回収するようにした (割り込みへの備えは best effort)。
 review:
   human_review: approved
-  approved_build_id: sha256:4d5a1006887145bfa71d68edc2e93818b0f4c6a359d9776fb950d25f988d38a8
+  approved_build_id: sha256:1a33608c272074d1d59512b11844496e705334a6c74c771d30334baf6223155c
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-ci-check.rb

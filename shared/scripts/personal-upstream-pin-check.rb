@@ -99,47 +99,85 @@ module UpstreamPinCheck
 
     private
 
+    # 起動した後に例外が出たとき (reader の thread を作れない、割り込まれた、など) も、回収していない gh と group を
+    # 止めて回収する (#987)。
     def run_gh(args)
       out_r, out_w = IO.pipe
       err_r, err_w = IO.pipe
-      pid = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
-                                                                  pgroup: true)
+      @live = nil # 起動して、まだ回収していない gh の PID
+      readers = []
+      # 起動と PID の記録の間で割り込まれると、起動した gh を見失うので、その間は thread の割り込みを保留する (best effort)。
+      Thread.handle_interrupt(Object => :never) do
+        @live = Process.spawn({ "GH_REPO" => nil }, "gh", *args, chdir: @dir, in: File::NULL, out: out_w, err: err_w,
+                                                                      pgroup: true)
+      end
       out_w.close
       err_w.close
-      readers = [Thread.new { out_r.read }, Thread.new { err_r.read }]
-      readers.each { |reader| reader.report_on_exception = false }
+      readers << reader(out_r)
+      readers << reader(err_r)
       while readers.any?(&:alive?)
-        abandon(pid, readers) if Time.now >= @deadline
+        abandon(readers) if Time.now >= @deadline
         sleep 0.05
       end
+      # 回収 (wait2) と @live を消すことの間は割り込みを保留し、回収した PID に signal を送らない (best effort)。
       status = nil
-      until (status = Process.wait2(pid, Process::WNOHANG)&.last)
-        abandon(pid, readers) if Time.now >= @deadline
+      loop do
+        Thread.handle_interrupt(Object => :never) do
+          status = Process.wait2(@live, Process::WNOHANG)&.last
+          @live = nil if status
+        end
+        break if status
+
+        abandon(readers) if Time.now >= @deadline
         sleep 0.05
       end
       [readers[0].value, status]
     rescue SystemCallError
       raise UpstreamError, "gh を起動できない"
     ensure
-      [out_r, err_r].each { |io| io&.close unless io&.closed? }
+      begin
+        stop(readers) if @live
+      ensure
+        [out_r, out_w, err_r, err_w].each { |io| io&.close unless io&.closed? }
+      end
     end
 
-    def abandon(pid, readers)
-      [-pid, pid].each do |target|
-        Process.kill("KILL", target)
-      rescue Errno::ESRCH, Errno::EPERM
-        nil
-      end
-      Process.wait(pid)
-      readers.each do |reader|
-        reader.kill unless reader.join(READER_GRACE_SECONDS)
-        begin
-          reader.join
-        rescue StandardError
-          nil
+    def reader(io)
+      thread = Thread.new { io.read }
+      thread.report_on_exception = false
+      thread
+    end
+
+    def abandon(readers)
+      stop(readers)
+      raise UpstreamError, "時間が上限の #{MAX_API_SECONDS} 秒を超える"
+    end
+
+    # 回収していない gh の本体と group を止めて回収し、pipe の EOF を待たずに reader の thread を止めて回収する。signal を
+    # 送るのは、回収する前の PID (@live) だけ。回収したら @live を消すので、同じ PID に 2 回は送らない。
+    def stop(readers)
+      Thread.handle_interrupt(Object => :never) do # 止めて回収し @live を消すまでは、割り込みを保留する
+        pid = @live
+        if pid
+          [-pid, pid].each do |target|
+            Process.kill("KILL", target)
+          rescue Errno::ESRCH, Errno::EPERM
+            nil
+          end
+          begin
+            Process.wait(pid)
+          rescue Errno::ECHILD
+            nil
+          end
+          @live = nil
         end
       end
-      raise UpstreamError, "時間が上限の #{MAX_API_SECONDS} 秒を超える"
+      readers.each do |thread|
+        thread.kill unless thread.join(READER_GRACE_SECONDS)
+        thread.join
+      rescue StandardError
+        nil # 読みかけで止めた thread や、読む途中で失敗した thread の例外は使わない
+      end
     end
   end
 

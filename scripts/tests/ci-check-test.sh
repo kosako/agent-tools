@@ -18,6 +18,12 @@ trap 'rm -rf "$tmp"' EXIT
 [ -f "$src" ] || fail "missing $src"
 [ -f "$schema" ] || fail "missing $schema"
 
+# 最初の git より前に、親から継承した git の環境変数 (GIT_DIR や GIT_INDEX_FILE など、repo や index や設定を選ぶもの) を
+# 外す。fixture を作る git が、親の repo や index に触れないようにする (#987)。環境変数を検査する case は env: で 1 つずつ渡す。
+for _git_var in $(env | sed -n -E 's/^(GIT_[A-Za-z0-9_]*)=.*/\1/p'); do
+  unset "$_git_var"
+done
+unset _git_var
 GIT_CONFIG_SYSTEM=/dev/null
 export GIT_CONFIG_SYSTEM
 GIT_CONFIG_GLOBAL="$tmp/gitconfig"
@@ -815,9 +821,12 @@ File.write(File.join(gh_bin, "gh"), <<~'FAKE')
   if route["orphan"]
     # stdout を握った子を残して、本体だけが先に終わる (子は同じ process group)。子の pid を file に残す。
     # detached なら、子を別の process group に移す (gh の group を止めても pipe は閉じない)。
+    # linger なら、子を残したまま本体も走り続ける (本体の pid も file に残す)。
+    File.write(File.join(dir, "gh.pid"), Process.pid.to_s)
     child = Process.spawn("sleep", route["orphan"].to_s, pgroup: route["detached"] ? true : nil)
     File.write(File.join(dir, "orphan.pid"), child.to_s)
     Process.detach(child)
+    sleep route["linger"] if route["linger"]
   end
   print JSON.generate(route["body"])
 FAKE
@@ -1090,6 +1099,155 @@ begin
   rescue CC::EventError
     past.calls.zero?
   end)
+
+  # ---- gh を起動した後の例外 (#987) ----
+  # $thread_countdown 回目の Thread.new を、$thread_wait_for の file ができる (gh が group の子を起動する) のを待って
+  # から失敗させる。$fail_pipe_read なら、pipe の read を失敗させる。$interrupt_after (:spawn / :wait2 / :wait) なら、
+  # その呼び出しの直後に、別の thread から main の thread に割り込む (Interrupt)。起動した PID は $spawned に残す。
+  failing_thread = Module.new do
+    def new(*args, &block)
+      if $thread_countdown
+        $thread_countdown -= 1
+        if $thread_countdown.zero?
+          $thread_countdown = nil
+          limit = Time.now + 5
+          sleep 0.02 until File.exist?($thread_wait_for) || Time.now > limit
+          raise ThreadError, "test"
+        end
+      end
+      super
+    end
+  end
+  Thread.singleton_class.prepend(failing_thread)
+  failing_read = Module.new do
+    def read(*args)
+      raise IOError, "test" if $fail_pipe_read && !is_a?(File)
+
+      super
+    end
+  end
+  IO.prepend(failing_read)
+  interrupting = Module.new do
+    def spawn(*args)
+      pid = super
+      $spawned = pid
+      interrupt_main(:spawn)
+      pid
+    end
+
+    def wait2(*args)
+      result = super
+      interrupt_main(:wait2) if result
+      result
+    end
+
+    def wait(*args)
+      pid = super
+      interrupt_main(:wait) if pid
+      pid
+    end
+
+    private
+
+    def interrupt_main(point)
+      return unless $interrupt_after == point
+
+      $interrupt_after = nil
+      Thread.new { Thread.main.raise(Interrupt) }.join
+    end
+  end
+  Process.singleton_class.prepend(interrupting)
+  fault_call = lambda do |route, seconds|
+    set_routes(gh_dir, { "repo-view" => route })
+    %w[gh.pid orphan.pid].each { |name| FileUtils.rm_f(File.join(gh_dir, name)) }
+    $spawned = nil
+    begin
+      CC::GitHubApi.new(clean, Time.now + seconds).json("repo", "view", "--json", "nameWithOwner,defaultBranchRef")
+      "ok"
+    rescue CC::EventError => e
+      e.message
+    rescue Exception => e # 想定外の例外 (割り込みを含む) も、check の失敗として記録する
+      "例外 #{e.class}"
+    end
+  end
+  pid_in = ->(name) { File.read(File.join(gh_dir, name)).to_i rescue 0 }
+  # 止まって回収されたか。自分の子は回収するまで zombie で Process.kill(0) が通り、gh の子は init に回収されるまで
+  # 残りうるので、短い期限の中で消えるのを待つ。消えなければ (check が落ちる)、test の後始末として止める。
+  gone = lambda do |pid|
+    return false unless pid.to_i.positive? # PID が無い (起動していない) なら、確かめられないので失敗にする
+
+    limit = Time.now + 3
+    begin
+      while Time.now < limit
+        Process.kill(0, pid)
+        sleep 0.05
+      end
+    rescue Errno::ESRCH
+      return true
+    end
+    begin
+      Process.kill("KILL", pid)
+      Process.wait(pid, Process::WNOHANG)
+    rescue Errno::ESRCH, Errno::EPERM, Errno::ECHILD
+      nil
+    end
+    false
+  end
+  kill_after_reap = lambda do |events|
+    events.each_with_index.any? do |(kind, target), i|
+      kind == :kill && events[0...i].any? { |(k, pid)| k == :reaped && pid == target.abs }
+    end
+  end
+
+  # gh を起動できないときも、作った pipe をすべて閉じる (数える間は GC で閉じないようにする)。
+  ENV["PATH"] = File.join(tmp, "no-gh")
+  GC.disable
+  open_fds = Dir.children("/dev/fd").size
+  message = fault_call.call({ "body" => {} }, 20)
+  left_fds = Dir.children("/dev/fd").size - open_fds
+  GC.enable
+  ENV["PATH"] = GH_ENV["PATH"]
+  check("spawn failure: EventError (#{message})", message == "gh を起動できない")
+  check("spawn failure: no pipe is left open (#{left_fds})", left_fds.zero?)
+  # reader の thread を作れない: gh の本体と、group に残る子を止め、gh を回収する。
+  $thread_countdown = 2
+  $thread_wait_for = File.join(gh_dir, "orphan.pid")
+  message = fault_call.call({ "orphan" => 30, "linger" => 30, "body" => {} }, 20)
+  check("thread error: the ThreadError is raised (#{message})", message == "例外 ThreadError")
+  check("thread error: gh is stopped and reaped", gone.call(pid_in.call("gh.pid")))
+  check("thread error: the child in the group of gh is stopped", gone.call(pid_in.call("orphan.pid")))
+  # reader の thread が読む途中で失敗しても、期限で止めたときは gh を回収してから決まった失敗 (EventError) にする。
+  $fail_pipe_read = true
+  message = fault_call.call({ "sleep" => 30, "body" => {} }, 1)
+  $fail_pipe_read = false
+  check("reader error: the deadline still ends in EventError (#{message})", message.include?("時間が上限"))
+  check("reader error: gh is stopped and reaped", gone.call($spawned))
+  # 起動の直後 (PID を覚える前) に割り込まれても、gh を見失わずに止めて回収する (best effort)。
+  $interrupt_after = :spawn
+  message = fault_call.call({ "sleep" => 30, "body" => {} }, 20)
+  check("interrupt after spawn (best effort): Interrupt is raised (#{message})", message == "例外 Interrupt")
+  check("interrupt after spawn (best effort): gh is stopped and reaped", gone.call($spawned))
+  # 回収の直後 (PID を消す前) に割り込まれても、回収した PID と group に signal を送らない (best effort)。
+  SIGNAL_LOG.events = []
+  SIGNAL_LOG.on = true
+  $interrupt_after = :wait2
+  message = fault_call.call({ "body" => [] }, 20)
+  SIGNAL_LOG.on = false
+  events = SIGNAL_LOG.events
+  check("interrupt after reap (best effort): Interrupt is raised (#{message})", message == "例外 Interrupt")
+  check("interrupt after reap (best effort): no signal after the reap (#{events.inspect})",
+        events.any? { |(k, _)| k == :reaped } && events.none? { |(k, _)| k == :kill })
+  # 期限で止めて回収した直後 (PID を消す前) に割り込まれても、回収した PID に 2 回目の signal を送らない (best effort)。
+  SIGNAL_LOG.events = []
+  SIGNAL_LOG.on = true
+  $interrupt_after = :wait
+  message = fault_call.call({ "sleep" => 30, "body" => {} }, 1)
+  SIGNAL_LOG.on = false
+  events = SIGNAL_LOG.events
+  check("interrupt after stop (best effort): Interrupt is raised (#{message})", message == "例外 Interrupt")
+  check("interrupt after stop (best effort): no signal to the reaped pid (#{events.inspect})",
+        events.any? { |(k, _)| k == :kill } && !kill_after_reap.call(events))
+  $interrupt_after = nil
 ensure
   saved_env.each { |k, v| ENV[k] = v }
   ENV.delete("FAKE_GH_DIR") unless saved_env.key?("FAKE_GH_DIR")

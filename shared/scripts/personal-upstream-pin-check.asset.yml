@@ -12,9 +12,11 @@ risk:
 # 本 script は #623 の PR で author≠reviewer レビューのうえ承認する。
 # 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
+# #987 で、gh を起動した後の例外 (reader の thread を作れない、割り込まれた、など) でも、gh と group を止めて
+# 回収するようにした (割り込みへの備えは best effort)。
 review:
   human_review: approved
-  approved_build_id: sha256:d512e525f11927848d7e901fdc6a05978cfd787cc271880ded659e8ab8617b45
+  approved_build_id: sha256:e11fd1ecb34f1e53f730b76ad3e1fd3cdd7dce81ea1ca806529307fd5206bd15
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-upstream-pin-check.rb
