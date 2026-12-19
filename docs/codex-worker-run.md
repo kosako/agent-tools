@@ -659,7 +659,11 @@ merge commit は、その差分の検査を省かないため、公開前に止�
 docs と skill の本文の文体検査は、clone の root で `personal-ja-style-check --base <base_oid> --json` を使います (#925)。
 public-safety gate には、各 commit が追加・copy・rename した path を NUL 区切りで先に渡します。
 各 commit を見るので、後の commit で消した path も対象です。名前の検査は `--paths` で行います。
-続けて、累積差分、各 commit の差分、全 message、branch 名、題名と本文を `--stdin` に渡します。
+続けて、累積差分、各 commit の差分、全 message、各 commit の author と committer、branch 名、題名と本文を `--stdin` に渡します。
+author と committer は、mailmap を通さない元の名前とメールです (#1009)。
+message と author・committer は、`i18n.logOutputEncoding` の設定によらず UTF-8 で読みます (gate は UTF-8 として検査するため)。
+取得した記録が公開範囲の commit と 1 対 1 で対応しないときは、`publish-material` で止まります。
+gate の `--stdin` は、allow pragma (`public-safety: allow`) のある行も検査します。
 差分の取得には `--text --no-textconv --no-ext-diff` を指定します。
 材料の git が1つでも失敗すれば、部分的な内容だけで gate を通しません。
 git と gate の stderr は `gate-publish.err` に保存します。
@@ -677,7 +681,7 @@ warning を受け入れても、公開先と個人 project の目印の検査は
 
 題名と本文に修正が必要な場合は、その内容を直して `personal-post-check` からやり直します。
 その検査を通してから `check` をやり直します。
-commit の差分や message に修正が必要な場合は、履歴を書き換える必要があります。
+commit の差分や message、author と committer に修正が必要な場合は、履歴を書き換える必要があります。
 各 commit の差分も検査するので、後続の commit で削除するだけでは警告は消えません。
 書き換えた branch をそのまま取り込むと、main に取り込み済みの tip に対して non-fast-forward になります。
 その場合、`check` は `fetch` で止まります。

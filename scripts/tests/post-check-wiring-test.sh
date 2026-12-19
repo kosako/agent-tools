@@ -147,7 +147,7 @@ terms.call("#{doc} の「## 組み込み先」の review の項目", item.call(d
 worker = item.call(doc, "## 組み込み先", "`personal-codex-worker`")
 [
   "題名と本文を `personal-post-check` に通してから `check` にかけます",
-  "`check` は題名と本文に加えて、差分と commit message、branch 名も gate に通します",
+  "`check` は題名と本文に加えて、差分と commit message、commit の author と committer、branch 名も gate に通します",
   "題名か本文に gate の警告があると、post-check と `check` の両方で人の確認を求めます",
   "同じ本文への重複検査は、この委譲の手順では例外として行います"
 ].each do |phrase|

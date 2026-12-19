@@ -154,11 +154,14 @@ module World
 
     def git_rest(rest)
       case rest.first
-      when "config", "switch", "status", "diff", "ls-files", "fetch", "cat-file" then ok(rest.include?("--get") ? "worker\n" : "")
+      when "config", "switch", "status", "diff", "diff-tree", "ls-files", "fetch", "cat-file" then ok(rest.include?("--get") ? "worker\n" : "")
       when "rev-parse" then ok((rest.last.start_with?(BASE_OID) ? BASE_OID : OID) + "\n")
       when "merge-base" then ok(BASE_OID + "\n")
-      when "rev-list" then ok(rest.include?("--count") ? "1\n" : "")
-      when "log" then ok(rest.include?("-z") ? "#{OID}\0Codex <codex@example.invalid>\n\0" : "message\n")
+      when "rev-list" then ok(rest.include?("--count") ? "1\n" : rest.include?("--reverse") ? OID + "\n" : "")
+      # 公開する材料の identity (#1009) は、公開範囲の 1 commit の author と committer。
+      when "log"
+        return ok("#{OID}\0Codex\0codex@example.invalid\0Codex\0codex@example.invalid\0") if rest.include?("--no-mailmap")
+        ok(rest.include?("-z") ? "#{OID}\0Codex <codex@example.invalid>\n\0" : "message\n")
       else raise "差し替えていない git: #{rest.inspect}"
       end
     end

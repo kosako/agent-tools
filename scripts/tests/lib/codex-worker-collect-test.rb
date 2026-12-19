@@ -361,6 +361,19 @@ failure("collect", "transcription", "gate", { "HOME" => ROOT, "FAKE_GATE_HOME" =
 assert(!File.exist?(File.join(run, "result.redacted.md")), "mixed findings must not create redacted result")
 assert(File.read(File.join(run, "gate.err")).include?("local-pattern:1"), "mixed local finding exercised")
 File.unlink(local_patterns)
+# #1009: worker の結果では、例外の印 (public-safety: allow) のある行も検査する。印と private key が同じ行なら止める。
+pragma = ["public-safety", "allow"].join(": ")
+finish(run, nonce, RESULT.sub("PRIVATE-RESULT", "#{secret} # #{pragma}"))
+failure("collect", "transcription", "gate", { "HOME" => ROOT, "FAKE_GATE_HOME" => "1" })
+assert(File.read(File.join(run, "gate.err")).include?("private-key-block"), "pragma line is scanned in the worker result")
+# 印と home path が同じ行なら、home path だけの finding として置き換えてから転記する (元の行のまま転記しない)。
+text = RESULT.sub("PRIVATE-RESULT", "PRIVATE-RESULT\n#{ROOT}/elsewhere # #{pragma}")
+finish(run, nonce, text)
+result = invoke("collect", 0, { "HOME" => ROOT, "FAKE_GATE_HOME" => "1" })
+redacted = File.read(File.join(run, "result.redacted.md"))
+assert(result["redacted"] && redacted.include?("<home>/elsewhere # #{pragma}") && !File.read(PACKET).include?("#{ROOT}/elsewhere") &&
+       File.read(PACKET).include?(redacted),
+       "pragma home path is replaced before transcription")
 
 invalid = [RESULT.sub("### 判断", "### 未完"), RESULT.sub("### 判断", "## 判断"),
   RESULT + "<!-- hidden -->", RESULT + "-->", RESULT + "### 2026-01-01 worker/codex\n",

@@ -257,7 +257,7 @@ exit 3 は指摘を読んで直すか、理由を持って `--style-reviewed` �
 `check` は、今の依頼が `last_run` の起動のときと同じと確かめられなければ止まる (`request-changed`、`request-unrecorded`)。
 依頼の誤字を直しただけでも止まる。記録を手で作らず、`docs/codex-worker-run.md` の「依頼の照合」に従う。
 `check` が snapshot、fetch、全 commit の Codex trailer、merge commit の不在を検査する。
-各 commit が追加・copy・rename した file 名を先に、累積差分・各 commit の差分・全 message・
+各 commit が追加・copy・rename した file 名を先に、累積差分・各 commit の差分・全 message・各 commit の author と committer・
 branch 名・題名と本文を続けて public-safety gate に通す。後から消した file 名も検査する。
 公開先の slug と origin の push URL をすべて照合する。別の base で検査を代えない。
 

@@ -123,6 +123,14 @@ check "a short title gets no long-title note", s == 0 && !o.include?("[long-titl
     check "#{label}: the gate lines are shown indented", extra.empty? || o.include?("  public-safety-gate: ")
   end
 end
+# #1009: 投稿する本文では allow pragma が効かない。印と private key の block が同じ行なら止める (題名でも本文でも)。
+PRAGMA = ["public-safety", "allow"].join(": ")
+s, o, = post(BODY + ["--style-reviewed"], body: CLEAN + BLOCKED.chomp + " # " + PRAGMA + "\n")
+check "a pragma on a blocked line does not exempt it", s == 1 && o.include?("gate: stop (exit 1)\n") && last_line(o) == "post-check: stop (gate)"
+s, o, = post(BODY + ["--title", "題名 " + BLOCKED.chomp + " " + PRAGMA, "--style-reviewed"])
+check "a pragma in the title does not exempt it", s == 1 && last_line(o) == "post-check: stop (gate)"
+s, o, = post(BODY, body: CLEAN + "例外の #{PRAGMA} の印について書いた行です。\n")
+check "a pragma-only mention passes the gate", s == 0 && o.include?("gate: ok\n")
 s, o, = post(PR, body: "本文です。\n\nCloses #677\n")
 check "a marker error is shown with the checker's own lines", s == 1 && o.include?("  -:5: [issue-mismatch] ") && o.include?("  work-marker-check: pr: 1 error(s) (markers v")
 s, o, = post(BODY + ["--marker-kind", "review-result"])

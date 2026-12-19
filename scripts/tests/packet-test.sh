@@ -551,6 +551,18 @@ cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
 
 # ---- publish: gate が止める (definite) → exit 1、gh を呼ばない、値を出さない -----------
 cp "$repo/.agent-packets/7.md" "$tmp/7.bak"
+# #1009: 公開する本文では allow pragma が効かない。印と token が同じ行なら、--accept-warnings を付けても止まる
+printf '\ntoken = "%s" # public-safety: allow\n' "$gh_token" >> "$repo/.agent-packets/7.md"
+set +e
+out=$(cd "$repo" && with_gh "$pkt" publish 7 --accept-warnings 2>&1)
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "a pragma line with a token should be rejected (rc=$rc): $out"
+echo "$out" | grep -q "github-token" || fail "pragma line: gate diagnostic should be relayed: $out"
+echo "$out" | grep -q "$gh_token" && fail "pragma line: secret value must not be echoed"
+[ "$(gh_calls)" -eq 0 ] || fail "pragma line: rejected publish must not call gh"
+grep -q "^published:" "$repo/.agent-packets/7.md" && fail "pragma line: rejected publish must not mark published"
+cp "$tmp/7.bak" "$repo/.agent-packets/7.md"
 printf '\ntoken = "%s"\n' "$gh_token" >> "$repo/.agent-packets/7.md"
 set +e
 out=$(cd "$repo" && with_gh "$pkt" publish 7 2>&1)

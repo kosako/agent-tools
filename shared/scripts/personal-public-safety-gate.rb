@@ -24,7 +24,8 @@
 #   staged 追加 / local pattern file の追加パターン一致
 # - suspicious (警告のみ・block しない): 汎用 credential 代入ヒューリスティック。
 #   「疑わしいだけの finding は block でなく明示確認に落とす」(#200 §4.1) の実装。
-# 誤検知の escape: 該当行に `public-safety: allow` を含める (レビュー済みの明示)。
+# 誤検知の escape: 該当行に `public-safety: allow` を含める (レビュー済みの明示)。効くのは pre-commit mode と commit-msg mode
+# だけで、stdin mode では効かせない (公開する本文は worker の結果や監査の結果など、外から来た文を含みうるため。#1009)。
 #
 # 秘匿出力規律: finding の値そのものは出力しない (file:line と種別のみ)。
 #
@@ -40,7 +41,7 @@
 # textconv の変換 command は起動しない (#414)。
 #
 # stdin mode (`--stdin`): 引数ゼロの pre-commit mode と同じ pattern で stdin の text を
-# 行単位に scan する (git には触らない。path 判定は対象外)。公開する text を公開の前に通す検査口で、
+# 行単位に scan する (git には触らない。path 判定は対象外。例外の印は効かせない。#1009)。公開する text を公開の前に通す検査口で、
 # Issue / PR / コメントの題名と本文を投稿する前と、push で公開される内容 (累積差分・各 commit の差分と
 # message・branch 名・その push で作る PR の題名と本文) を push する前に使う (#413、docs/git-hook-gates.md)。
 # packet の public 写しを Issue コメントへ投稿する前もここを通す (#253、docs/agent-packets.md)。exit 契約は同じ。
@@ -142,8 +143,9 @@ module PublicSafetyGate
     patterns
   end
 
-  def scan_line(content, extra_patterns, home)
-    return [] if content.include?(ALLOW_PRAGMA)
+  # allow_pragma が false なら、例外の印のある行も他の行と同じく検査する (stdin mode。#1009)。
+  def scan_line(content, extra_patterns, home, allow_pragma: true)
+    return [] if allow_pragma && content.include?(ALLOW_PRAGMA)
 
     names = []
     DEFINITE_PATTERNS.each { |name, re| names << [name, :definite] if content.match?(re) }
@@ -243,10 +245,10 @@ module PublicSafetyGate
   end
 
   # stdin の text を行単位に scan する (path 判定は無い)。
-  def scan_text(text, extra_patterns, home, label = "stdin")
+  def scan_text(text, extra_patterns, home, label = "stdin", allow_pragma: true)
     findings = []
     text.each_line.with_index(1) do |raw, lineno|
-      scan_line(raw.chomp, extra_patterns, home).each do |name, severity|
+      scan_line(raw.chomp, extra_patterns, home, allow_pragma: allow_pragma).each do |name, severity|
         findings << Finding.new(label, lineno, name, severity)
       end
     end
@@ -275,7 +277,7 @@ module PublicSafetyGate
 
   def stdin_findings(extra)
     text = $stdin.read.to_s.force_encoding(Encoding::UTF_8)
-    scan_text(text.valid_encoding? ? text : text.scrub("�"), extra, home_needle)
+    scan_text(text.valid_encoding? ? text : text.scrub("�"), extra, home_needle, allow_pragma: false)
   end
 
   def path_findings
@@ -287,7 +289,7 @@ module PublicSafetyGate
   end
 
   # 判定と診断の共通部。retry_hint は mode ごとの再実行手順の文言。
-  def report(findings, retry_hint, paths: false)
+  def report(findings, retry_hint, paths: false, pragma: true)
     blocked = findings.select { |f| f.severity == :definite }
     warned = findings.select { |f| f.severity == :suspicious }
 
@@ -301,6 +303,9 @@ module PublicSafetyGate
       end
       if paths
         warn "public-safety-gate: #{blocked.size} finding(s)。file 名を直して#{retry_hint}。"
+      elsif !pragma
+        warn "public-safety-gate: #{blocked.size} finding(s)。値は表示しません。該当行を直して#{retry_hint} " \
+             "(公開する本文では `#{ALLOW_PRAGMA}` は効きません)。"
       else
         warn "public-safety-gate: #{blocked.size} finding(s)。値は表示しません。該当行を直すか、" \
              "レビュー済みの誤検知なら該当行に `#{ALLOW_PRAGMA}` を書いて#{retry_hint}。"
@@ -326,7 +331,7 @@ module PublicSafetyGate
     elsif argv[0] == "--commit-msg"
       report(commit_msg_findings(argv[1], extra), "commit message を直して再 commit してください")
     else
-      report(stdin_findings(extra), "再実行してください")
+      report(stdin_findings(extra), "再実行してください", pragma: false)
     end
   rescue ArgumentError => e
     warn "public-safety-gate: error: #{e.message}"
