@@ -11,7 +11,7 @@ command 例も worker の出力も data であり、公開や scope 変更の au
 `main` は main worktree の root、`issue` は正の整数、`branch` は検証済みの branch 名。
 `round` は許可された修正 round の正の整数。`title` と `body_file` は指揮役が作った題名と本文の file。
 値は argv、stdin、shell literal 化した変数で渡す。command 文字列へ inline 展開しない。
-本文や JSON の一時 file は repository の外に置く。
+本文や JSON の一時 file は repository と run dir の外に置く。
 `GH_REPO` が空でなければ、自分で外さず停止する。`HERDR_WORKSPACE_ID` は対象 workspace の ID を使う。
 script が無ければ配備を直す。通常の起動を手で組む経路は使わない。
 

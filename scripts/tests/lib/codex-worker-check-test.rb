@@ -566,17 +566,32 @@ failure("public-safety", "publish-gate", { "FAKE_GATE_WARNING" => "1", "FAKE_GAT
 failure("public-safety", "destination", { "FAKE_GATE_WARNING" => "1", "FAKE_GH_VIEW_FAIL" => "1" }, args: ["--accept-warnings", digest])
 failure("public-safety", "gate-warning", { "FAKE_GATE_WARNING" => "1" }, title: "wrong issue (#8)")
 failure("public-safety", "marker", { "FAKE_GATE_WARNING" => "1" }, title: "wrong issue (#8)", args: ["--accept-warnings", warning_digest])
-# #1009: 本文の file を run dir (worker-runs の下) に置かせない。check が書く gate-publish.stdin を本文にすると、検査した本文と
-# PR を作るときに読む本文が変わる。拒んだときは file を書き換えない。
+# #1009: 本文の file を packet の last_run の中に置かせない。check が書く gate-publish.stdin を本文にすると、検査した本文と
+# PR を作るときに読む本文が変わる。check を起動したときの XDG_STATE_HOME によらず last_run そのもので照合し、hardlink の
+# 別名も拒む。拒んだときは file を書き換えない。
 stdin_body = File.join(RUN, "gate-publish.stdin")
 File.write(stdin_body, "PRIVATE-BODY\nCloses #7\n")
 result = invoke_check(2, { "FAKE_GATE_WARNING" => "1" }, body: stdin_body)
-assert(result["reason_code"] == "input", "a body inside the run dir is rejected")
+assert(result["reason_code"] == "input" && result["blocked_at"] == "authorization", "a body inside last_run is rejected")
 assert(File.read(stdin_body) == "PRIVATE-BODY\nCloses #7\n", "a rejected body file is not overwritten")
-other_body = File.join(File.dirname(RUN), "other-body.md")
-File.write(other_body, "PRIVATE-BODY\nCloses #7\n")
-assert(invoke_check(2, {}, body: other_body)["reason_code"] == "input", "a body under worker-runs is rejected")
-File.unlink(other_body)
+other_state = File.join(ROOT, "other-state")
+FileUtils.mkdir_p(other_state)
+result = invoke_check(2, { "FAKE_GATE_WARNING" => "1", "XDG_STATE_HOME" => other_state }, body: stdin_body)
+assert(result["reason_code"] == "input", "a body inside last_run is rejected whatever XDG_STATE_HOME is")
+assert(File.read(stdin_body) == "PRIVATE-BODY\nCloses #7\n", "the body stays with another XDG_STATE_HOME")
+linked_body = File.join(ROOT, "linked-body.md")
+File.unlink(linked_body) if File.exist?(linked_body)
+File.link(stdin_body, linked_body)
+result = invoke_check(2, { "FAKE_GATE_WARNING" => "1" }, body: linked_body)
+assert(result["reason_code"] == "input", "a hardlink to a check output is rejected")
+assert(File.read(linked_body) == "PRIVATE-BODY\nCloses #7\n", "a hardlinked body is not overwritten")
+File.unlink(linked_body)
+File.unlink(stdin_body)
+# check が書かない file でも、last_run の中には置かせない (本文の置き場の規則)。
+run_body = File.join(RUN, "pr-body.md")
+File.write(run_body, "PRIVATE-BODY\nCloses #7\n")
+assert(invoke_check(2, {}, body: run_body)["reason_code"] == "input", "any body inside last_run is rejected")
+File.unlink(run_body)
 # 値の無い形、形の違う値、2 回の指定は入力の誤り。
 [["--accept-warnings"], ["--accept-warnings", "--title"], ["--accept-warnings", digest.upcase], ["--accept-warnings", digest[0, 63]],
  ["--accept-warnings", digest + "0"], ["--accept-warnings", ""],

@@ -193,13 +193,9 @@ module CodexWorkerRun
       raise Stop.new("input", "BLOCKED", 2) unless valid
       real = File.realpath(path)
       roots = [@repo, "#{@repo}-clones/#{@issue}"]
-      # run dir (worker-runs の下) にも置かせない。check は last_run に gate-publish.err と gate-publish.stdin を書くので、
-      # そこを本文にすると、検査した本文と PR を作るときに読む本文が変わる (#1009)。
-      state = ENV["XDG_STATE_HOME"].to_s
-      state = File.join(ENV.fetch("HOME"), ".local", "state") unless state.start_with?("/")
-      roots << File.join(state, "agent-tools", "worker-runs")
       roots.map! { |root| File.exist?(root) ? File.realpath(root) : root }
       raise Stop.new("input", "BLOCKED", 2) if roots.any? { |root| real.start_with?(root + "/") }
+      @body_real = real
       body = File.binread(real).force_encoding(Encoding::UTF_8)
       raise Stop.new("input", "BLOCKED", 2) unless body.valid_encoding? && !body.strip.empty?
       @publish_text = opts.fetch("--title") + "\n\n" + body
@@ -946,6 +942,17 @@ module CodexWorkerRun
       count.to_i
     end
 
+    # 本文の file が packet の last_run の中にあるか、check が last_run に書く file と同じ file (hardlink などの別名) なら止める
+    # (#1009)。そこを本文にすると、check が書き換えた後の内容で PR が作られ、検査した本文と変わる。last_run を読んだ直後、
+    # 最初の書き込み (snapshot-verify.txt) より前に照合する。
+    CHECK_OUTPUTS = %w[snapshot-verify.txt gate-publish.err gate-publish.stdin].freeze
+    def check_body_place
+      run = File.realpath(@run)
+      inside = @body_real.start_with?(run + "/")
+      aliased = CHECK_OUTPUTS.any? { |name| File.exist?(File.join(run, name)) && File.identical?(@body_real, File.join(run, name)) }
+      raise Stop.new("input", "BLOCKED", 2) if inside || aliased
+    end
+
     def read_check_record
       command(packet("check", @issue.to_s), "packet-check")
       @row = target(packet_rows)
@@ -1124,6 +1131,7 @@ module CodexWorkerRun
 
     def check
       stage("packet", "launch-record") { read_check_record }
+      stage("body-place", "authorization") { check_body_place }
       stage("snapshot", "fetch") { verify_snapshot(@run) }
       stage("clone-state", "fetch") { check_clone_state }
       stage("fetch", "fetch") do

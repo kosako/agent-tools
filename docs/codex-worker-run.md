@@ -599,7 +599,8 @@ personal-codex-worker-run check --repo <main worktree の root> --issue <N> --ti
 今の依頼が、その run の起動のときと同じと確かめられなければ止まります (「依頼の照合」)。
 未回収の `run` がある、`last_run` が無い、state が対象外の場合は `launch-record` で止まります。
 題名は空でない1行、本文は UTF-8 の空でない regular file にします。
-本文の file は main と clone の外に置きます。symlink は受け付けません。
+本文の file は main、clone、`last_run` (run dir) の外に置きます。symlink は受け付けません。
+check が `last_run` に書く file (`snapshot-verify.txt`、`gate-publish.err`、`gate-publish.stdin`) の hardlink も受け付けません (#1009)。
 `GH_REPO` は空にします。herdr と codex は呼びません。
 
 成功時は exit 0、stdout は次の JSON 1行です。
@@ -630,6 +631,7 @@ personal-codex-worker-run check --repo <main worktree の root> --issue <N> --ti
 | input | authorization | `input`: 引数、main root、本文の形式と置き場 |
 | environment | preflight | `gh-repo`: GH_REPO が空でない |
 | packet | launch-record | `packet-check` / `packet-list` / `check-record`: packet と回収済み run (`collected-head` の記録を含む)。`request-changed` / `request-unrecorded`: 起動のときの依頼との一致 |
+| body-place | authorization | `input`: 本文の file が `last_run` の中に無く、check が `last_run` に書く file の hardlink でもないか (#1009。最初の書き込みより前) |
 | snapshot | fetch | `snapshot-mismatch`: last_run の preflight.json との照合 |
 | clone-state | fetch | `clone-head` / `clone-dirty` / `clone-command`: clone の HEAD が branch を指すか、未 commit の変更が無いか (両方に当たれば `clone-head`)。HEAD が `collected-head` と同じか |
 | fetch | fetch | `fetch`: clone から main への取り込み。non-fast-forward も拒否 |

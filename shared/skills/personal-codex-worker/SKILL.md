@@ -248,7 +248,7 @@ open の記録は stop で blocked にしてから launch。既に blocked な�
 再起動は §1 の authorization に従う。
 
 受け入れたら、PR の題名と本文を依頼と結果から書く。worker の本文をそのまま貼らない。
-割当の残量と取得元も写さない。本文の file は main と clone の外に置く。
+割当の残量と取得元も写さない。本文の file は main、clone、run dir (`last_run`) の外に置く。
 題名と本文を `personal-post-check` に通す。exit 1 なら `check` も push もせず、本文と出力を人に見せる。
 人が公開を認めたときだけ先へ進む。exit 2 は検査不能として止め、原因を直してかけ直す。
 exit 3 は指摘を読んで直すか、理由を持って `--style-reviewed` を付けてかけ直す。
