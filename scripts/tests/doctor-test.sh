@@ -60,6 +60,69 @@ run_doctor > /dev/null 2>&1
 after=$(find "$tmp" -type f -exec cksum {} + | sort)
 [ "$before" = "$after" ] || fail "doctor must not modify anything"
 
+# --- case 2b: git の global option --no-lazy-fetch への対応を見る (#999) ---
+# 配布 script の一部は `git --no-lazy-fetch …` で git を起動し、対応しない git は未知の option として exit 129 で止まる。
+# テスト用の git を PATH の先頭に置き、手元の git の版に依らずに 3 つの git を作る。テスト用の git は起動の引数を 1 行ずつ log に
+# 残し、--no-lazy-fetch を含まない起動 (status の `git status` など) は本物の git に渡す。
+real_git=$(command -v git) || fail "git is required to run this test"
+lazy_ok="ok: git: supports --no-lazy-fetch"
+lazy_warn="warn: git: \`git --no-lazy-fetch --version\` failed; distributed scripts that pass --no-lazy-fetch"
+# 使い方: make_fake_git <dir> <mode>。mode は accept (先頭の --no-lazy-fetch を外して本物に渡す)、
+# reject (--no-lazy-fetch があれば exit 129)、broken (常に exit 1)。
+make_fake_git() {
+  mkdir -p "$1"
+  {
+    echo '#!/bin/sh'
+    printf 'printf "%%s\\n" "$*" >> %s\n' "$(shq "$1/git.log")"
+    case $2 in
+      accept) echo '[ "${1-}" = --no-lazy-fetch ] && shift' ;;
+      reject) echo 'for a in "$@"; do [ "$a" = --no-lazy-fetch ] && { echo "unknown option: $a" >&2; exit 129; }; done' ;;
+      broken) echo 'exit 1' ;;
+      *) fail "make_fake_git: unknown mode $2" ;;
+    esac
+    printf 'exec %s "$@"\n' "$(shq "$real_git")"
+  } > "$1/git"
+  chmod +x "$1/git"
+}
+# 使い方: run_fake_doctor <テスト用の git の dir> <出力の file>。doctor の exit を返す。PATH の代入は subshell に閉じる。
+run_fake_doctor() {
+  rfd_status=0
+  (PATH="$1:$PATH"; export PATH; run_doctor) > "$2" 2>&1 || rfd_status=$?
+  return "$rfd_status"
+}
+# 2b-1: 対応する git は ok の行を出す。起動するのは何も読み書きしない `git --no-lazy-fetch --version` の 1 回だけ。
+make_fake_git "$tmp/git-accept" accept
+run_fake_doctor "$tmp/git-accept" "$tmp/dg1" \
+  || fail "doctor with a git that supports --no-lazy-fetch should pass: $(cat "$tmp/dg1")"
+grep -q "^ok: git: available$" "$tmp/dg1" || fail "missing git available line: $(cat "$tmp/dg1")"
+grep -q "^$lazy_ok$" "$tmp/dg1" || fail "missing --no-lazy-fetch ok line: $(cat "$tmp/dg1")"
+! grep -q "^warn: git:" "$tmp/dg1" || fail "a supporting git must not warn: $(cat "$tmp/dg1")"
+grep -q "^doctor: ok$" "$tmp/dg1" || fail "doctor should end with ok: $(cat "$tmp/dg1")"
+grep -x -q -e "--no-lazy-fetch --version" "$tmp/git-accept/git.log" \
+  || fail "doctor must probe with 'git --no-lazy-fetch --version': $(cat "$tmp/git-accept/git.log")"
+lazy_calls=$(grep -c -e "--no-lazy-fetch" "$tmp/git-accept/git.log" || true)
+[ "$lazy_calls" -eq 1 ] || fail "doctor must run git with --no-lazy-fetch only once: $(cat "$tmp/git-accept/git.log")"
+# 2b-2: 対応しない git は warn の 1 行で、exit は 0 のまま (git が無いときの warn より重くしない)。
+make_fake_git "$tmp/git-reject" reject
+fake_status=0
+"$tmp/git-reject/git" --no-lazy-fetch --version > /dev/null 2>&1 || fake_status=$?
+[ "$fake_status" -eq 129 ] || fail "the rejecting fake git should exit 129 (got $fake_status)"
+run_fake_doctor "$tmp/git-reject" "$tmp/dg2" \
+  || fail "a git without --no-lazy-fetch should warn, not fail: $(cat "$tmp/dg2")"
+grep -q "^ok: git: available$" "$tmp/dg2" || fail "missing git available line: $(cat "$tmp/dg2")"
+grep -q "^$lazy_warn" "$tmp/dg2" || fail "missing --no-lazy-fetch warn line: $(cat "$tmp/dg2")"
+! grep -q "^$lazy_ok" "$tmp/dg2" || fail "a git without --no-lazy-fetch must not be ok: $(cat "$tmp/dg2")"
+grep -q "^doctor: ok$" "$tmp/dg2" || fail "doctor should end with ok: $(cat "$tmp/dg2")"
+# 2b-3: 動かない git は not available の warn だけで、option は見ない。
+make_fake_git "$tmp/git-broken" broken
+run_fake_doctor "$tmp/git-broken" "$tmp/dg3" || fail "a broken git should warn, not fail: $(cat "$tmp/dg3")"
+grep -q "^warn: git: not available; repo cleanliness cannot be checked$" "$tmp/dg3" \
+  || fail "missing git not available line: $(cat "$tmp/dg3")"
+git_lines=$(grep -c "^[a-z]*: git:" "$tmp/dg3" || true)
+[ "$git_lines" -eq 1 ] || fail "a broken git should yield only the not available line: $(cat "$tmp/dg3")"
+! grep -q -e "--no-lazy-fetch" "$tmp/git-broken/git.log" \
+  || fail "doctor must not probe --no-lazy-fetch when git is not available: $(cat "$tmp/git-broken/git.log")"
+
 # --- case 3: 禁止 target に marker が紛れ込むと fail ---
 mkdir -p "$tmp/claude/sessions"
 cp "$tmp/claude/skills/personal-demo/.agent-tools-managed.yml" "$tmp/claude/sessions/"

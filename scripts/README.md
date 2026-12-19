@@ -420,6 +420,10 @@ usage: doctor.sh [--root DIR] [--codex-home DIR] [--claude-home DIR] [--opencode
   誤存在、catalog の存在と鮮度を check する。local の断片は `absent` / `present` / `present but empty` /
   `invalid: <理由>` (fail) の 1 行だけで、中身・大きさ・path は出さない
   ([instruction-artifact-kind](../docs/instruction-artifact-kind.md) の「local の断片」)。
+- git は `git --version` が通れば `ok: git: available` を出し、続けて `git --no-lazy-fetch --version` で global option の
+  `--no-lazy-fetch` への対応を見る (#999)。通れば `ok: git: supports --no-lazy-fetch`、通らなければ warn の 1 行で、
+  exit は変えない (この option を付けて git を起動する配布 script がある。[install-and-usage](../docs/install-and-usage.md) の
+  「前提条件」)。git が無いときは `not available` の warn だけを出し、option は見ない。
 - tool home の表示は `ArtifactTargets::TOOL_KINDS` に従う。opencode は
   `[opencode] <label> present, N personal plugin(s)` で、数えるのは `plugins/personal-*.js` のうち
   先頭行 marker が `target=opencode` で name が file 名と同じもの (`PluginMarker.managed?`。sync の
