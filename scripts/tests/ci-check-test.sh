@@ -20,9 +20,10 @@ trap 'rm -rf "$tmp"' EXIT
 
 # 最初の git より前に、親から継承した git の環境変数 (GIT_DIR や GIT_INDEX_FILE など、repo や index や設定を選ぶもの) を
 # 外す。fixture を作る git が、親の repo や index に触れないようにする (#987)。環境変数を検査する case は env: で 1 つずつ渡す。
-# 一覧は byte のまま読む (LC_ALL=C)。UTF-8 の locale では、ほかの変数の値に不正な byte があると sed が途中で止まり、
-# その後ろの変数が残るため。一覧を作れなければ、最初の git より前に終わる。
-_git_vars=$(env | LC_ALL=C sed -n -E 's/^(GIT_[A-Za-z0-9_]*)=.*/\1/p') || fail "GIT_ で始まる環境変数の一覧を作れない"
+# 一覧は 1 つの command (Ruby の ENV.keys) で名前だけを読み、その command が失敗したら最初の git より前に終わる。
+# env の出力を sed に通す形は、値に不正な byte があると sed が途中で止まり、env が失敗しても pipeline は成功しうるため。
+# 名前は shell で unset できる形 (英数字と _) に限る。git が読む変数は、どれもこの形をしている。
+_git_vars=$(ruby -e 'puts ENV.keys.grep(/\AGIT_[A-Za-z0-9_]*\z/)') || fail "GIT_ で始まる環境変数の一覧を作れない"
 for _git_var in $_git_vars; do
   unset "$_git_var"
 done
@@ -846,9 +847,10 @@ RUNS_PATH = ->(page) { "repos/o/r/actions/runs?created=2026-10-08T00:00:00Z..202
 JOBS_PATH = ->(id) { "repos/o/r/actions/runs/#{id}/jobs?filter=all&per_page=100&page=1" }
 ANN_PATH = ->(id) { "repos/o/r/check-runs/#{id}/annotations?per_page=100&page=1" }
 
+# route を差し替え、前の case の呼び出しの記録と pid の file を消す (前の case の PID を今の case のものとして読まない)。
 def set_routes(dir, routes)
   File.write(File.join(dir, "routes.json"), JSON.generate(routes))
-  FileUtils.rm_f(File.join(dir, "calls.log"))
+  %w[calls.log gh.pid gh.pid.tmp orphan.pid orphan.pid.tmp].each { |name| FileUtils.rm_f(File.join(dir, name)) }
 end
 
 def gh_calls(dir)
@@ -1022,7 +1024,7 @@ begin
   end
   check("time cap: a pipe held by a child is bounded (#{err.inspect}, #{(Time.now - started).round(1)}s)",
         err.to_s.include?("時間が上限") && Time.now - started < 10)
-  orphan_pid = File.read(File.join(gh_dir, "orphan.pid")).to_i
+  orphan_pid = (File.read(File.join(gh_dir, "orphan.pid")).to_i rescue 0) # file が無ければ、確かめられないので失敗にする
   # kill された子は、親 (偽の gh) が先に終わっているので init に回収されるまで zombie で残りうる。zombie にも
   # Process.kill(0) は通るので、短い期限の中で消えるのを待つ (期限の後も残っていれば、止まっていないとして落とす)。
   # usage-reader-test の expect_group_stopped と同じ扱い (#571)。
@@ -1094,12 +1096,8 @@ begin
   end
   check("time cap: a gh that closed its output and keeps running is bounded (#{err.inspect}, #{(Time.now - started).round(1)}s)",
         err.to_s.include?("時間が上限") && Time.now - started < 10)
-  # 別の group に逃げた子は script では止められない (止めるのは test の後始末)。
-  begin
-    Process.kill("KILL", File.read(File.join(gh_dir, "orphan.pid")).to_i)
-  rescue Errno::ESRCH
-    nil
-  end
+  # 別の group に逃げた子は script では止められない。test も signal を送らず、fixture の sleep の上限で終わらせる
+  # (後始末で PID の file を読むと、終わって再利用された PID を止めうるため)。
   past = CC::GitHubApi.new(clean, Time.now - 1)
   check("time cap: no call after the deadline", begin
     past.json("repo", "view", "--json", "nameWithOwner,defaultBranchRef")
@@ -1167,7 +1165,6 @@ begin
   Process.singleton_class.prepend(interrupting)
   fault_call = lambda do |route, seconds|
     set_routes(gh_dir, { "repo-view" => route })
-    %w[gh.pid orphan.pid].each { |name| FileUtils.rm_f(File.join(gh_dir, name)) }
     $spawned = nil
     begin
       CC::GitHubApi.new(clean, Time.now + seconds).json("repo", "view", "--json", "nameWithOwner,defaultBranchRef")

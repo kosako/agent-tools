@@ -158,9 +158,10 @@ def routes_for(repo, head, blobs, truncated: false, branch: "main")
   }
 end
 
+# route を差し替え、前の case の呼び出しの記録と pid の file を消す (前の case の PID を今の case のものとして読まない)。
 def set_routes(dir, routes)
   File.write(File.join(dir, "routes.json"), JSON.generate(routes))
-  FileUtils.rm_f(File.join(dir, "calls.log"))
+  %w[calls.log gh.pid gh.pid.tmp orphan.pid orphan.pid.tmp].each { |name| FileUtils.rm_f(File.join(dir, name)) }
 end
 
 def calls(dir)
@@ -287,7 +288,7 @@ begin
   set_routes(gh_dir, { "repos/o/lib" => { "orphan" => 30, "body" => {} } })
   err, took = api_call.call(2)
   check("time cap: a pipe held by a child is bounded (#{err}, #{took.round(1)}s)", err.include?("時間が上限") && took < 10)
-  orphan = File.read(File.join(gh_dir, "orphan.pid")).to_i
+  orphan = (File.read(File.join(gh_dir, "orphan.pid")).to_i rescue 0) # file が無ければ、確かめられないので失敗にする
   gone_by = Time.now + 3
   sleep 0.1 while alive.call(orphan) && Time.now < gone_by
   check("time cap: the child holding the pipe is stopped", orphan.positive? && !alive.call(orphan))
@@ -297,11 +298,8 @@ begin
   err, took = api_call.call(2)
   check("time cap: a pipe held by a child in another group is bounded (#{err}, #{took.round(1)}s)",
         err.include?("時間が上限") && took < 10)
-  begin
-    Process.kill("KILL", File.read(File.join(gh_dir, "orphan.pid")).to_i)
-  rescue Errno::ESRCH
-    nil
-  end
+  # 別の group に移った子は script では止められない。test も signal を送らず、fixture の sleep の上限で終わらせる
+  # (後始末で PID の file を読むと、終わって再利用された PID を止めうるため)。
 
   # pipe は閉じたが、gh の本体が走り続ける: 本体の終わりの待ちも期限で止める。
   set_routes(gh_dir, { "repos/o/lib" => { "close_and_sleep" => 30, "body" => {} } })
@@ -384,7 +382,6 @@ begin
   Process.singleton_class.prepend(tracking)
   fault_call = lambda do |route, seconds|
     set_routes(gh_dir, { "repos/o/lib" => route })
-    %w[gh.pid orphan.pid].each { |name| FileUtils.rm_f(File.join(gh_dir, name)) }
     $spawned = nil
     begin
       U::GitHubApi.new(repo, Time.now + seconds).json("repos/o/lib")
