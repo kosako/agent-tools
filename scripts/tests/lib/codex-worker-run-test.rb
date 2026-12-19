@@ -364,7 +364,8 @@ git(CLONE, "commit", "-qm", "worker style fixture")
 git(ORIGIN, "commit", "--allow-empty", "-qm", "advance origin main again")
 git(MAIN, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
 reset_herdr
-reused = launch
+# 再利用の起動は main worktree で network の fetch をしない。main worktree の fetch を失敗させても、比較元を取れる。
+reused = launch(0, { "FAKE_GIT_FAIL" => "fetch", "FAKE_GIT_FAIL_ROOT" => MAIN })
 git(MAIN, "fetch", "-q", "--no-tags", "--", CLONE, "refs/heads/feat/7-style:refs/heads/feat/7-style")
 check_base = git(MAIN, "merge-base", "refs/remotes/origin/main", "refs/heads/feat/7-style")
 assert(check_base == advanced && git(CLONE, "merge-base", "origin/main", "HEAD") == BASE, "the reused clone keeps a stale origin/main")

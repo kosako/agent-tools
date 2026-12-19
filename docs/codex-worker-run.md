@@ -271,7 +271,8 @@ clone の `origin/main` は main worktree の local の main を写していて�
 直線に積んだ branch では、main が進んでも merge-base は変わらないためです。
 この前提は、branch の基点が main worktree の `origin/main` に含まれることです。launcher が切った branch は、これを満たします。
 main worktree にあった branch で、最後の fetch より新しい main から切ったものは、`check` より古い比較元になります。
-参考の検査なので、その場合も指摘が増えるだけです。
+その場合、worker が見る指摘は `check` の数と比べて増えることも減ることもあります。
+古い比較元にあった指摘は、`check` の比較元で直っていても差し引かれるためです。どちらも参考の検査で、止める判定には使いません。
 main worktree に `origin/main` が無いときと、merge-base を求められないときは、`clone` の `clone-command` で止まります。
 
 起動前に clone の `user.email` と `user.name` が空でないことを確かめます。

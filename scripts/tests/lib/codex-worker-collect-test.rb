@@ -67,11 +67,13 @@ def finish(run, nonce, text = RESULT, code = 0)
   File.write(File.join(run, "codex.log"), "PRIVATE-LOG\n")
 end
 
-def update_size(run, text, question: false)
+# following が nil なら next を省いた JSON の大きさ (#1001。next を数えない判定との差を見る)。
+def update_size(run, text, question: false, following: "なし (review 待ち)")
   input = { "schema" => 1, "operation" => question ? "stop" : "result",
             "expected_sha256" => Digest::SHA256.file(PACKET).hexdigest, "run" => run }
   input["role"] = "worker/codex" if question
-  input.merge!("entry" => text, "next" => "なし (review 待ち)")
+  input["entry"] = text
+  input["next"] = following if following
   JSON.generate(input).bytesize
 end
 
@@ -125,8 +127,16 @@ def stop_size_probes(run, nonce)
     stop_finish(run, nonce, code, over)
     oversized_stop(run, code, category, exit_text, "a" * 5_000)
   end
-  # 次の 1 アクションの節だけが大きいときも、固定の次の入口に替える。
-  stop_finish(run, nonce, "executor-exit", RESULT.sub("なし (review 待ち)", "b" * (limit + 1)))
+  # 最終 message は 32 KiB に収まり、次の入口を含めたときだけ上限を超える。次の入口も固定文に替える。
+  # 次の 1 アクションの節は entry と next の両方に入るので、b の数を 1 つ増やすと JSON は 2 byte 増える。
+  bulk = ->(count) { RESULT.sub("なし (review 待ち)", "b" * count) }
+  stop_finish(run, nonce, "executor-exit", bulk.call(1))
+  smallest = update_size(run, EXIT_NOTE + bulk.call(1), question: true, following: "b")
+  count = 1 + (limit + 2 - smallest) / 2
+  text = bulk.call(count)
+  assert(text.bytesize <= 32 * 1024 && update_size(run, EXIT_NOTE + text, question: true, following: "b" * count) > limit &&
+         update_size(run, EXIT_NOTE + text, question: true, following: nil) <= limit, "only the next step pushes the stop JSON over 64 KiB")
+  stop_finish(run, nonce, "executor-exit", text)
   oversized_stop(run, "executor-exit", "executor-exit", "17", "b" * 5_000)
 end
 
