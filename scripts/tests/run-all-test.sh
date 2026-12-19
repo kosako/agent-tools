@@ -364,51 +364,144 @@ exit(@failed.zero? ? 0 : 1)
 RUBY
 
 # --- T5: INT と TERM ---------------------------------------------------------------------------------
+# 題材の test は、最初に自分の pid を hang.groups に足す。runner は test を新しい group の leader として起動するので、
+# この pid が題材の group になる。runner が題材を止めたかは、後片付けの前に、題材の group が残っていないかでも見る
+# (同じ test を 2 回起動して片方だけを止める runner も落とす)。runner が題材を止めないときも、準備が期限までに
+# 終わらないときも、下の後片付けが題材の group を止める (#994)。
+# 題材が残らないことは、続けてよい印の hang.go で保つ。不変条件は次の 3 つ。
+# - harness は、signal ごとの iteration で runner を起動する前に hang.go を作る。後片付け (ensure) は、最初に
+#   hang.go を消し、それから runner を止めて記録を読む。
+# - 題材は、pid を記録した後、hang.go があるときだけ先へ進む。題材の shell は set -e で動き、記録や印の書き込みに
+#   失敗したら終わる。
+# - 題材の loop (b-test の loop と、a-test が起動する子の loop) は、各回で hang.go を見て、無ければ終わる。
+# これで、記録の前後や印を見る前のどこで止まっても、再開した題材は hang.go が無いので終わる。後片付けが消した
+# ときも、一時 dir ごと消えたときも同じ。後片付けが記録した group を KILL するのは、題材が自分で終わるのを待たない
+# ためで、題材が残らないことは KILL に頼らない。
 mkdir "$tmp/hang"
-mk "$tmp/hang" a-test.sh "echo 'a started'; sleep 60 & echo \$! > '$tmp/hang.child'; : > '$tmp/hang.ready'; wait"
-mk "$tmp/hang" b-test.sh "trap '' TERM; echo \$\$ > '$tmp/hang.stubborn'; while :; do sleep 0.1; done"
+mk "$tmp/hang" a-test.sh "set -e; echo \$\$ >> '$tmp/hang.groups'; [ -e '$tmp/hang.go' ] || exit 0; echo 'a started'; ( while [ -e '$tmp/hang.go' ]; do sleep 0.1; done ) & echo \$! > '$tmp/hang.child'; : > '$tmp/hang.ready'; wait"
+mk "$tmp/hang" b-test.sh "set -e; echo \$\$ >> '$tmp/hang.groups'; [ -e '$tmp/hang.go' ] || exit 0; trap '' TERM; echo \$\$ > '$tmp/hang.stubborn'; while [ -e '$tmp/hang.go' ]; do sleep 0.1; done"
 mk "$tmp/hang" c-test.sh 'echo never'
 for sig in TERM INT; do
-  rm -f "$tmp/hang.ready" "$tmp/hang.stubborn" "$tmp/hang.child"
+  rm -f "$tmp/hang.ready" "$tmp/hang.stubborn" "$tmp/hang.child" "$tmp/hang.groups"
   # sh は、後ろで走らせる command の INT を無視に設定する。runner に届くように、Ruby から起動して送る。
   ruby - "$runner" "$tmp" "$sig" <<'RUBY' || fail "hang: $sig: see above"
 runner, tmp, sig = ARGV
 out = File.join(tmp, "hang.out")
-pid = Process.spawn("ruby", runner, "--dir", File.join(tmp, "hang"), "--jobs", "2", out: [out, "w"], err: %i[child out], pgroup: true)
-limit = Time.now + 20
-sleep 0.05 until (File.exist?("#{tmp}/hang.ready") && File.size?("#{tmp}/hang.stubborn")) || Time.now > limit
-Process.kill(sig, pid)
+hang = File.join(tmp, "hang")
+# 題材が先へ進んでよい印 (上の不変条件)。
+go = File.join(tmp, "hang.go")
+# 準備 (2 本の題材が印を書くまで) と停止 (signal から runner の終わりまで) は、別々の期限で待つ。
+READY_SECONDS = 20
+STOP_SECONDS = 20
+ready = -> { File.exist?("#{tmp}/hang.ready") && File.size?("#{tmp}/hang.stubborn") }
+pid = nil
 done = nil
-sleep 0.05 until (done = Process.wait2(pid, Process::WNOHANG)) || Time.now > limit
-Process.kill("KILL", -pid) unless done
-child = File.read("#{tmp}/hang.child").to_i
-gone = [child, File.read("#{tmp}/hang.stubborn").to_i].all? do |p|
+runner_reaped = false
+# runner の group を KILL して回収する。
+kill_runner = lambda do
   begin
-    Process.kill(0, p)
-    false
-  rescue Errno::ESRCH
-    true
-  end
-end
-stubborn = File.read("#{tmp}/hang.stubborn").to_i
-# runner が止めなかった題材を残さない (test が落ちるときも)。
-[child, stubborn].each do |p|
-  begin
-    Process.kill("KILL", p) if p > 1
-  rescue Errno::ESRCH
+    Process.kill("KILL", -pid)
+  rescue Errno::ESRCH, Errno::EPERM
     nil
   end
+  begin
+    Process.wait(pid)
+  rescue Errno::ECHILD
+    nil
+  end
+  runner_reaped = true
 end
-text = File.read(out)
-ok = done && done[1].exitstatus == 1 && gone && text.include?("interrupted; running: #{tmp}/hang/a-test.sh, #{tmp}/hang/b-test.sh") &&
-     text.include?("a started") && !text.include?("c-test.sh") && !text.include?("total ")
-unless ok
-  warn "done=#{done.inspect} gone=#{gone} text=#{text}"
-  exit 1
+# signal 0 が届けば生きている。EPERM は、zombie だけの group か、別の user の process で、どちらも生きた題材でない。
+alive = lambda do |target|
+  Process.kill(0, target)
+  true
+rescue Errno::ESRCH, Errno::EPERM
+  false
+end
+# 題材が記録した group (leader の pid)。止める対象は、これだけにする (argv の目印では探さない)。
+recorded_groups = lambda do
+  File.read(File.join(tmp, "hang.groups")).split.map(&:to_i).uniq.select { |g| g > 1 }
+rescue Errno::ENOENT
+  []
+end
+# 生きた member の居る題材の group。止めた group の member が消えきるのを、seconds 秒まで待つ。
+left_groups = lambda do |seconds|
+  limit = Time.now + seconds
+  loop do
+    left = recorded_groups.call.select { |g| alive.call(-g) }
+    break left if left.empty? || Time.now > limit
+
+    sleep 0.05
+  end
+end
+begin
+  File.write(go, "")
+  pid = Process.spawn("ruby", runner, "--dir", hang, "--jobs", "2", out: [out, "w"], err: %i[child out], pgroup: true)
+  ready_limit = Time.now + READY_SECONDS
+  sleep 0.05 until ready.call || Time.now > ready_limit
+  unless ready.call
+    so_far = File.exist?(out) ? File.read(out) : ""
+    warn "the fixture did not get ready within #{READY_SECONDS} s; the runner output so far: #{so_far.inspect}"
+    exit 1
+  end
+  Process.kill(sig, pid)
+  stop_limit = Time.now + STOP_SECONDS
+  sleep 0.05 until (done = Process.wait2(pid, Process::WNOHANG)) || Time.now > stop_limit
+  kill_runner.call unless done
+  child = File.read("#{tmp}/hang.child").to_i
+  stubborn = File.read("#{tmp}/hang.stubborn").to_i
+  gone = [child, stubborn].all? do |p|
+    begin
+      Process.kill(0, p)
+      false
+    rescue Errno::ESRCH
+      true
+    end
+  end
+  # 後片付けの前に、題材の group が残っていないかを見る (gone が見る 2 つの pid のほかの題材も含めて)。
+  left = left_groups.call(1)
+  text = File.read(out)
+  ok = done && done[1].exitstatus == 1 && gone && left.empty? &&
+       text.include?("interrupted; running: #{tmp}/hang/a-test.sh, #{tmp}/hang/b-test.sh") &&
+       text.include?("a started") && !text.include?("c-test.sh") && !text.include?("total ")
+  unless ok
+    warn "done=#{done.inspect} gone=#{gone} left=#{left.inspect} text=#{text}"
+    exit 1
+  end
+ensure
+  # runner が止めなかった題材を残さない (test が落ちるとき、準備が終わらないとき、例外のときも)。最初に hang.go を
+  # 消す (上の不変条件)。この後の題材は、どこにいても自分で終わる。それから runner を止めて回収し、記録した group を
+  # KILL して、消えるのを待つ (後ろの確認と食い違わないように)。a-test の子は a-test の group に居るので、group と
+  # 一緒に止まる。
+  begin
+    File.delete(go)
+  rescue Errno::ENOENT
+    nil
+  rescue SystemCallError => e
+    warn "hang: cannot remove #{go} (#{e.class}); the fixture may keep running"
+  end
+  kill_runner.call if pid && !done && !runner_reaped
+  settle_limit = Time.now + 5
+  loop do
+    groups = recorded_groups.call
+    groups.each do |g|
+      begin
+        Process.kill("KILL", -g)
+      rescue Errno::ESRCH, Errno::EPERM
+        nil
+      end
+    end
+    break if groups.none? { |g| alive.call(-g) } || Time.now > settle_limit
+
+    sleep 0.05
+  end
 end
 RUBY
 done
-pgrep -f "$tmp/hang" >/dev/null 2>&1 && fail "hang: a process of the fixture is still running"
+# 題材の script を実行している process が無いこと。一時 dir の名前を正規表現として読まないように、process の一覧を file
+# に書いてから、題材の dir の path を文字列として探す (pipe でつなぐと、grep 自身の command が一覧に入りうる)。
+ps -A -ww -o command= > "$tmp/hang.ps" 2>/dev/null || fail "hang: cannot list the processes"
+grep -F -- "$tmp/hang/" "$tmp/hang.ps" >/dev/null && fail "hang: a process of the fixture is still running: $(grep -F -- "$tmp/hang/" "$tmp/hang.ps")"
 
 # INT と TERM が届く位置の全部。位置は、k 本目を始めた直後、終わりを数えた直後 (最後の 1 本を含む)、集計の直後。
 # どこで届いても exit 1 で、届いた後に新しい test を始めない。test の間に届けば、集計を出さない。
