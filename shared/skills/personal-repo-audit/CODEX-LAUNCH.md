@@ -28,7 +28,8 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
    - `--schema` は、この skill の directory の `findings.schema.json` (反証は sweep の `refutation.schema.json`、相談は grill の
      `consult.schema.json`)。script が run dir に `schema.json` として写すので、起動中に skill が更新されても、その run の
      schema は変わりません。
-   - `--effort` は呼び出し側が決めた値 (sweep はプリセットの値)。model と provider と otel は、script が
+   - `--effort` は呼び出し側が決めた値 (sweep の値の決め方の正本は、監査が sweep の `SKILL.md` の手順 3、反証が
+     sweep の `REFUTE.md`)。model と provider と otel は、script が
      `personal-codex-model-selection --profile review --format json` から読みます。
    - `--label` は pane の名前の後ろの部分です (script が `audit-` を前に付ける)。
    - `--run-root` は、run dir を置く directory (repository の外)。その起動だけに使う新しい directory を渡します (run dir は、
@@ -76,8 +77,8 @@ script で起動した run の file の名前は、手で組むときと 2 つ�
 - model と effort は呼び出し側が明示します。`--ignore-user-config` で user の model 設定も読まれ
   なくなるので、`-c model="<model>"` と `-c model_reasoning_effort="<effort>"` を渡します (どちらも
   省けば Codex の既定)。値は `\A[A-Za-z0-9._-]+\z` に合うものだけを受け付け、run script の先頭で
-  literal の変数にします。sweep は effort を予算のプリセットごとに選び、model は sweep の `BUDGET.md` の
-  読み方で決めます。`-p` は使いません
+  literal の変数にします。sweep の effort は、監査なら sweep の `SKILL.md` の手順 3、反証なら sweep の `REFUTE.md` の
+  規則で決め、model は sweep の `BUDGET.md` の読み方で決めます。`-p` は使いません
   (profile の他の key、例えば MCP server を、`--ignore-user-config` の起動へ持ち込まないため)。
 - provider も引き継ぎます (#543)。`--ignore-user-config` は `config.toml` の provider の設定 (と、それに付く
   認証。例: 組み込みの amazon-bedrock の AWS の profile / region) も外すので、そのままでは OpenAI の標準の API に

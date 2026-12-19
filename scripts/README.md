@@ -13,8 +13,11 @@ crash せず該当項目が degrade するだけ)。**例外は `probe-credentia
 `tests/` の self-tests と repository checks は CI (`.github/workflows/test.yml`) で
 PR / push ごとに実行されます。
 
-self-tests は `tests/lib/run-all.rb` が 3 本ずつ並べて走らせます (#726)。手元で全部を走らせるときも使えます
-(`ruby scripts/tests/lib/run-all.rb --jobs 4`。memory と時間の上限は `personal-safe-run` で付ける)。
+self-tests は `tests/lib/run-all.rb` が 3 本ずつ並べて走らせます (#726)。手元で全部を走らせるときも使えます。
+そのときは、CI と同じく Node.js 18.1 以上が `PATH` に要ります。版は `node --version` で確かめます (下限の正本は
+`.github/workflows/test.yml` の step の `Assert runner Node meets the test floor`)。`safe-run-test.sh`・`opencode-plugin-test.sh`・
+`probe-opencode-plugin-test.sh` は node を使い、無ければ落ちます。全部を走らせる command は
+`ruby scripts/tests/lib/run-all.rb --jobs 4` で、memory と時間の上限は `personal-safe-run` で付けます。
 test は自分の一時 dir の中だけを書き換えます。repo の作業ツリー、HOME、決まった path、決まった port は、並んで走るほかの
 test と共有です。実時間の上限に厳しく、並べると揺れる test は、`run-all.rb` の表 (`ALONE`) に理由と一緒に入れます。
 `ALONE` の test は、ほかの test (下の `LANE` を含む) が全部終わった後に走らせ、ほかの test とは重ねません。`ALONE` の
