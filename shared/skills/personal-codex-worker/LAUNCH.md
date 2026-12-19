@@ -51,7 +51,7 @@ stdout を file に保存し、exit と JSON を両方読む。
 ```
 
 人が `gate-publish.err` と `gate-publish.stdin` を確かめて公開を認めたときだけ、その回の digest を `--accept-warnings` に渡して `check` をやり直す。
-人の確認なしに `--accept-warnings` を付けない。新しい digest が出たら、人に見せ直す前に置き換えて再実行しない。digest が今の公開材料と違えば `gate-warning` で止まり、gate の拒否でも止まる (#1009)。
+人の確認なしに `--accept-warnings` を付けない。新しい digest が出たら、人に見せ直す前に置き換えて再実行しない。照合するのは、やり直しの検査でも警告が出たときで、digest が今の公開材料と違えば `gate-warning` で止まる。gate の拒否でも止まる (#1009)。
 
 ## 2. status ごとの次の手
 

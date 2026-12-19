@@ -622,7 +622,9 @@ set -e
 grep -q "publish だけの option" "$tmp/warn.err" || fail "pull should refuse --accept-warnings as a publish-only option: $(cat "$tmp/warn.err")"
 # 値の無い形、形の違う値、2 回の指定は誤り (exit 2)。投稿しない
 upper=$(printf '%s' "$digest" | tr 'a-f' 'A-F')
+short=$(printf '%s' "$digest" | cut -c 1-63)
 for bad in "--accept-warnings" "--accept-warnings --dry-run" "--accept-warnings $upper" "--accept-warnings ${digest}0" \
+           "--accept-warnings $short" \
            "--accept-warnings $digest --accept-warnings $digest"; do
   set +e
   # shellcheck disable=SC2086
@@ -632,23 +634,40 @@ for bad in "--accept-warnings" "--accept-warnings --dry-run" "--accept-warnings 
   [ "$rc" -eq 2 ] || fail "publish $bad should be a usage error (rc=$rc)"
 done
 grep -q "1 回だけ" "$tmp/warn.err" || fail "a repeated --accept-warnings should say so: $(cat "$tmp/warn.err")"
+set +e
+(cd "$repo" && with_gh "$pkt" publish 7 --accept-warnings "" > /dev/null 2> "$tmp/warn.err")
+rc=$?
+set -e
+[ "$rc" -eq 2 ] || fail "an empty --accept-warnings value should be a usage error (rc=$rc)"
+grep -q "64 字の小文字の 16 進" "$tmp/warn.err" || fail "an empty value should fail the digest form check: $(cat "$tmp/warn.err")"
 [ "$(gh_calls)" -eq 0 ] || fail "bad --accept-warnings must not call gh"
 # 確かめた回と違う digest は止め、今の digest を出す
 set +e
-out=$(cd "$repo" && with_gh "$pkt" publish 7 --accept-warnings "$zero" 2>&1)
+(cd "$repo" && with_gh "$pkt" publish 7 --accept-warnings "$zero" > "$tmp/mm.out" 2> "$tmp/mm.err")
 rc=$?
 set -e
-[ "$rc" -eq 1 ] || fail "a different digest should stop publish (rc=$rc): $out"
-echo "$out" | grep -q "digest が今の本文と違います" || fail "a digest mismatch should be named: $out"
-[ "$(printf '%s\n' "$out" | digest_of)" = "$digest" ] || fail "a mismatch should show the current digest: $out"
+[ "$rc" -eq 1 ] || fail "a different digest should stop publish (rc=$rc): $(cat "$tmp/mm.err")"
+[ -s "$tmp/mm.out" ] && fail "a digest mismatch should print nothing on stdout: $(cat "$tmp/mm.out")"
+grep -q "digest が今の本文と違います" "$tmp/mm.err" || fail "a digest mismatch should be named: $(cat "$tmp/mm.err")"
+[ "$(digest_of < "$tmp/mm.err")" = "$digest" ] || fail "a mismatch should show the current digest on stderr: $(cat "$tmp/mm.err")"
+# 通常の publish でも、digest は stdout でなく stderr に出す
+set +e
+(cd "$repo" && with_gh "$pkt" publish 7 > "$tmp/warn3.out" 2> "$tmp/warn3.err")
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "a warned publish should exit 1 (rc=$rc)"
+[ -s "$tmp/warn3.out" ] && fail "a warned publish should print nothing on stdout: $(cat "$tmp/warn3.out")"
+[ "$(digest_of < "$tmp/warn3.err")" = "$digest" ] || fail "a warned publish should show the digest on stderr: $(cat "$tmp/warn3.err")"
 # 確かめた後に本文が変わったら、確かめた回の digest では投稿しない
 printf '\n確かめた後に足した行\n' >> "$repo/.agent-packets/7.md"
 set +e
-out=$(cd "$repo" && with_gh "$pkt" publish 7 --accept-warnings "$digest" 2>&1)
+(cd "$repo" && with_gh "$pkt" publish 7 --accept-warnings "$digest" > "$tmp/mm.out" 2> "$tmp/mm.err")
 rc=$?
 set -e
-[ "$rc" -eq 1 ] || fail "a changed text should not be posted with the old digest (rc=$rc): $out"
-[ "$(printf '%s\n' "$out" | digest_of)" != "$digest" ] || fail "a changed text should show a new digest: $out"
+[ "$rc" -eq 1 ] || fail "a changed text should not be posted with the old digest (rc=$rc): $(cat "$tmp/mm.err")"
+changed=$(digest_of < "$tmp/mm.err")
+[ -n "$changed" ] && [ "$changed" != "$digest" ] || fail "a changed text should show a new digest on stderr: $(cat "$tmp/mm.err")"
+[ -s "$tmp/mm.out" ] && fail "a changed text should print nothing on stdout"
 [ "$(gh_calls)" -eq 0 ] || fail "a digest mismatch must not call gh"
 grep -q "^published:" "$repo/.agent-packets/7.md" && fail "a digest mismatch must not mark published"
 cp "$tmp/7.warn" "$repo/.agent-packets/7.md"

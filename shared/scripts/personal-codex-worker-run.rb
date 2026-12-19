@@ -193,6 +193,11 @@ module CodexWorkerRun
       raise Stop.new("input", "BLOCKED", 2) unless valid
       real = File.realpath(path)
       roots = [@repo, "#{@repo}-clones/#{@issue}"]
+      # run dir (worker-runs の下) にも置かせない。check は last_run に gate-publish.err と gate-publish.stdin を書くので、
+      # そこを本文にすると、検査した本文と PR を作るときに読む本文が変わる (#1009)。
+      state = ENV["XDG_STATE_HOME"].to_s
+      state = File.join(ENV.fetch("HOME"), ".local", "state") unless state.start_with?("/")
+      roots << File.join(state, "agent-tools", "worker-runs")
       roots.map! { |root| File.exist?(root) ? File.realpath(root) : root }
       raise Stop.new("input", "BLOCKED", 2) if roots.any? { |root| real.start_with?(root + "/") }
       body = File.binread(real).force_encoding(Encoding::UTF_8)

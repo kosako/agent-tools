@@ -566,9 +566,20 @@ failure("public-safety", "publish-gate", { "FAKE_GATE_WARNING" => "1", "FAKE_GAT
 failure("public-safety", "destination", { "FAKE_GATE_WARNING" => "1", "FAKE_GH_VIEW_FAIL" => "1" }, args: ["--accept-warnings", digest])
 failure("public-safety", "gate-warning", { "FAKE_GATE_WARNING" => "1" }, title: "wrong issue (#8)")
 failure("public-safety", "marker", { "FAKE_GATE_WARNING" => "1" }, title: "wrong issue (#8)", args: ["--accept-warnings", warning_digest])
+# #1009: 本文の file を run dir (worker-runs の下) に置かせない。check が書く gate-publish.stdin を本文にすると、検査した本文と
+# PR を作るときに読む本文が変わる。拒んだときは file を書き換えない。
+stdin_body = File.join(RUN, "gate-publish.stdin")
+File.write(stdin_body, "PRIVATE-BODY\nCloses #7\n")
+result = invoke_check(2, { "FAKE_GATE_WARNING" => "1" }, body: stdin_body)
+assert(result["reason_code"] == "input", "a body inside the run dir is rejected")
+assert(File.read(stdin_body) == "PRIVATE-BODY\nCloses #7\n", "a rejected body file is not overwritten")
+other_body = File.join(File.dirname(RUN), "other-body.md")
+File.write(other_body, "PRIVATE-BODY\nCloses #7\n")
+assert(invoke_check(2, {}, body: other_body)["reason_code"] == "input", "a body under worker-runs is rejected")
+File.unlink(other_body)
 # 値の無い形、形の違う値、2 回の指定は入力の誤り。
 [["--accept-warnings"], ["--accept-warnings", "--title"], ["--accept-warnings", digest.upcase], ["--accept-warnings", digest[0, 63]],
- ["--accept-warnings", digest + "0"], ["--accept-warnings", "", "--accept-warnings", digest],
+ ["--accept-warnings", digest + "0"], ["--accept-warnings", ""],
  ["--accept-warnings", digest, "--accept-warnings", digest]].each do |extra|
   result = invoke_check(2, {}, args: extra)
   assert(result["reason_code"] == "input", "accept-warnings input rejected: #{extra.size} args")
