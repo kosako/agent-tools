@@ -587,6 +587,18 @@ assert(result["reason_code"] == "input", "a hardlink to a check output is reject
 assert(File.read(linked_body) == "PRIVATE-BODY\nCloses #7\n", "a hardlinked body is not overwritten")
 File.unlink(linked_body)
 File.unlink(stdin_body)
+# 最初に書く snapshot-verify.txt の hardlink も拒み、拒んだ後も元の内容が残る (#1012)。body-place の段が snapshot の段の
+# 後ろに移ると、照合が file を書き換えた後に拒むので、内容が変わる (止まる区分は同じ input)。
+verify_out = File.join(RUN, "snapshot-verify.txt")
+verify_before = File.binread(verify_out)
+File.write(verify_out, "PRIVATE-BODY\nCloses #7\n")
+File.unlink(linked_body) if File.exist?(linked_body)
+File.link(verify_out, linked_body)
+result = invoke_check(2, {}, body: linked_body)
+assert(result["reason_code"] == "input" && result["blocked_at"] == "authorization", "a hardlink to snapshot-verify.txt is rejected")
+assert(File.read(linked_body) == "PRIVATE-BODY\nCloses #7\n", "a body hardlinked to snapshot-verify.txt is not overwritten")
+File.unlink(linked_body)
+File.binwrite(verify_out, verify_before)
 # check が書かない file でも、last_run の中には置かせない (本文の置き場の規則)。
 run_body = File.join(RUN, "pr-body.md")
 File.write(run_body, "PRIVATE-BODY\nCloses #7\n")

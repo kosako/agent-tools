@@ -13,9 +13,10 @@ risk:
 # #856 で最終 message の転記用 JSON の上限超過を理由つきで停止する。
 # #870 で nonce 不一致の転記を止め、異常終了の結果に未確認の注記を付ける。
 # #947 で check の文体の検査と、worker への brief の commit message の検査に --title-line を付ける。
+# #990 で brief の docs の文体検査の比較元を launch が解決し、#1001 で停止の経路の転記にも 64 KiB の上限を当てる。
 review:
   human_review: approved
-  approved_build_id: sha256:6dc7048f9d46e8f234ef1a2a9dee4c9518cfdd5958ef844c711d37f42d9869a9
+  approved_build_id: sha256:8ab1e9eea882e258763a2c20d99ae4fa47e4a52a5c57c33a68de7b59b3de9a71
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-codex-worker-run.rb

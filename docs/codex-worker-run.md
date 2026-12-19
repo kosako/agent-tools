@@ -70,6 +70,7 @@ herdr の失敗を含め、書いた起動記録と作成済みの file は削�
 通常の回収経路は `pane-log`、`snapshot`、`commits`、`transcription` の順です。
 質問があれば最後の `transcription` で停止を記録します。
 最終 message の転記用 JSON が 64 KiB を超える場合も、本文を転記せず `executor-result` で停止を記録します。
+異常終了などの停止経路で本文を写すときも同じ上限で判定し、超えたら本文を写さずに元の停止区分のまま固定 entry を記録します (#1001)。
 
 ## 停止後の state と回復 (正本)
 
@@ -122,8 +123,8 @@ packet の検査前に止まる場合は、state や記録の有無自体を確�
 | `collect` | `BLOCKED` | `clone` | `clone-command` | 状態・run / last_run を保持。書込なし | 人が git の失敗と clone の保存状態を確認 | 照合済みの clone の原因を直し、同じ subcommand を再実行。clone を作り直す場合は snapshot の回復手順 |
 | `collect` | `BLOCKED` | `clone` | `io` | 状態・run / last_run を保持。書込なし | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
 | `collect` | `BLOCKED` | `clone` | `snapshot-mismatch` | 状態・run / last_run を保持。書込なし | 人が snapshot の由来と保存すべき変更を確認。clone に git を実行しない | 「snapshot 不一致からの回復」に従う。未回収の open / run は退避し、人が破棄を決めた後に stop、launch。blocked や run 無しは前提を確認して launch |
-| `collect` | `BLOCKED` | `executor-exit` | `done-invalid` | blocked / run を保持。stop を書込済み | 人が停止理由と変更を確認して再開を判断 | 人が原因と保存した変更を確認し、許可後に launch。修正依頼を足す場合は先に worker-update round |
-| `collect` | `BLOCKED` | `executor-exit` | `executor-exit` | blocked / run を保持。stop を書込済み。exit が 0 以外で最終 message が書式と gate を通れば、完了未確認と exit 値を注記して worker/codex の結果を転記 | 人が停止理由と変更を確認して再開を判断 | 人が原因と保存した変更を確認し、許可後に launch。修正依頼を足す場合は先に worker-update round |
+| `collect` | `BLOCKED` | `executor-exit` | `done-invalid` | blocked / run を保持。stop を書込済み。最終 message が書式と gate を通れば worker/codex の結果を転記。転記用 JSON が 64 KiB を超えれば、本文を写さず区分と理由の固定 entry を記録 | 人が停止理由と変更を確認して再開を判断 | 人が原因と保存した変更を確認し、許可後に launch。修正依頼を足す場合は先に worker-update round |
+| `collect` | `BLOCKED` | `executor-exit` | `executor-exit` | blocked / run を保持。stop を書込済み。exit が 0 以外で最終 message が書式と gate を通れば、完了未確認と exit 値を注記して worker/codex の結果を転記。注記を含む転記用 JSON が 64 KiB を超えれば、本文を写さず区分と理由の固定 entry を記録 | 人が停止理由と変更を確認して再開を判断 | 人が原因と保存した変更を確認し、許可後に launch。修正依頼を足す場合は先に worker-update round |
 | `collect` | `BLOCKED` | `executor-exit` | `io` | wait 中は元の状態 / run。completion では stop 後の blocked / run の場合あり。再読込必須 | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
 | `collect` | `BLOCKED` | `executor-exit` | `nonce-mismatch` | blocked / run を保持。stop を書込済み。result.md は読まず、orchestrator/claude の固定 entry に理由と退避 file 名を記録 | 人が停止理由と変更を確認して再開を判断 | 人が原因と保存した変更を確認し、許可後に launch。修正依頼を足す場合は先に worker-update round |
 | `collect` | `BLOCKED` | `executor-result` | `empty-result` | 初回: 元の状態 / run、書込なし。2回目: blocked / run、stop 書込済み | 指揮役が retryable を確認 | true のときだけ retry-empty。false は人に返し、自動再試行しない |
@@ -136,7 +137,7 @@ packet の検査前に止まる場合は、state や記録の有無自体を確�
 | `collect` | `BLOCKED` | `launch-record` | `packet-check` | 状態・run / last_run を保持。書込なし | 指揮役が入力と依存先を確認 | packet check / list で確認。run が未回収なら collect、許可された修正依頼なら worker-update round。前提が揃うまで人に返す |
 | `collect` | `BLOCKED` | `launch-record` | `packet-list` | 状態・run / last_run を保持。書込なし | 指揮役が入力と依存先を確認 | packet check / list で確認。run が未回収なら collect、許可された修正依頼なら worker-update round。前提が揃うまで人に返す |
 | `collect` | `BLOCKED` | `limit` | `io` | stop 後の blocked / run。書込済みの内容を再読込 | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
-| `collect` | `BLOCKED` | `limit` | `limit` | blocked / run を保持。stop を書込済み。exit が 0 以外で最終 message が書式と gate を通れば、完了未確認と exit 値を注記して worker/codex の結果を転記 | 人が停止理由と変更を確認して再開を判断 | reset を待ち、人が再開を許可してから launch。依頼を変えるなら先に worker-update round |
+| `collect` | `BLOCKED` | `limit` | `limit` | blocked / run を保持。stop を書込済み。exit が 0 以外で最終 message が書式と gate を通れば、完了未確認と exit 値を注記して worker/codex の結果を転記。注記を含む転記用 JSON が 64 KiB を超えれば、本文を写さず区分と理由の固定 entry を記録 | 人が停止理由と変更を確認して再開を判断 | reset を待ち、人が再開を許可してから launch。依頼を変えるなら先に worker-update round |
 | `collect` | `BLOCKED` | `preflight` | `gh-repo` | 状態・run / last_run を保持。書込なし | 人が GH_REPO を確認 | 人が env を直し、同じ subcommand |
 | `collect` | `BLOCKED` | `preflight` | `io` | 状態・run / last_run を保持。書込なし | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
 | `collect` | `BLOCKED` | `transcription` | `gate` | 状態・run / last_run を保持。書込なし | 人が pane.log / result.md / gate.err の失敗を確認 | 原因を直して collect。原文を保存し、直す内容は人が判断。断念するときは人が破棄を決めた後に記録の破棄。本文を停止の返却に写さない |
@@ -262,6 +263,16 @@ branch は clone の local、`origin` の同名 branch、新規の順で解決�
 script はその objects を clone に取り込み、OID を明示して branch を切ります。
 基点を省くと、main worktree が checkout している別 branch から切られるためです。
 clone の自動 maintenance は snapshot を採る前に無効化します。
+
+brief には、worker が docs の文体検査 (`personal-ja-style-check --base`) に使う比較元の OID を書きます (#990)。
+比較元は、main worktree の `origin/main` と clone の HEAD の merge-base で、`check` の `base_oid` と同じ求め方です。
+clone の `origin/main` は main worktree の local の main を写していて古いことがあるので、使いません。
+既存の branch では fetch し直さず、main worktree が最後に fetch した `origin/main` の objects を clone に取り込みます。
+直線に積んだ branch では、main が進んでも merge-base は変わらないためです。
+この前提は、branch の基点が main worktree の `origin/main` に含まれることです。launcher が切った branch は、これを満たします。
+main worktree にあった branch で、最後の fetch より新しい main から切ったものは、`check` より古い比較元になります。
+参考の検査なので、その場合も指摘が増えるだけです。
+main worktree に `origin/main` が無いときと、merge-base を求められないときは、`clone` の `clone-command` で止まります。
 
 起動前に clone の `user.email` と `user.name` が空でないことを確かめます。
 clone には main の repo-local な設定が引き継がれません。
@@ -523,6 +534,9 @@ exit が 0 以外の `executor-exit` と `limit` で本文を転記するとき�
 `result-too-large` は本文を転記せず、orchestrator/claude の短い固定 entry で停止します。
 判定には `result` と質問の `stop` に渡す JSON 全体を使います。次の入口も含みます。
 stop は run と tab を残します。次の入口は、`request` が `same` のときだけ置き換えます。
+異常終了、`limit`、`done-invalid` で本文を写す `stop` も、注記と次の入口を含めた JSON 全体を同じ上限で判定します (#1001)。
+超えたら本文を写さず、orchestrator/claude の固定 entry に区分、理由、exit、未転記、退避 file 名を記録します。次の入口も固定文にします。
+返す `reason_code` は元の停止理由のままで、`result-too-large` にも `packet-update` にもなりません。
 
 ## retry-empty の入力と出力
 

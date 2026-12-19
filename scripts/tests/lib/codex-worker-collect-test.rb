@@ -84,6 +84,52 @@ def failure(subcommand, at, code, env = {}, extra = [], changed: false)
   result
 end
 
+# 停止の経路で本文を写すときも、注記と次の入口を含めた転記用 JSON で 64 KiB を判定する (#1001)。超えたら本文を写さず、
+# 元の停止区分と理由を残した固定 entry を stop で記録する (packet-update の失敗に置き換えない)。
+EXIT_NOTE = "(orchestrator 注: worker は exit 17 で終わった。完了を確かめていない結果)\n\n"
+OVERSIZED_NEXT = "停止理由と退避した変更、run dir の result.md を確かめてから、再開を判断する。"
+def stop_finish(run, nonce, code, text)
+  finish(run, nonce, text, code == "done-invalid" ? 0 : 17)
+  File.write(File.join(run, "codex.log"), "ERROR: You've hit your usage limit\n") if code == "limit"
+  File.write(File.join(run, "done.txt"), "CODEX-WORKER-DONE-#{nonce} exit=\n") if code == "done-invalid"
+end
+
+def oversized_stop(run, code, category, exit_text, body)
+  result = failure("collect", category, code, {}, [], changed: true)
+  packet = File.read(PACKET)
+  assert(result["retryable"] == false && result["packet"] == { "written" => true, "state" => "blocked", "record" => "run" } &&
+         packet.include?("state: blocked") && packet.include?("run: #{run.to_json}") && packet.include?('tab: "#7"'),
+         "#{code} oversized stop keeps its category and the blocked run")
+  entry = packet.split("## 結果\n", 2).last.split("## 次の入口\n", 2).first
+  assert(entry.include?("orchestrator/claude\n\n停止の区分: #{category}。理由: #{code}。done.txt の exit: #{exit_text}。\n" \
+                        "最終 message の転記用 JSON が 64 KiB を超えたので、result.md は転記していない。\n" \
+                        "退避: wip-status.txt、wip-staged.patch、wip-unstaged.patch、wip-untracked.tar。"),
+         "#{code} oversized stop uses the fixed entry")
+  assert(!packet.include?(body) && !packet.include?("完了を確かめていない結果") && !entry.include?(run),
+         "#{code} oversized stop copies no worker body, note or path")
+  assert(packet.end_with?("## 次の入口\n\n#{OVERSIZED_NEXT}\n\n"), "#{code} oversized stop uses the fixed next step")
+end
+
+def stop_size_probes(run, nonce)
+  limit = 64 * 1024
+  base = RESULT.sub("PRIVATE-RESULT", "")
+  [["executor-exit", "executor-exit", EXIT_NOTE, "17"], ["limit", "limit", EXIT_NOTE, "17"],
+   ["done-invalid", "executor-exit", "", "不明"]].each do |code, category, note, exit_text|
+    stop_finish(run, nonce, code, base)
+    at_limit = RESULT.sub("PRIVATE-RESULT", "a" * (limit - update_size(run, note + base, question: true)))
+    assert(update_size(run, note + at_limit, question: true) == limit, "#{code} boundary stop JSON is exactly 64 KiB")
+    stop_finish(run, nonce, code, at_limit)
+    failure("collect", category, code, {}, [], changed: true)
+    assert(File.read(PACKET).include?("worker/codex\n\n#{note}#{at_limit}"), "#{code} 64 KiB stop input is copied verbatim")
+    over = at_limit.sub("確認済み。", "確認済み。a")
+    stop_finish(run, nonce, code, over)
+    oversized_stop(run, code, category, exit_text, "a" * 5_000)
+  end
+  # 次の 1 アクションの節だけが大きいときも、固定の次の入口に替える。
+  stop_finish(run, nonce, "executor-exit", RESULT.sub("なし (review 待ち)", "b" * (limit + 1)))
+  oversized_stop(run, "executor-exit", "executor-exit", "17", "b" * 5_000)
+end
+
 if ENV["RESULT_SIZE_ONLY"] == "1"
   reset_packet
   reset_herdr
@@ -115,6 +161,7 @@ if ENV["RESULT_SIZE_ONLY"] == "1"
   question = RESULT.sub(" なし。 ", "確認が必要です。 ").sub("PRIVATE-RESULT", "a" * 66_000)
   finish(run, nonce, question)
   failure("collect", "executor-result", "result-too-large", {}, [], changed: true)
+  stop_size_probes(run, nonce)
   puts "ok: result-size mutation probes (#{$count} checks)"
   exit
 end
@@ -427,6 +474,7 @@ question_large = question_base.sub("### 判断", "a" * (limit + 1 - update_size(
 finish(run, nonce, question_large)
 result = failure("collect", "executor-result", "result-too-large", {}, [], changed: true)
 assert(result["retryable"] == false && !File.read(PACKET).include?("a" * 5_000), "oversized question uses size stop")
+stop_size_probes(run, nonce)
 
 # Snapshot failure must precede every git invocation in the clone.
 config_path = File.join(CLONE, ".git", "config")

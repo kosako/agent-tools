@@ -176,7 +176,9 @@ shell 引数に埋め込まない。diff や既存 code は、worker が clone �
   箇条書き、長い文の連続、打ち消しの連続と慣用) を避けて書く。commit の前に message を配備済みの
   `personal-ja-style-check --title-line --stdin` (`~/.codex/agent-tools/scripts/personal-ja-style-check`) に通し、指摘を直すか理由を
   持つ (指摘だけで gate ではなく、指摘があっても exit 0。#556)。docs と skill の本文 (Markdown) を変えたら、commit の前に
-  `personal-ja-style-check --base "$(git merge-base origin/main HEAD)"` にも通し、変更で増えた指摘を直すか理由を持つ (#925)。
+  `personal-ja-style-check --base <比較元の OID>` にも通し、変更で増えた指摘を直すか理由を持つ (#925)。比較元は、check と同じく
+  main worktree の `origin/main` との merge-base で、launcher が起動のときに解決して brief に書く。clone の `origin/main` は
+  古いことがあるので使わない (#990)。
 - 途中で受け入れ条件が曖昧だと分かったら、推測で進めず `停止理由 または 質問` に書いて終える。
 
 model family / reasoning effort は brief に書かない (preflight の launch argv が user selection を
@@ -228,6 +230,7 @@ run dir の結果を確認し、短く書き直す修正 round を記録して l
 終了失敗・limit・2回目の空の結果は、snapshot の照合と退避の後に `worker-update` の `stop` 操作で記録する。
 `nonce-mismatch` では最終 message を読まず、固定 entry に理由と未転記、退避 file 名を記録する。
 0 以外の終了と limit で書式と gate を通した結果を転記するときは、exit 値と完了未確認を先頭に注記する。
+注記を含む転記用 JSON が 64 KiB を超えるときは本文を写さず、元の停止区分と理由を固定 entry に記録する (#1001)。
 質問は書式と gate を通した最終 message を `stop` で転記する。
 `state: blocked` にし、run と tab を残す。orchestrator は worker の代わりに commit しない。
 照合・退避・転記の検査で止まった場合は、packet の state を推測で変えない。
