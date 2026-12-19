@@ -24,7 +24,8 @@ URL、local path、secret、credential、client/work material は含めません
 - project planning / management docs を repository 外で別管理する。
 - 実作業を GitHub Issue と PR で追跡する。
 - public repository には公開可能な policy、仕様、運用ルールだけを残す。
-- 作業単位 (PR) の実装担当を決める (既定は Claude。Codex は cross-review と、人が明示したときか Claude の枠が枯渇したときの worker)。
+- 作業単位 (PR) の実装担当を決める。既定は Claude で、Codex の主な役割は cross-review。Codex を worker にする条件は、
+  下の「割当」の規則で決める。
 - agent が毎回同じ進め方を再現できるようにする。
 
 ## 基本 loop

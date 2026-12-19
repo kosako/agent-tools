@@ -2,7 +2,10 @@
 
 `personal-usage-plan` は、週ごとの tool の使い方を置く local の設定 file を読み書きする script です (#941)。
 実体は `shared/scripts/personal-usage-plan.rb` で、配備先は `<tool home>/agent-tools/scripts/personal-usage-plan`。
-Ruby 2.6 と標準 library、同じ directory の `personal-usage-reader` を使います。network には触れません。
+Ruby 2.6 と標準 library、同じ directory の `personal-usage-reader` を使います。script 自身は network に触れません。
+消す操作を除く `set` は、期限を決めるために `personal-usage-reader` を起動します (`--until` があっても起動する)。
+reader は設定 file (`usage-reader.json`) に書かれた実行ファイルを起動するので、通信するかはその実行ファイル次第です。
+設定 file の契約は [boundary-with-dotfiles.md](boundary-with-dotfiles.md) の「残量の読み取り口の設定 (#385)」にあります。
 
 設定に置くのは、user が「今週はこう使いたい」と頼んだ内容です。tool ごと (Claude Code と Codex) の使い切りか節約と、
 実装の寄せる先とその範囲の 2 つで表します。比率は置きません。期限は、その tool の週の reset 時刻までです。過ぎたら
