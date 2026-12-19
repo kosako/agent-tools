@@ -1041,14 +1041,15 @@ module CodexWorkerRun
     end
 
     # 公開範囲の各 commit の author と committer の名前とメールを、1 欄 1 行の材料にする (#1009)。push で公開される値なので、
-    # 差分や message と同じく gate に通す。mailmap は通さず、commit にある元の値を読む。取得した記録が公開範囲の commit と
+    # 差分や message と同じく gate に通す。mailmap は通さず、commit にある元の値を UTF-8 で読む。取得した記録が公開範囲の commit と
     # 1 対 1 で対応しないとき (一部の commit が欠けたとき、欄に NUL があって区切りがずれたときを含む) は、材料が欠けるので
     # publish-material で止める。
     # 値は header の 1 行から読むので改行を含まない。値は出力しない。
     def identity_material(commits)
-      raw = publish_git("log", "-z", "--no-mailmap", "--format=%H%x00%an%x00%ae%x00%cn%x00%ce", @range)
+      raw = publish_git("log", "-z", "--no-mailmap", "--encoding=UTF-8", "--format=%H%x00%an%x00%ae%x00%cn%x00%ce", @range)
       fields = raw.split("\0", -1)
-      stop("publish-material") unless fields.pop == ""
+      # 最後の記録の欄が欠けても each_slice は短い配列を返すので、欄の数も照合する。
+      stop("publish-material") unless fields.pop == "" && fields.size == commits.size * 5
       records = fields.each_slice(5).to_a
       stop("publish-material") unless records.map(&:first).sort == commits.sort
       records.map { |record| record.drop(1).join("\n") + "\n" }.join.b
@@ -1061,7 +1062,8 @@ module CodexWorkerRun
                     "--diff-filter=ACR", "--find-renames", "--find-copies", "--find-copies-harder", oid)
       end.join
       material = publish_git("diff", @base, @head, "--text", "--no-textconv", "--no-ext-diff")
-      material << publish_git("log", "--format=%B", @range)
+      # message と identity は i18n.logOutputEncoding によらず UTF-8 で読む (gate は UTF-8 として検査する。#1009)。
+      material << publish_git("log", "--encoding=UTF-8", "--format=%B", @range)
       material << publish_git("log", "-p", "--format=", @range, "--text", "--no-textconv", "--no-ext-diff")
       material << identity_material(commits)
       material << @branch.b << "\n" << @publish_text.b

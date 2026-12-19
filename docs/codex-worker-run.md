@@ -661,6 +661,7 @@ public-safety gate には、各 commit が追加・copy・rename した path を
 各 commit を見るので、後の commit で消した path も対象です。名前の検査は `--paths` で行います。
 続けて、累積差分、各 commit の差分、全 message、各 commit の author と committer、branch 名、題名と本文を `--stdin` に渡します。
 author と committer は、mailmap を通さない元の名前とメールです (#1009)。
+message と author・committer は、`i18n.logOutputEncoding` の設定によらず UTF-8 で読みます (gate は UTF-8 として検査するため)。
 取得した記録が公開範囲の commit と 1 対 1 で対応しないときは、`publish-material` で止まります。
 gate の `--stdin` は、allow pragma (`public-safety: allow`) のある行も検査します。
 差分の取得には `--text --no-textconv --no-ext-diff` を指定します。

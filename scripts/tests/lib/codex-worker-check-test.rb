@@ -64,6 +64,12 @@ write_fake_git(<<~'FAKE')
       for arg in "$@"; do
         if [ "$arg" = --no-mailmap ]; then exec "$FAKE_GIT_REAL" "$@" -n 1; fi
       done ;;
+    identity-cut)
+      # identity の取得の最後の欄 (最後の commit の committer のメール) だけを、exit 0 のまま落とす (#1009)。
+      case " $* " in *" --no-mailmap "*)
+        "$FAKE_GIT_REAL" "$@" | ruby -e 'f = $stdin.read.split("\0", -1); f.pop; f.pop; print f.join("\0") + "\0"'
+        exit $? ;;
+      esac ;;
     identity-other)
       # identity の取得だけを、同じ数の別の commit (main の最後の 1 つ) に差し替える (#1009。OID の対応を見るか)。
       case " $* " in *" --no-mailmap "*)
@@ -127,7 +133,7 @@ FAKE
 end
 # Local patterns make each public material independently detectable, without real secrets.
 FileUtils.mkdir_p(File.join(ENV.fetch("HOME"), ".config/agent-tools"))
-File.write(File.join(ENV.fetch("HOME"), ".config/agent-tools/public-safety-patterns.local"), "publish-denied-value\n")
+File.write(File.join(ENV.fetch("HOME"), ".config/agent-tools/public-safety-patterns.local"), "publish-denied-value\n公開禁止の値\n")
 BODY = File.join(ROOT, "body ' $(touch BODY-INJECTED).md")
 File.write(BODY, "PRIVATE-BODY\nCloses #7\n")
 TRAILER = "Co-Authored-By: Codex <codex@example.invalid>"
@@ -618,12 +624,29 @@ identity_commit("GIT_AUTHOR_EMAIL" => "publish-denied-value@example.invalid", "G
 failure("public-safety", "publish-gate")
 git(MAIN, "config", "--unset", "mailmap.file")
 git(MAIN, "config", "--unset", "log.mailmap")
+# i18n.logOutputEncoding があっても、identity と message は UTF-8 で読んで検査する (日本語の local pattern に当たる)。
+git(MAIN, "config", "i18n.logOutputEncoding", "Shift_JIS")
+branch
+identity_commit("GIT_AUTHOR_NAME" => "公開禁止の値")
+failure("public-safety", "publish-gate")
+assert(File.read(File.join(RUN, "gate-publish.err")).include?("[local-pattern:2]"), "Japanese identity is scanned as UTF-8")
+branch
+commit("公開禁止の値を書いた message\n\n#{TRAILER}")
+failure("public-safety", "publish-gate")
+assert(File.read(File.join(RUN, "gate-publish.err")).include?("[local-pattern:2]"), "Japanese message is scanned as UTF-8")
+git(MAIN, "config", "--unset", "i18n.logOutputEncoding")
 # 取得した記録が公開範囲の commit より少ない (exit 0) なら、材料が欠けるので止める。
 branch
 identity_commit({})
 identity_commit({}, "second\n")
 failure("public-safety", "publish-material", { "FAKE_CHECK_GIT_STEP" => "identity-short" })
 assert(check_events.none? { |a| a.first == "personal-public-safety-gate" || a.first == "gh" }, "short identity material prevents gate")
+# 最後の記録だけが途中で切れても止める (欄の数の照合)。
+branch
+identity_commit({})
+identity_commit({}, "second\n")
+failure("public-safety", "publish-material", { "FAKE_CHECK_GIT_STEP" => "identity-cut" })
+assert(check_events.none? { |a| a.first == "personal-public-safety-gate" || a.first == "gh" }, "cut identity material prevents gate")
 # 数が同じでも、別の commit の記録なら止める。
 assert(git(MAIN, "rev-list", "--count", "HEAD").to_i >= 2, "main has a parent for the substitute range")
 branch

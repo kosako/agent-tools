@@ -371,7 +371,8 @@ text = RESULT.sub("PRIVATE-RESULT", "PRIVATE-RESULT\n#{ROOT}/elsewhere # #{pragm
 finish(run, nonce, text)
 result = invoke("collect", 0, { "HOME" => ROOT, "FAKE_GATE_HOME" => "1" })
 redacted = File.read(File.join(run, "result.redacted.md"))
-assert(result["redacted"] && redacted.include?("<home>/elsewhere # #{pragma}") && !File.read(PACKET).include?("#{ROOT}/elsewhere"),
+assert(result["redacted"] && redacted.include?("<home>/elsewhere # #{pragma}") && !File.read(PACKET).include?("#{ROOT}/elsewhere") &&
+       File.read(PACKET).include?(redacted),
        "pragma home path is replaced before transcription")
 
 invalid = [RESULT.sub("### 判断", "### 未完"), RESULT.sub("### 判断", "## 判断"),
