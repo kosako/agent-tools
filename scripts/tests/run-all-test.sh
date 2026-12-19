@@ -368,12 +368,15 @@ RUBY
 # この pid が題材の group になる。runner が題材を止めたかは、後片付けの前に、題材の group が残っていないかでも見る
 # (同じ test を 2 回起動して片方だけを止める runner も落とす)。runner が題材を止めないときも、準備が期限までに
 # 終わらないときも、下の後片付けが題材の group を止める (#994)。
+# 後片付けは、始まった印の hang.cleanup を置いてから記録を読む。題材は、記録してから印を見て、印があれば自分で
+# 終わる。その記録は、後片付けに読まれなかったかもしれないため。記録できないとき (一時 dir が消えた後など) も
+# 自分で終わる。どちらも、子を起動する前に終わる。
 mkdir "$tmp/hang"
-mk "$tmp/hang" a-test.sh "echo \$\$ >> '$tmp/hang.groups'; echo 'a started'; sleep 60 & echo \$! > '$tmp/hang.child'; : > '$tmp/hang.ready'; wait"
-mk "$tmp/hang" b-test.sh "echo \$\$ >> '$tmp/hang.groups'; trap '' TERM; echo \$\$ > '$tmp/hang.stubborn'; while :; do sleep 0.1; done"
+mk "$tmp/hang" a-test.sh "echo \$\$ >> '$tmp/hang.groups' || exit 1; [ ! -e '$tmp/hang.cleanup' ] || exit 0; echo 'a started'; sleep 60 & echo \$! > '$tmp/hang.child'; : > '$tmp/hang.ready'; wait"
+mk "$tmp/hang" b-test.sh "echo \$\$ >> '$tmp/hang.groups' || exit 1; [ ! -e '$tmp/hang.cleanup' ] || exit 0; trap '' TERM; echo \$\$ > '$tmp/hang.stubborn'; while :; do sleep 0.1; done"
 mk "$tmp/hang" c-test.sh 'echo never'
 for sig in TERM INT; do
-  rm -f "$tmp/hang.ready" "$tmp/hang.stubborn" "$tmp/hang.child" "$tmp/hang.groups"
+  rm -f "$tmp/hang.ready" "$tmp/hang.stubborn" "$tmp/hang.child" "$tmp/hang.groups" "$tmp/hang.cleanup"
   # sh は、後ろで走らせる command の INT を無視に設定する。runner に届くように、Ruby から起動して送る。
   ruby - "$runner" "$tmp" "$sig" <<'RUBY' || fail "hang: $sig: see above"
 runner, tmp, sig = ARGV
@@ -457,10 +460,15 @@ begin
     exit 1
   end
 ensure
-  # runner が止めなかった題材を残さない (test が落ちるとき、準備が終わらないとき、例外のときも)。runner を止めて
-  # 回収した後に、記録した group を KILL し、消えるのを待つ (後ろの確認と食い違わないように)。孫の sleep は a-test の
-  # group に居るので、group と一緒に止まる。待つ間も記録を読み直すので、runner を止める直前に起動した題材が遅れて
-  # 記録した group も止まる。
+  # runner が止めなかった題材を残さない (test が落ちるとき、準備が終わらないとき、例外のときも)。最初に、後片付けが
+  # 始まった印を置く。この後に記録した題材は、印を見て自分で終わる (上の題材の作り)。runner を止めて回収した後に、
+  # 記録した group を KILL し、消えるのを待つ (後ろの確認と食い違わないように)。孫の sleep は a-test の group に
+  # 居るので、group と一緒に止まる。
+  begin
+    File.write(File.join(tmp, "hang.cleanup"), "")
+  rescue SystemCallError
+    nil
+  end
   kill_runner.call if pid && !done && !runner_reaped
   settle_limit = Time.now + 5
   loop do
