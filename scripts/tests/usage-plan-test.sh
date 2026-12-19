@@ -717,6 +717,8 @@ start_holder "$tmp/body.json"
 start_waiter set --tool codex --mode drain
 # lock の取得が競合したのを見てから離す (待つ側が lock の手前にいる間に離すと、直列に動いただけでも通るため。#995)。
 wait_for "$tmp/contended" "[21] set reaches the lock held by another session"
+# reset は lock の外で読む (docs の「lock と書き込みの順」の 3)。lock で待っている時点で、reader はもう起動している。
+[ -e "$deploy/reader-called" ] || fail "[21] set must read the reset before waiting for the lock"
 kill -0 "$waiter_pid" 2>/dev/null || fail "[21] set must wait for the lock held by another session"
 [ ! -e "$file" ] || fail "[21] set must not write while another session holds the lock"
 finish_waiter "[21]"
@@ -1475,9 +1477,14 @@ sources.each do |name, forms|
   check("[x] #{name}: no set form with --until takes normal or none: #{bad.inspect}", !sets.empty? && bad.empty?)
   check("[x] #{name}: lists --mode normal and --lean none as set forms",
         sets.any? { |f| f.include?("--mode normal") } && sets.any? { |f| f.include?("--lean none") })
+  # 期限を付けられる set の形 (--mode <drain|save> と、--lean の tool と --scope) が、--until と一緒に載っている。
+  check("[x] #{name}: lists --mode <drain|save> with --until",
+        sets.any? { |f| f.include?("--mode <drain|save>") && f.include?("[--until <ISO 8601>]") })
+  check("[x] #{name}: lists --lean <tool> --scope with --until",
+        sets.any? { |f| f.include?("--lean <claude-code|codex> --scope <all|simple>") && f.include?("[--until <ISO 8601>]") })
 end
 check("[x] the help says that the delete operations take no --until",
-      UsagePlan.help.lines.drop(1).any? { |l| l.include?("--mode normal") && l.include?("--lean none") && l.include?("--until") })
+      UsagePlan.help.lines.drop(1).any? { |l| l.include?("--mode normal") && l.include?("--lean none") && l.include?("--until は付けられない") })
 exit(@failed.zero? ? 0 : 1)
 RUBY
 
