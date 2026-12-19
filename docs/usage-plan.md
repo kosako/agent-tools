@@ -80,7 +80,8 @@ UTF-8 の JSON object で、4096 byte までです。
 | `expires_at` | entry の期限。offset 付きの ISO 8601 |
 | `source` | 期限の出所。`reset` (読んだ reset 時刻) か `user` (user が言った期限) |
 
-時刻は、offset 付きの ISO 8601 (小数秒は可) で、日付と時刻の値が範囲の中にあるものだけを受けます。次のどれかに
+時刻は、offset 付きの ISO 8601 (小数秒は可) で、日付、時刻、offset の値が範囲の中にあるものだけを受けます。offset は、
+分が 00〜59 で、時と分を合わせて 24 時間未満のものです (`+00:90` を `+01:30` と読み替えない)。次のどれかに
 当たる file は、全体を形の違うもの (`invalid`) として扱い、読めた entry だけを使うことはしません。
 
 - 4096 byte を超える、UTF-8 として読めない、JSON として読めない、top-level が object でない。
@@ -94,7 +95,8 @@ UTF-8 の JSON object で、4096 byte までです。
 
 ```text
 personal-usage-plan show
-personal-usage-plan set --tool <claude-code|codex> --mode <drain|normal|save> [--until <ISO 8601>]
+personal-usage-plan set --tool <claude-code|codex> --mode <drain|save> [--until <ISO 8601>]
+personal-usage-plan set --tool <claude-code|codex> --mode normal
 personal-usage-plan set --lean <claude-code|codex> --scope <all|simple> [--until <ISO 8601>]
 personal-usage-plan set --lean none
 personal-usage-plan clear (--tool <claude-code|codex> [--lean] | --lean | --all)

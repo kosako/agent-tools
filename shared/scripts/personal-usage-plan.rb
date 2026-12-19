@@ -12,7 +12,8 @@
 #
 # 使い方:
 #   personal-usage-plan show
-#   personal-usage-plan set --tool <claude-code|codex> --mode <drain|normal|save> [--until <ISO 8601>]
+#   personal-usage-plan set --tool <claude-code|codex> --mode <drain|save> [--until <ISO 8601>]
+#   personal-usage-plan set --tool <claude-code|codex> --mode normal
 #   personal-usage-plan set --lean <claude-code|codex> --scope <all|simple> [--until <ISO 8601>]
 #   personal-usage-plan set --lean none
 #   personal-usage-plan clear (--tool <claude-code|codex> [--lean] | --lean | --all)
@@ -62,8 +63,9 @@ module UsagePlan
   NEAR_RESET = 24 * 60 * 60
   LOCK_TIMEOUT = 10
   LOCK_POLL = 0.05
-  # offset 付きの ISO 8601 (小数秒は可)。Time.iso8601 は offset の無い形も受けるので、先にこの形で絞る。
-  ISO = /\A(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})\z/.freeze
+  # offset 付きの ISO 8601 (小数秒は可)。Time.iso8601 は offset の無い形も受けるので、先にこの形で絞る。offset の分は
+  # 00〜59 に限る (Time.iso8601 は +00:90 を +01:30 に直して受けるため)。時が 24 以上の offset は Time.iso8601 が拒む。
+  ISO = /\A(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d{1,9})?(?:Z|[+-]\d{2}:[0-5]\d)\z/.freeze
   EXIT_OK = 0
   EXIT_REFUSED = 1
   EXIT_USAGE = 2
@@ -104,8 +106,9 @@ module UsagePlan
   module_function
 
   def usage
-    "usage: personal-usage-plan show | set (--tool <claude-code|codex> --mode <drain|normal|save> | " \
-      "--lean <claude-code|codex> --scope <all|simple> | --lean none) [--until <ISO 8601>] | " \
+    "usage: personal-usage-plan show | set (--tool <claude-code|codex> --mode <drain|save> | " \
+      "--lean <claude-code|codex> --scope <all|simple>) [--until <ISO 8601>] | " \
+      "set (--tool <claude-code|codex> --mode normal | --lean none) | " \
       "clear (--tool <claude-code|codex> [--lean] | --lean | --all) | --help"
   end
 
@@ -115,7 +118,8 @@ module UsagePlan
       ${XDG_STATE_HOME:-$HOME/.local/state}/agent-tools/usage-plan.json を読み書きする (#941。契約は docs/usage-plan.md)。
       show: 期限の過ぎた entry を除いて 1 行の JSON を出す。exit 0 = 有効な entry がある / 3 = 設定なし。
       set: 1 回に 1 つの変更を書く。期限は同じ directory の personal-usage-reader が読んだ週の reset 時刻
-        (--until があれば早い方)。normal と none は entry を消す。exit 0 = 書いた / 1 = 拒んだ。
+        (--until があれば早い方)。exit 0 = 書いた / 1 = 拒んだ。
+        --mode normal と --lean none は entry を消す操作で、--until は付けられない (付けると引数の誤り)。
       clear: entry を消す。残らなければ file を消す。exit 0 = 消した / 1 = 拒んだ。
       exit 2 = 引数の誤り (理由を stderr に 1 行)。
     TEXT
@@ -138,7 +142,8 @@ module UsagePlan
     Time.at(now.to_i) + MAX_TERM
   end
 
-  # offset 付きの ISO 8601 の文字列を Time にする。形が違う、日付や時刻の値が範囲の外 (2 月 30 日など) なら nil。
+  # offset 付きの ISO 8601 の文字列を Time にする。形が違う、日付や時刻や offset の値が範囲の外 (2 月 30 日、offset の分が
+  # 60 以上など) なら nil。
   def time_of(value)
     return nil unless value.is_a?(String) && value.valid_encoding?
 

@@ -139,14 +139,14 @@ expect_none() {
   expect "$1" 3 'j == { "status" => "none", "reason" => "'"$2"'" }'
 }
 
-# dir_snapshot <dir>: dir の下の path・mode・inode・大きさ・中身の sha256 (symlink は指す先) を 1 行ずつ出す。lock file は
-# 除く (書く操作が作ってよい)。権限を落とした file も、inode と大きさで置き換えを見分ける (tree_snapshot は読めない file で
-# 止まるため、この test だけの形)。
+# dir_snapshot <dir> [<除く path>]: dir の下の path・mode・inode・大きさ・中身の sha256 (symlink は指す先) を 1 行ずつ出す。
+# 除く path を渡したときは、その path と完全に一致する項目だけを出さない (名前が同じでも、ほかの場所の項目は出す)。権限を
+# 落とした file も、inode と大きさで置き換えを見分ける (tree_snapshot は読めない file で止まるため、この test だけの形)。
 dir_snapshot() {
   ruby -rdigest -e '
-    root = ARGV[0]
+    root, skip = ARGV
     Dir.glob(File.join(root, "**", "*"), File::FNM_DOTMATCH).sort.each do |path|
-      next if %w[. .. usage-plan.json.lock].include?(File.basename(path))
+      next if %w[. ..].include?(File.basename(path)) || path == skip
       st = File.lstat(path)
       body = if st.symlink?
                "-> #{File.readlink(path)}"
@@ -161,16 +161,22 @@ dir_snapshot() {
              end
       puts [path[root.length..-1], st.mode.to_s(8), st.ino, st.file? ? st.size : "-", body].join(" ")
     end
-  ' "$1"
+  ' "$@"
 }
 
-# snap: state と outside の中を控える。same_state <label>: 控えと同じか (中身、mode、置き換え、増えた file を見る)。
+# snap [lock]: state と outside の中を控える。same_state <label>: 控えと同じか (中身、mode、置き換え、増えた file を見る)。
+# lock を渡したときは、控えの時点で無かった設定 directory 直下の lock file (書く操作が作ってよい) だけを、state の比較から
+# 除く。控えの時点であった lock file と、outside の中は、除かずに比べる (#997)。
 snap() {
-  dir_snapshot "$state" > "$tmp/snap.before"
+  sn_skip=
+  if [ "${1:-}" = lock ] && [ ! -e "$lock" ] && [ ! -L "$lock" ]; then
+    sn_skip=$lock
+  fi
+  dir_snapshot "$state" ${sn_skip:+"$sn_skip"} > "$tmp/snap.before"
   dir_snapshot "$outside" > "$tmp/outside.before"
 }
 same_state() {
-  dir_snapshot "$state" > "$tmp/snap.after"
+  dir_snapshot "$state" ${sn_skip:+"$sn_skip"} > "$tmp/snap.after"
   cmp -s "$tmp/snap.before" "$tmp/snap.after" ||
     fail "$1: the state dir changed: $(diff "$tmp/snap.before" "$tmp/snap.after" || :)"
   dir_snapshot "$outside" > "$tmp/outside.after"
@@ -178,18 +184,19 @@ same_state() {
     fail "$1: files outside the state dir changed: $(diff "$tmp/outside.before" "$tmp/outside.after" || :)"
 }
 
-# refuse <label> <reason> <引数...>: 拒んで exit 1、設定 file を変えない。
+# refuse <label> <reason> <引数...>: 拒んで exit 1、設定 file を変えない (作ってよいのは、無かった lock file だけ)。
 refuse() {
   rf_label=$1
   rf_reason=$2
   shift 2
-  snap
+  snap lock
   run_plan "$@"
   expect "$rf_label" 1 'j == { "status" => "refused", "reason" => "'"$rf_reason"'" }'
   same_state "$rf_label"
 }
 
-# usage_error <label> <引数...>: exit 2、stdout は空、理由は stderr に 1 行、state を変えず、reader も起動しない。
+# usage_error <label> <引数...>: exit 2、stdout は空、理由は stderr に 1 行、state を変えず (lock file も作らない)、reader も
+# 起動しない。
 usage_error() {
   ue_label=$1
   shift
@@ -219,6 +226,11 @@ wait_for() {
 
 later() {
   ruby -rtime -e 'puts (Time.now + Integer(ARGV[0])).iso8601' -- "$1"
+}
+
+# later_utc <秒> <offset>: 今から N 秒後の UTC の日付と時刻に、offset の文字列をそのまま付けて出す (offset の値の検査を見る)。
+later_utc() {
+  ruby -rtime -e 'puts (Time.now + Integer(ARGV[0])).getutc.strftime("%Y-%m-%dT%H:%M:%S") + ARGV[1]' -- "$1" "$2"
 }
 
 w='"schema":1,"written_at":"@+0@"'
@@ -648,12 +660,37 @@ lock.flock(File::LOCK_UN)
 lock.close
 RUBY
 
-# start_holder <body file>: test が lock を握る。
+cat > "$tmp/contend.rb" <<'RUBY'
+# 待つ側の CLI に -r で読み込ませる probe (#995)。lock の取得 (LOCK_NB の flock) が最初に競合して false を返したとき、この
+# file と同じ directory に contended を作る。待つ側が lock で待っていることを、待つ時間でなく観測で知るため。path は読み込んだ
+# 時点で決める (CLI は起動の直後に / へ移る)。
+module ContendedSignal
+  MARK = File.join(File.expand_path(File.dirname(__FILE__)), "contended")
+
+  def flock(operation)
+    got = super
+    if got == false && (operation & File::LOCK_NB) != 0 && !$contended_signaled
+      $contended_signaled = true
+      File.write(MARK, "")
+    end
+    got
+  end
+end
+File.prepend(ContendedSignal)
+RUBY
+
+# start_holder <body file>: test が lock を握る。前の case の目印 (contended) も消す。
 start_holder() {
-  rm -f "$tmp/ready" "$tmp/go"
+  rm -f "$tmp/ready" "$tmp/go" "$tmp/contended"
   ruby "$tmp/holder.rb" "$lock" "$tmp/ready" "$tmp/go" "$file" "$1" &
   holder_pid=$!
   wait_for "$tmp/ready" "holder"
+}
+
+# start_waiter <引数...>: probe (contend.rb) を読み込ませた CLI を後ろで起動する。lock で競合したら $tmp/contended ができる。
+start_waiter() {
+  env HOME="$home" XDG_STATE_HOME="$state" ruby -r "$tmp/contend.rb" "$plan" "$@" </dev/null >"$tmp/out.waiter" 2>"$tmp/err.waiter" &
+  waiter_pid=$!
 }
 
 # finish_waiter <label>: lock を離させ、待っていた command の結果を run_plan と同じ変数に入れる。
@@ -677,10 +714,11 @@ reader_weekly +259200 +172800
 mkdir -p "$dir"
 tpl "$tmp/body.json" "{$w,\"tools\":{$cc_save}}"
 start_holder "$tmp/body.json"
-env HOME="$home" XDG_STATE_HOME="$state" "$plan" set --tool codex --mode drain </dev/null >"$tmp/out.waiter" 2>"$tmp/err.waiter" &
-waiter_pid=$!
-wait_for "$deploy/reader-called" "[21] set reaches the reader"
-sleep 0.5
+start_waiter set --tool codex --mode drain
+# lock の取得が競合したのを見てから離す (待つ側が lock の手前にいる間に離すと、直列に動いただけでも通るため。#995)。
+wait_for "$tmp/contended" "[21] set reaches the lock held by another session"
+# reset は lock の外で読む (docs の「lock と書き込みの順」の 3)。lock で待っている時点で、reader はもう起動している。
+[ -e "$deploy/reader-called" ] || fail "[21] set must read the reset before waiting for the lock"
 kill -0 "$waiter_pid" 2>/dev/null || fail "[21] set must wait for the lock held by another session"
 [ ! -e "$file" ] || fail "[21] set must not write while another session holds the lock"
 finish_waiter "[21]"
@@ -722,9 +760,8 @@ plan_tpl "{$w,\"tools\":{$cc_save}}"
 cp "$file" "$tmp/before23.json"
 tpl "$tmp/body.json" "{$w,\"tools\":{$cc_save,$cd_drain}}"
 start_holder "$tmp/body.json"
-env HOME="$home" XDG_STATE_HOME="$state" "$plan" clear --tool claude-code </dev/null >"$tmp/out.waiter" 2>"$tmp/err.waiter" &
-waiter_pid=$!
-sleep 1.5
+start_waiter clear --tool claude-code
+wait_for "$tmp/contended" "[23] clear reaches the lock held by another session"
 kill -0 "$waiter_pid" 2>/dev/null || fail "[23] clear must wait for the lock held by another session"
 cmp -s "$file" "$tmp/before23.json" || fail "[23] clear must not change the file while another session holds the lock"
 finish_waiter "[23]"
@@ -836,6 +873,8 @@ usage_error "[x] set with an option without a value" set --tool codex --mode
 usage_error "[x] set with --until alone" set --until "$(later 3600)"
 usage_error "[x] set with an --until of the wrong form" set --tool codex --mode drain --until tomorrow
 usage_error "[x] set with an --until without an offset" set --tool codex --mode drain --until 2026-12-11T00:00:00
+# 分の欄を検査しない版では、2 日後の 1 時間前として受けて書く (#992)。
+usage_error "[x] set with an --until whose offset has 60 minutes" set --tool codex --mode drain --until "$(later_utc 172800 +00:60)"
 usage_error "[x] set with an unknown option" set --tool codex --mode drain --force
 run_plan --help
 [ "$rc" -eq 0 ] || fail "[x] --help should exit 0: rc=$rc err=$err"
@@ -955,6 +994,41 @@ write_plan(doc(NOW, "codex" => entry("drain", NOW + 7 * DAY + 1)))
 check("[02] expires_at 7 days and 1 second after written_at is invalid", call("show")[1]["reason"] == "invalid")
 write_plan(doc(NOW, "codex" => { "mode" => "drain", "expires_at" => "2026-12-11T24:00:00+09:00", "source" => "reset" }))
 check("[02] an hour out of range is invalid (not rolled over to the next day)", call("show")[1]["reason"] == "invalid")
+
+# [02] [14] [15] offset の分は 00〜59 だけを受ける (#992。Time.iso8601 は +00:60 を +01:00 に直して受ける)。分の欄を検査しない
+# 版でも、ほかの検査を全部通る値にするため、壁時計の時刻は UTC で書いて +00:60 を付ける (その時刻の 1 時間前になる)。
+def wall_utc(time, offset)
+  time.getutc.strftime("%Y-%m-%dT%H:%M:%S") + offset
+end
+
+def reader_texts(tool, resets_at, observed_at)
+  limit = { "window" => "weekly", "resets_at" => resets_at, "observed_at" => observed_at }
+  tools = [{ "tool" => tool, "available" => true, "stale" => false, "limits" => [limit] }]
+  File.write(File.join(DEPLOY, "reader-out.json"), JSON.generate("tools" => tools))
+  FileUtils.rm_f(File.join(DEPLOY, "reader-rc"))
+end
+
+check("[02] time_of takes offsets with 59 minutes",
+      %w[+05:59 -09:59 +23:59].all? { |o| U.time_of("2026-12-20T10:00:00#{o}") })
+%w[+00:60 -00:60 +00:90 +05:99 +24:00].each do |o|
+  check("[02] time_of rejects the offset #{o}", U.time_of("2026-12-20T10:00:00#{o}").nil?)
+end
+fresh
+write_plan(doc(NOW, "codex" => { "mode" => "drain", "expires_at" => (NOW + DAY).getlocal("+05:59").iso8601, "source" => "reset" }))
+check("[02] an expires_at with an offset of 59 minutes is accepted", call("show")[0] == 0)
+write_plan(doc(NOW, "codex" => { "mode" => "drain", "expires_at" => wall_utc(NOW + DAY, "+00:60"), "source" => "reset" }))
+check("[02] an expires_at whose offset has 60 minutes is invalid",
+      call("show") == [3, { "status" => "none", "reason" => "invalid" }])
+write_plan("schema" => 1, "written_at" => wall_utc(NOW, "+00:60"), "tools" => { "codex" => entry("drain", NOW + DAY) })
+check("[02] a written_at whose offset has 60 minutes is invalid",
+      call("show") == [3, { "status" => "none", "reason" => "invalid" }])
+fresh
+reader_texts("codex", wall_utc(NOW + 3 * DAY, "+00:60"), NOW.iso8601)
+check("[14] a resets_at whose offset has 60 minutes is not used",
+      call("set", "--tool", "codex", "--mode", "drain") == [1, refused("reset-unavailable")])
+reader_texts("codex", (NOW + 3 * DAY).iso8601, wall_utc(NOW, "+00:60"))
+check("[15] an observed_at whose offset has 60 minutes is not used",
+      call("set", "--tool", "codex", "--mode", "drain") == [1, refused("reset-unavailable")])
 
 # [05] 期限ちょうどは期限切れ。
 fresh
@@ -1371,6 +1445,46 @@ check("[x] docs map the table rows 01-24: #{ids.inspect}", ids == ("01".."24").t
 test_src = File.read(ARGV[2])
 missing = ids.reject { |id| test_src.include?("\"[#{id}]") }
 check("[x] every table row has a case in this test: missing #{missing.inspect}", missing.empty?)
+
+# 消す操作 (--mode normal と --lean none) は --until を取らない (#1007)。usage の行、script の頭の使い方、docs の CLI の一覧の
+# どれでも、--until を付けられる set の形に normal と none を含めない。usage の行は、括弧の外の " | " で形に分ける。
+def top_forms(line)
+  forms = [+""]
+  depth = 0
+  i = 0
+  while i < line.size
+    if depth.zero? && line[i, 3] == " | "
+      forms << +""
+      i += 3
+      next
+    end
+    depth += 1 if "([<".include?(line[i])
+    depth -= 1 if ")]>".include?(line[i])
+    forms.last << line[i]
+    i += 1
+  end
+  forms
+end
+cli = MU.blocks(MU.lead(doc, "## CLI").to_s).find { |info, _| info == "text" }
+sources = {
+  "the usage line" => top_forms(UsagePlan.usage.delete_prefix("usage: personal-usage-plan ")),
+  "the script header" => File.read(ARGV[0]).lines.map { |l| l[/\A#   personal-usage-plan (.*)$/, 1] }.compact,
+  "the docs CLI list" => (cli ? cli[1].lines.map { |l| l.chomp.delete_prefix("personal-usage-plan ") } : [])
+}
+sources.each do |name, forms|
+  sets = forms.select { |f| f.start_with?("set ") }
+  bad = sets.select { |f| f.include?("--until") && f =~ /\b(normal|none)\b/ }
+  check("[x] #{name}: no set form with --until takes normal or none: #{bad.inspect}", !sets.empty? && bad.empty?)
+  check("[x] #{name}: lists --mode normal and --lean none as set forms",
+        sets.any? { |f| f.include?("--mode normal") } && sets.any? { |f| f.include?("--lean none") })
+  # 期限を付けられる set の形 (--mode <drain|save> と、--lean の tool と --scope) が、--until と一緒に載っている。
+  check("[x] #{name}: lists --mode <drain|save> with --until",
+        sets.any? { |f| f.include?("--mode <drain|save>") && f.include?("[--until <ISO 8601>]") })
+  check("[x] #{name}: lists --lean <tool> --scope with --until",
+        sets.any? { |f| f.include?("--lean <claude-code|codex> --scope <all|simple>") && f.include?("[--until <ISO 8601>]") })
+end
+check("[x] the help says that the delete operations take no --until",
+      UsagePlan.help.lines.drop(1).any? { |l| l.include?("--mode normal") && l.include?("--lean none") && l.include?("--until は付けられない") })
 exit(@failed.zero? ? 0 : 1)
 RUBY
 
