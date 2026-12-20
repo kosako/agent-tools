@@ -66,8 +66,9 @@ directory 形式の配置ルールと、両 source 形式に共通する frontma
   - tracked な file と、未追跡で無視されない file (開発中の新しい file) は今どおり配る。`git add -f` で足した file も
     tracked に数える。無視の規則は git のまま数え、`.gitignore` の階層と否定の規則、`.git/info/exclude`、`core.excludesFile`
     (global な ignore) を含む。
-  - 無視される directory は 1 行で出し、中の entry は出さない。tracked な file を中に持つ directory は、中の未追跡の
-    entry を 1 つずつ見る。UTF-8 として読めない名前と制御文字を含む名前は、`String#dump` の形で出す。
+  - 無視される directory は 1 行で出し、この検査では中を読まない (既存の symlink や実行ビットの検査は中も見る)。
+    tracked な file を中に持つ directory は、中の未追跡の entry を 1 つずつ見る。index に同じ名前の file があるだけの
+    directory は、tracked な file を中に持たないので、directory として判定する。UTF-8 として読めない名前と制御文字を含む名前は、`String#dump` の形で出す。
   - 検査するのは、root の直下に `.git` (file でも directory でもよい) があるときだけ。無いとき (git の外の root や
     test の fixture) は git を起動せずに飛ばす。`.git` があるのに git を起動できない、`git rev-parse --show-toplevel`
     が失敗する、toplevel が root と違うときは、判定できないとして止める。`git ls-files` が失敗する、走査の途中で
@@ -597,7 +598,9 @@ source asset:
 
 validator は `scripts/check-manifests.sh` として実装済みです。
 
-- 実装言語: Ruby (macOS 標準、YAML stdlib)。外部依存ゼロ、network access なし。
+- 実装言語: Ruby (macOS 標準、YAML stdlib)。追加 gem は不要で、network access なし。directory skill を持つ git の
+  checkout (root の直下に `.git` がある) では、git の無視する entry の検査 (#998) に `git` の実行 file が要る。起動できない
+  ときは検査が止まり、check-manifests・build・register が失敗して、doctor も fail になる。
 - manifest discovery: `shared/**/*.asset.yml` と `shared/**/asset.yml`。
 - validation error format: `path: message` の line 単位。error があれば exit 1。
 - `shared/<category>/` 直下の asset source に manifest が無い場合も error にする。

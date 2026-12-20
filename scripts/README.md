@@ -3,7 +3,9 @@
 pipeline scripts (build / register / connect / sync / status / doctor と各種 check) は
 network access なしで実行できます。実装は macOS 標準の Ruby (YAML stdlib) で、追加 gem は
 不要です (status / doctor は repo 状態の確認に `git` 実行ファイルを使う。無い環境でも
-crash せず該当項目が degrade するだけ)。**例外は `probe-credential-isolation.sh`、
+crash せず該当項目が degrade するだけ)。directory skill を持つ git の checkout (root の直下に `.git` がある) では、
+check-manifests・build・register も git の無視する entry の検査 (#998) に `git` を使い、起動できないと止まります
+(status の `manifest_validation` は `fail`、doctor は exit 1 になる)。**例外は `probe-credential-isolation.sh`、
 `probe-skill-routing.sh`、`probe-skill-behavior.sh`、`probe-opencode-plugin.sh`**: 1 つ目は credential 隔離の
 実機検証 harness で `gh` / `git` / `curl` と network に、2 つ目は skill routing の実機観測で、3 つ目は skill の
 挙動の実機観測で、どちらも `claude` / `codex` CLI と network に、4 つ目は OpenCode plugin の前提の実機観測で

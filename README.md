@@ -17,6 +17,8 @@ pipeline の各 script は macOS 標準の Ruby だけで動きます(追加依�
 `scripts/probe-opencode-plugin.sh` (`opencode` CLI と起動時の npm install の network に依存)、
 `scripts/probe-classifier-invariants.sh` (macOS の `sandbox-exec` と `git` に依存。network は使わない) と、
 `personal-safe-gh` など一部の配布 script (`gh` / `codex` CLI や、`personal-usage-reader` の設定した実行ファイルに依存)。clone / pull には git を使います。
+directory skill を持つ git の checkout では、check-manifests・build・register (と、それらを呼ぶ setup) も `git` を使います。
+git の無視する entry の検査 (#998) のためで、`git` を起動できないと止まり、doctor も fail になります。
 
 ```sh
 # 推奨 clone 先は ~/src/agent/agent-tools(理由は下記)。任意のパスでも動きます。

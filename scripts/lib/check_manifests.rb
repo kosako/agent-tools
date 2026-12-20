@@ -4,7 +4,8 @@
 # Static validator for sidecar asset manifests.
 # Spec: docs/asset-manifest-schema.md (schema_version 1)
 #
-# 外部依存ゼロ、network access なしで実行できること。
+# 追加 gem なし、network access なしで実行できること。directory skill を持つ git の checkout (root の直下に .git が
+# ある) では、git の無視する entry の検査 (#998) に git の実行 file を使い、起動できなければ検査を止める。
 
 require "open3"
 require "yaml"
@@ -583,19 +584,31 @@ module CheckManifests
     end
 
     # source の dir (root からの相対、binary) の下で git が無視する entry を、[[相対 path, :file か :directory], ...] で
-    # 返す。無視される dir の中の entry は、その dir の 1 つにまとめる。判定できないときは [nil, 理由]。
+    # path の byte 順に返す。判定できないときは [nil, 理由]。深さごとに entry を集めて git に判定させ、次の深さへは、
+    # 無視されない dir と、tracked な file を中に持つ dir だけで進む。無視される dir は 1 つで出し、中は読まない (中に
+    # 読めない dir があっても、その dir の診断とほかの entry の診断を出すため)。
     def git_ignored_entries(dir_rel)
       tracked, failure = git_tracked_paths(dir_rel)
       return [nil, failure] if failure
 
-      candidates, failure = git_ignore_candidates(dir_rel, tracked)
-      return [nil, failure] if failure
-      return [[], nil] if candidates.empty?
+      tracked_dirs = git_tracked_dirs(dir_rel, tracked)
+      found = []
+      level = [dir_rel]
+      top = true
+      until level.empty?
+        candidates, subdirs, failure = git_ignore_level(level, top, tracked, tracked_dirs)
+        return [nil, failure] if failure
 
-      ignored, failure = git_ignored_paths(candidates.map(&:first))
-      return [nil, failure] if failure
-
-      [candidates.select { |rel, _type| ignored.key?(rel) && !git_ignored_ancestor?(rel, ignored) }, nil]
+        ignored = {}
+        unless candidates.empty?
+          ignored, failure = git_ignored_paths(candidates.map(&:first))
+          return [nil, failure] if failure
+        end
+        found.concat(candidates.select { |rel, _type| ignored.key?(rel) })
+        level = subdirs.reject { |rel| ignored.key?(rel) }
+        top = false
+      end
+      [found.sort_by(&:first), nil]
     end
 
     # root が git の work tree の toplevel かを、Runner ごとに 1 回だけ調べる。:outside (root の直下に .git が無い)、
@@ -633,16 +646,15 @@ module CheckManifests
     def git_tracked_paths(dir_rel)
       out, _code, failure = run_git("ls-files", ["--literal-pathspecs", "-C", @root, "ls-files", "-z", "--", dir_rel])
       return [nil, failure] if failure
-      return [nil, "git ls-files printed malformed output"] unless out.empty? || out.end_with?("\0".b)
 
-      [out.split("\0".b).each_with_object({}) { |rel, set| set[rel] = true }, nil]
+      records = nul_records(out)
+      return [nil, "git ls-files printed malformed output"] unless records
+
+      [records.each_with_object({}) { |rel, set| set[rel] = true }, nil]
     end
 
-    # git に判定させる entry を、copy と build_id が見る範囲から集める。[root からの相対 path (binary), :file か :directory]
-    # の配列を、走査の順 (名前の byte 順) で返す。top-level の asset.yml と予約の名前 (evals) は、種類によらず先頭の名前で
-    # 除く (copy と build_id に合わせる)。tracked な file と、tracked な file を中に持つ dir は渡さずに中へ進み、中の未追跡の
-    # entry を 1 つずつ判定させる。symlink と特殊 file は辿らずに飛ばす (check_directory_no_symlinks が拒む)。
-    def git_ignore_candidates(dir_rel, tracked)
+    # tracked な file を中に持つ dir (source の dir より下。root からの相対、binary) の集合 (Hash)。
+    def git_tracked_dirs(dir_rel, tracked)
       tracked_dirs = {}
       tracked.each_key do |rel|
         parent = rel
@@ -651,54 +663,64 @@ module CheckManifests
           tracked_dirs[parent] = true
         end
       end
-      candidates = []
-      collect_git_ignore_candidates(dir_rel, true, tracked, tracked_dirs, candidates)
-      [candidates, nil]
-    rescue SystemCallError => e
-      [nil, "could not read the source directory (#{e.class.name})"]
+      tracked_dirs
     end
 
-    def collect_git_ignore_candidates(rel, top, tracked, tracked_dirs, candidates)
+    # level の dir の直下から、git に判定させる entry を集める。[[root からの相対 path (binary), :file か :directory], ...] と、
+    # 直下の dir の一覧と、判定できない理由 (読めないとき) を返す。top-level の asset.yml と予約の名前 (evals) は、種類に
+    # よらず先頭の名前で除く (copy と build_id に合わせる)。tracked な file は渡さない。dir は、tracked な file を中に持つ
+    # ときだけ渡さない。index に同じ名前の file があることは、dir を除く理由にしない (file を dir に置き換えたときに、中の
+    # 無視される entry を見逃さないため)。symlink と特殊 file は辿らずに飛ばす (check_directory_no_symlinks が拒む)。
+    def git_ignore_level(level, top, tracked, tracked_dirs)
       root = @root.b
-      Dir.children(File.join(root, rel)).map(&:b).sort.each do |name|
-        next if top && (name == "asset.yml".b || ArtifactTargets::SKILL_NON_DEPLOY_DIRS.any? { |dir| name == dir.b })
+      candidates = []
+      subdirs = []
+      level.each do |rel|
+        Dir.children(File.join(root, rel)).map(&:b).sort.each do |name|
+          next if top && (name == "asset.yml".b || ArtifactTargets::SKILL_NON_DEPLOY_DIRS.any? { |dir| name == dir.b })
 
-        child = rel + "/".b + name
-        stat = File.lstat(File.join(root, child))
-        if stat.directory?
-          candidates << [child, :directory] unless tracked.key?(child) || tracked_dirs.key?(child)
-          collect_git_ignore_candidates(child, false, tracked, tracked_dirs, candidates)
-        elsif stat.file?
-          candidates << [child, :file] unless tracked.key?(child)
+          child = rel + "/".b + name
+          stat = File.lstat(File.join(root, child))
+          if stat.directory?
+            candidates << [child, :directory] unless tracked_dirs.key?(child)
+            subdirs << child
+          elsif stat.file?
+            candidates << [child, :file] unless tracked.key?(child)
+          end
         end
       end
+      [candidates, subdirs, nil]
+    rescue SystemCallError => e
+      [nil, nil, "could not read the source directory (#{e.class.name})"]
     end
 
     # 未追跡の entry を git check-ignore --no-index に渡し、ignore の規則に当たる path の集合 (Hash) を返す。index を見ない
     # ので、名前の ? や * を tracked な path との照合に使わない。dir は末尾の / を付けずに渡す (foo/* と !foo/keep.txt の
-    # 組で、foo を無視されたと見ないため)。exit が 0 (当たりあり) と 1 (当たりなし) の約束に合わない、出力が渡した entry
-    # だけの NUL 区切りの列でないときは、途中までの結果を捨てて判定できないとする。
+    # 組で、foo を無視されたと見ないため)。受けるのは、exit 1 で出力が空のときと、exit 0 で出力が渡した entry だけの
+    # NUL で終わる列 (1 つ以上、空の要素なし) のときだけ。ほかは途中までの結果を捨てて判定できないとする。
     def git_ignored_paths(paths)
       out, code, failure = run_git("check-ignore", ["-C", @root, "check-ignore", "--no-index", "-z", "--stdin"],
                                    stdin_data: paths.map { |rel| rel + "\0".b }.join, ok_codes: [0, 1])
       return [nil, failure] if failure
 
       sent = paths.each_with_object({}) { |rel, set| set[rel] = true }
-      names = out.split("\0".b)
-      well_formed = (out.empty? || out.end_with?("\0".b)) && names.all? { |rel| sent.key?(rel) } &&
-                    (code.zero? ? !names.empty? : names.empty?)
+      records = code.zero? ? nul_records(out) : []
+      well_formed = code.zero? ? records && !records.empty? && records.all? { |rel| sent.key?(rel) } : out.empty?
       return [nil, "git check-ignore printed malformed output (exit #{code})"] unless well_formed
 
-      [names.each_with_object({}) { |rel, set| set[rel] = true }, nil]
+      [records.each_with_object({}) { |rel, set| set[rel] = true }, nil]
     end
 
-    def git_ignored_ancestor?(rel, ignored)
-      parent = rel
-      while (slash = parent.rindex("/".b))
-        parent = parent.byteslice(0, slash)
-        return true if ignored.key?(parent)
-      end
-      false
+    # git の -z の出力 (NUL で終わる record の列) を分ける。空の出力は []。最後が NUL でない、空の record がある
+    # (NUL が続く、NUL だけ) ときは nil。終端の NUL を 1 つだけ除いてから、空の要素も残して分ける (split は既定で末尾の
+    # 空の要素を捨てるため)。
+    def nul_records(out)
+      return [] if out.empty?
+      return nil unless out.end_with?("\0".b)
+
+      body = out.byteslice(0, out.bytesize - 1)
+      records = body.empty? ? ["".b] : body.split("\0".b, -1)
+      records.any?(&:empty?) ? nil : records
     end
 
     # git を argv の配列で起動し (shell を通さない)、[stdout (binary), exit code, nil] か [nil, nil, 判定できない理由] を

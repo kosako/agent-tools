@@ -1422,6 +1422,15 @@ gi_cannot() {
   printf '%s: could not check git ignore rules for %s (%s)\n' "$gi_m" "$gi_d" "$1"
 }
 
+# 通す case で実際に build し、生成物の file が source の file と同じことを確かめる (copy が名前で file を除く変更を捕まえる)。
+# 使い方: gi_expect_built <ID> <root> <skill の dir からの相対 path>
+gi_build="$script_dir/../build.sh"
+gi_expect_built() {
+  "$gi_build" --root "$2" > "$tmp/gi-build-out" 2>&1 || fail "$1: build should pass: $(cat "$tmp/gi-build-out")"
+  cmp -s "$2/$gi_d/$3" "$2/generated/claude-code/skills/personal-demo/$3" \
+    || fail "$1: the built $3 must equal the source: $(cat "$tmp/gi-build-out")"
+}
+
 # git の外の root に、init_git_skill_repo と同じ directory skill を置く。
 gi_plain_skill() {
   mkdir -p "$1/$gi_d"
@@ -1448,6 +1457,8 @@ case " $* " in
       unknown) cat > /dev/null; printf 'shared/skills/personal-demo/other.log\0'; exit 0 ;;
       empty0) cat > /dev/null; exit 0 ;;
       paths1) cat > /dev/null; printf 'shared/skills/personal-demo/debug.log\0'; exit 1 ;;
+      nul1) cat > /dev/null; printf '\0'; exit 1 ;;
+      double-nul) cat > /dev/null; printf 'shared/skills/personal-demo/debug.log\0\0'; exit 0 ;;
     esac ;;
 esac
 exec "$real_git" "$@"
@@ -1490,6 +1501,18 @@ mkdir -p "$gi/e04/$gi_d/cache"
 gi_run "$check" --root "$gi/e04"
 gi_dir "$gi_d/cache" > "$tmp/gi-want"
 gi_expect_reject E04
+# E04 と E07 の組: tracked な file cache を、index はそのままで同じ名前の空の dir に置き換えても、dir を判定して拒む
+# (index に同じ名前の file があることは、dir を除く理由にしない)。
+init_git_skill_repo "$gi/e04index"
+printf 'cache/\n' > "$gi/e04index/.gitignore"
+echo file > "$gi/e04index/$gi_d/cache"
+git -C "$gi/e04index" add -f "$gi_d/cache"
+rm "$gi/e04index/$gi_d/cache"
+mkdir "$gi/e04index/$gi_d/cache"
+[ "$(git -C "$gi/e04index" ls-files -- "$gi_d/cache")" = "$gi_d/cache" ] || fail "E04-index: the index must still have the file"
+gi_run "$check" --root "$gi/e04index"
+gi_dir "$gi_d/cache" > "$tmp/gi-want"
+gi_expect_reject E04-index
 
 # E06: foo/* と !foo/keep.txt の組では、foo も keep.txt も止めない (dir は末尾の / を付けずに判定させる)。
 init_git_skill_repo "$gi/e06"
@@ -1511,6 +1534,7 @@ gi_expect_pass E07
 gi_bid1=$(bid "$gi/e07" "$gi_d" directory)
 echo v2 > "$gi/e07/$gi_d/keep.log"
 [ "$(bid "$gi/e07" "$gi_d" directory)" != "$gi_bid1" ] || fail "E07: the tracked keep.log must be in the build_id"
+gi_expect_built E07 "$gi/e07" keep.log
 
 # E08: tracked な子を持つ無視される dir は判定せずに中へ進み、未追跡の file と、tracked な子の無い dir を 1 つずつ出す。
 init_git_skill_repo "$gi/e08"
@@ -1553,6 +1577,7 @@ printf '!keep.log\n' > "$gi/e11/$gi_d/references/.gitignore"
 echo keep > "$gi/e11/$gi_d/references/keep.log"
 gi_run "$check" --root "$gi/e11"
 gi_expect_pass E11
+gi_expect_built E11 "$gi/e11" references/keep.log
 
 # E12: core.excludesFile (global な ignore) だけに当たる file も拒む。GIT_CONFIG_GLOBAL は子 process に残す (決めたこと 4)。
 init_git_skill_repo "$gi/e12"
@@ -1665,7 +1690,7 @@ ruby -r"$script_dir/../lib/check_manifests" -e '
   root, dir, manifest = ARGV
   runner = CheckManifests::Runner.new(root)
   name = dir.b + "/x".b + [0xff].pack("C") + ".log".b
-  runner.define_singleton_method(:git_ignore_candidates) { |_dir_rel, _tracked| [[[name, :file]], nil] }
+  runner.define_singleton_method(:git_ignore_level) { |_level, _top, _tracked, _tracked_dirs| [[[name, :file]], [], nil] }
   source = CheckManifests::Runner::SourceCheck.new(path: dir, format: "directory", owned_dir: true, clean: true)
   runner.send(:check_git_ignored_entries, manifest, source)
   errors = runner.instance_variable_get(:@errors)
@@ -1723,6 +1748,7 @@ echo log > "$gi/e25/$gi_d/debug.log"
 gi_run env PATH="$gi_shim:$PATH" "$check" --root "$gi/e25"
 gi_expect_pass E25
 [ ! -s "$tmp/gi-git-log" ] || fail "E25: git must not be started outside git: $(cat "$tmp/gi-git-log")"
+gi_expect_built E25 "$gi/e25" debug.log
 
 # E26: 外側の repo の下の、自分の .git を持たない fixture は、外側の規則を当てずに今どおり通す。
 mkdir -p "$gi/e26outer"
@@ -1773,10 +1799,11 @@ gi_expect_reject E29
 gi_run env FAKE_GIT_CHECK_IGNORE=signal PATH="$gi_shim:$PATH" "$check" --root "$gi/e01"
 gi_cannot "git check-ignore was terminated by signal 9" > "$tmp/gi-want"
 gi_expect_reject E29-signal
-for gi_mode in no-nul unknown empty0 paths1; do
+# nul1 (exit 1 で NUL だけ) と double-nul (exit 0 で、知っている path の後に NUL が 2 つ) は、空の要素を含む出力。
+for gi_mode in no-nul unknown empty0 paths1 nul1 double-nul; do
   gi_run env FAKE_GIT_CHECK_IGNORE="$gi_mode" PATH="$gi_shim:$PATH" "$check" --root "$gi/e01"
   case $gi_mode in
-    paths1) gi_cannot "git check-ignore printed malformed output (exit 1)" > "$tmp/gi-want" ;;
+    paths1|nul1) gi_cannot "git check-ignore printed malformed output (exit 1)" > "$tmp/gi-want" ;;
     *) gi_cannot "git check-ignore printed malformed output (exit 0)" > "$tmp/gi-want" ;;
   esac
   gi_expect_reject "E29-$gi_mode"
@@ -1801,6 +1828,24 @@ else
   chmod 755 "$gi/e29read/$gi_d/locked"
   gi_cannot "could not read the source directory (Errno::EACCES)" > "$tmp/gi-want"
   gi_expect_reject E29-read
+fi
+# E03 と E29-read の組: 無視される dir の中は読まないので、中に読めない dir があっても、その dir の 1 行と、同じ source の
+# ほかの無視される file の行を出す。
+init_git_skill_repo "$gi/e03read"
+printf 'cache/\n*.log\n' > "$gi/e03read/.gitignore"
+mkdir -p "$gi/e03read/$gi_d/cache/locked"
+echo a > "$gi/e03read/$gi_d/cache/a.txt"
+echo x > "$gi/e03read/$gi_d/cache/locked/x.txt"
+echo log > "$gi/e03read/$gi_d/debug.log"
+chmod 000 "$gi/e03read/$gi_d/cache/locked"
+if ls "$gi/e03read/$gi_d/cache/locked" > /dev/null 2>&1; then
+  chmod 755 "$gi/e03read/$gi_d/cache/locked"
+  echo "skip: E03-read needs a directory that the test cannot read" >&2
+else
+  gi_run "$check" --root "$gi/e03read"
+  chmod 755 "$gi/e03read/$gi_d/cache/locked"
+  { gi_dir "$gi_d/cache"; gi_file "$gi_d/debug.log"; } > "$tmp/gi-want"
+  gi_expect_reject E03-read
 fi
 
 # E30: 単独の check の --quiet は、明細を stdout に、件数を stderr に出す (消すのは成功時の要約だけ)。
