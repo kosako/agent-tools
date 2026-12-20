@@ -14,6 +14,9 @@
 - **pipeline scripts**(build / register / connect / sync / status / doctor と各種 check)は
   ネットワーク不要・追加 gem 不要で、手元だけで完結します(status / doctor は repo 状態の
   確認に `git` 実行ファイルを使う。無い環境でも crash せず該当項目が degrade するだけ)。
+  ただし directory skill を持つ git の checkout (root の直下に `.git` がある) では、check-manifests・build・register も
+  git の無視する entry の検査 (#998) に `git` を使い、起動できないと止まります。このとき status の `manifest_validation` は
+  `fail` になり、doctor は exit 1 で終わります。
   例外は実機の probe 4 本と、`personal-safe-gh` など一部の配布 script(`gh` / `codex` CLI や、`personal-usage-reader` の設定した実行ファイルに依存)です。probe は
   `scripts/probe-credential-isolation.sh`(credential 隔離の実機検証 harness。`gh` / `git` / `curl` と
   network に依存)、`scripts/probe-skill-routing.sh`(skill routing の実機観測。`claude` / `codex` CLI と

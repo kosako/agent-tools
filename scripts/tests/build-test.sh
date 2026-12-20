@@ -1009,4 +1009,57 @@ if command -v chflags > /dev/null 2>&1 && [ "$(id -u)" -ne 0 ]; then
     || fail "[sidecar] the orphan sidecar should be reported as pruned: $(cat "$tmp/out-ps2")"
 fi
 
+# --- #998: directory skill に git の無視する entry があれば、build は gate で止まり、--prune も走らない ---
+# 期待値の表 (Issue #998 のコメント) の E31 と E34。fixture の root は git init した独立の repo で、git は親の GIT_ の変数と
+# user の設定を読まない。
+isolate_git_fixture_env "$tmp/gi-env"
+gi_d=shared/skills/personal-demo
+
+# E31: 正常な別 asset と既存の生成物があっても、generated/ を作らず・書き換えず・消さずに exit 1 で止まる。
+gb="$tmp/gi-build"
+init_git_skill_repo "$gb"
+printf '*.log\n' > "$gb/.gitignore"
+mkdir -p "$gb/shared/workflows"
+for gb_name in personal-flow personal-gone; do
+  write_skill_source "$gb/shared/workflows/$gb_name.md" "# $gb_name"
+  write_asset_manifest "$gb/shared/workflows/$gb_name.asset.yml" \
+    "$gb_name" workflow public "shared/workflows/$gb_name.md" markdown claude-code
+done
+"$build" --root "$gb" > "$tmp/out-gb0" 2>&1 || fail "E31: the clean build should pass: $(cat "$tmp/out-gb0")"
+[ -f "$gb/generated/claude-code/skills/personal-gone/SKILL.md" ] || fail "E31: the fixture must have an artifact to prune"
+# 通る build なら、personal-gone を prune し、personal-flow を書き換える状態にする。
+rm "$gb/shared/workflows/personal-gone.md" "$gb/shared/workflows/personal-gone.asset.yml"
+printf 'changed body\n' >> "$gb/shared/workflows/personal-flow.md"
+echo log > "$gb/$gi_d/debug.log"
+tree_snapshot "$gb/generated" > "$tmp/gb-before"
+rc=0
+"$build" --root "$gb" --prune > "$tmp/out-gb" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] || fail "E31: build must exit 1 on an ignored file, got $rc: $(cat "$tmp/out-gb")"
+grep -qxF "$gi_d/asset.yml: directory skill must not contain a file ignored by git ($gi_d/debug.log); remove it or stop ignoring it, it would be distributed" \
+  "$tmp/out-gb" || fail "E31: missing the ignored file error: $(cat "$tmp/out-gb")"
+grep -qxF "fail: pre-build gates did not pass; nothing was generated" "$tmp/out-gb" \
+  || fail "E31: missing the gate failure line: $(cat "$tmp/out-gb")"
+tree_snapshot "$gb/generated" > "$tmp/gb-after"
+cmp -s "$tmp/gb-before" "$tmp/gb-after" \
+  || fail "E31: generated/ must not change: $(diff "$tmp/gb-before" "$tmp/gb-after" || true)"
+
+# E34: 同じ commit の 2 つの clean な checkout は、場所が違っても同じ配布物と build_id になる (git の情報も root も混ざらない)。
+gs="$tmp/gi-src"
+init_git_skill_repo "$gs"
+printf '*.log\n' > "$gs/.gitignore"
+mkdir -p "$gs/$gi_d/references"
+echo reference > "$gs/$gi_d/references/guide.md"
+git -C "$gs" add .gitignore shared
+commit_git_fixture "$gs" init
+git clone -q --template="$git_template_dir" "$gs" "$tmp/gi-clone1"
+git clone -q --template="$git_template_dir" "$gs" "$tmp/gi-clone-two"
+for gc in "$tmp/gi-clone1" "$tmp/gi-clone-two"; do
+  "$build" --root "$gc" > "$tmp/out-gc" 2>&1 || fail "E34: a clean checkout should build: $(cat "$tmp/out-gc")"
+done
+tree_snapshot "$tmp/gi-clone1/generated" > "$tmp/gc1"
+tree_snapshot "$tmp/gi-clone-two/generated" > "$tmp/gc2"
+grep -q "/claude-code/skills/personal-demo/references/guide.md " "$tmp/gc1" \
+  || fail "E34: the clean checkout must distribute the skill: $(cat "$tmp/gc1")"
+cmp -s "$tmp/gc1" "$tmp/gc2" || fail "E34: the two clean checkouts must build the same: $(diff "$tmp/gc1" "$tmp/gc2" || true)"
+
 echo "ok: build self-test passed"

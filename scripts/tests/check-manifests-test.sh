@@ -1373,4 +1373,494 @@ grep -q "personal-bnul.asset.yml: source.path may only use" "$tmp/out-nulpath" \
 grep -q "personal-zlater.asset.yml: unknown field: extra_field" "$tmp/out-nulpath" \
   || fail "the later manifest must still be checked: $(cat "$tmp/out-nulpath")"
 
+# --- #998: directory skill の配る範囲に git の無視する entry があれば止める ---
+# 期待値の表 (E01〜E34、Issue #998 のコメント) の行ごとの case。fail の文言の頭に行の ID を付ける。fixture の root は、
+# それぞれ git init した独立の repo。git は親の GIT_ の変数を継承せず、user の設定を読まない (isolate_git_fixture_env)。
+isolate_git_fixture_env "$tmp/gi-env"
+gi="$tmp/gi"
+gi_d=shared/skills/personal-demo
+gi_m=$gi_d/asset.yml
+real_git=$(command -v git) || fail "git が無い"
+mkdir -p "$gi"
+
+# command を走らせ、exit code を gi_rc に、stdout を $tmp/gi-out に、stderr を $tmp/gi-err に置く。
+gi_run() {
+  set +e
+  "$@" > "$tmp/gi-out" 2> "$tmp/gi-err"
+  gi_rc=$?
+  set -e
+}
+
+# stdout のうち git の検査の行 (ignored by git と could not check git ignore rules) が、$tmp/gi-want とちょうど一致する。
+# 使い方: gi_expect_lines <ID>
+gi_expect_lines() {
+  grep -e 'ignored by git' -e 'could not check git ignore rules' "$tmp/gi-out" > "$tmp/gi-got" || true
+  cmp -s "$tmp/gi-want" "$tmp/gi-got" \
+    || fail "$1: the git ignore lines differ. want: $(cat "$tmp/gi-want") / got: $(cat "$tmp/gi-out" "$tmp/gi-err")"
+}
+
+# 止める case は exit 1 で、git の検査の行が $tmp/gi-want のとおり。通す case は exit 0 で、git の検査の行が無い。
+gi_expect_reject() {
+  [ "$gi_rc" -eq 1 ] || fail "$1: check-manifests must exit 1, got $gi_rc: $(cat "$tmp/gi-out" "$tmp/gi-err")"
+  gi_expect_lines "$1"
+}
+gi_expect_pass() {
+  [ "$gi_rc" -eq 0 ] || fail "$1: check-manifests must pass, got $gi_rc: $(cat "$tmp/gi-out" "$tmp/gi-err")"
+  : > "$tmp/gi-want"
+  gi_expect_lines "$1"
+}
+
+gi_file() {
+  printf '%s: directory skill must not contain a file ignored by git (%s); remove it or stop ignoring it, it would be distributed\n' \
+    "$gi_m" "$1"
+}
+gi_dir() {
+  printf '%s: directory skill must not contain a directory ignored by git (%s); remove it or stop ignoring it, it would be distributed\n' \
+    "$gi_m" "$1"
+}
+gi_cannot() {
+  printf '%s: could not check git ignore rules for %s (%s)\n' "$gi_m" "$gi_d" "$1"
+}
+
+# 通す case で実際に build し、生成物の file が source の file と同じことを確かめる (copy が名前で file を除く変更を捕まえる)。
+# 使い方: gi_expect_built <ID> <root> <skill の dir からの相対 path>
+gi_build="$script_dir/../build.sh"
+gi_expect_built() {
+  "$gi_build" --root "$2" > "$tmp/gi-build-out" 2>&1 || fail "$1: build should pass: $(cat "$tmp/gi-build-out")"
+  cmp -s "$2/$gi_d/$3" "$2/generated/claude-code/skills/personal-demo/$3" \
+    || fail "$1: the built $3 must equal the source: $(cat "$tmp/gi-build-out")"
+}
+
+# git の外の root に、init_git_skill_repo と同じ directory skill を置く。
+gi_plain_skill() {
+  mkdir -p "$1/$gi_d"
+  printf '# demo skill\n' > "$1/$gi_d/SKILL.md"
+  write_asset_manifest "$1/$gi_m" personal-demo skill personal "$gi_d" directory claude-code
+}
+
+# 偽の git。呼ばれた引数を $tmp/gi-git-log に記録し、check-ignore だけを FAKE_GIT_CHECK_IGNORE の形で返して、ほかは本物の
+# git に渡す (E25・E26 の「git を起動しない」と、E29 の判定できない出力)。
+gi_shim="$tmp/gi-shim"
+mkdir -p "$gi_shim"
+{
+  printf '#!/bin/sh\n'
+  printf 'real_git=%s\n' "$(shq "$real_git")"
+  printf 'log=%s\n' "$(shq "$tmp/gi-git-log")"
+  cat <<'EOF'
+printf '%s\n' "$*" >> "$log"
+case " $* " in
+  *" check-ignore "*)
+    case "${FAKE_GIT_CHECK_IGNORE:-}" in
+      partial128) cat > /dev/null; printf 'shared/skills/personal-demo/debug.log\0'; exit 128 ;;
+      signal) cat > /dev/null; kill -KILL $$ ;;
+      no-nul) cat > /dev/null; printf 'shared/skills/personal-demo/debug.log'; exit 0 ;;
+      unknown) cat > /dev/null; printf 'shared/skills/personal-demo/other.log\0'; exit 0 ;;
+      empty0) cat > /dev/null; exit 0 ;;
+      paths1) cat > /dev/null; printf 'shared/skills/personal-demo/debug.log\0'; exit 1 ;;
+      nul1) cat > /dev/null; printf '\0'; exit 1 ;;
+      double-nul) cat > /dev/null; printf 'shared/skills/personal-demo/debug.log\0\0'; exit 0 ;;
+    esac ;;
+esac
+exec "$real_git" "$@"
+EOF
+} > "$gi_shim/git"
+chmod +x "$gi_shim/git"
+
+# E01: 未追跡で *.log に当たる file を、manifest の path を頭に付けた 1 行で拒む。無視されない entry を持つ次の深さ
+# (references/) を調べた後も、浅い深さで見つけた行が残ることも見る (深さごとの走査で、前の深さの結果を捨てないこと)。
+init_git_skill_repo "$gi/e01"
+printf '*.log\n' > "$gi/e01/.gitignore"
+echo log > "$gi/e01/$gi_d/debug.log"
+mkdir -p "$gi/e01/$gi_d/references"
+echo guide > "$gi/e01/$gi_d/references/guide.md"
+gi_run "$check" --root "$gi/e01"
+gi_file "$gi_d/debug.log" > "$tmp/gi-want"
+gi_expect_reject E01
+
+# E02: 隠し dir の中の無視される dotfile も拒む (dir は無視されない)。
+init_git_skill_repo "$gi/e02"
+printf '.DS_Store\n' > "$gi/e02/.gitignore"
+mkdir -p "$gi/e02/$gi_d/.cache"
+: > "$gi/e02/$gi_d/.cache/.DS_Store"
+gi_run "$check" --root "$gi/e02"
+gi_file "$gi_d/.cache/.DS_Store" > "$tmp/gi-want"
+gi_expect_reject E02
+
+# E03: 未追跡の dir 全体が無視されるときは、その dir を 1 行だけ出し、中の file は出さない。
+init_git_skill_repo "$gi/e03"
+printf 'cache/\n' > "$gi/e03/.gitignore"
+mkdir -p "$gi/e03/$gi_d/cache/sub"
+echo a > "$gi/e03/$gi_d/cache/a.txt"
+echo b > "$gi/e03/$gi_d/cache/b.txt"
+echo c > "$gi/e03/$gi_d/cache/sub/c.txt"
+gi_run "$check" --root "$gi/e03"
+gi_dir "$gi_d/cache" > "$tmp/gi-want"
+gi_expect_reject E03
+
+# E04: 無視される空の dir も拒む (copy は空の dir も写す)。
+init_git_skill_repo "$gi/e04"
+printf 'cache/\n' > "$gi/e04/.gitignore"
+mkdir -p "$gi/e04/$gi_d/cache"
+gi_run "$check" --root "$gi/e04"
+gi_dir "$gi_d/cache" > "$tmp/gi-want"
+gi_expect_reject E04
+# E04 と E07 の組: tracked な file cache を、index はそのままで同じ名前の空の dir に置き換えても、dir を判定して拒む
+# (index に同じ名前の file があることは、dir を除く理由にしない)。
+init_git_skill_repo "$gi/e04index"
+printf 'cache/\n' > "$gi/e04index/.gitignore"
+echo file > "$gi/e04index/$gi_d/cache"
+git -C "$gi/e04index" add -f "$gi_d/cache"
+rm "$gi/e04index/$gi_d/cache"
+mkdir "$gi/e04index/$gi_d/cache"
+[ "$(git -C "$gi/e04index" ls-files -- "$gi_d/cache")" = "$gi_d/cache" ] || fail "E04-index: the index must still have the file"
+gi_run "$check" --root "$gi/e04index"
+gi_dir "$gi_d/cache" > "$tmp/gi-want"
+gi_expect_reject E04-index
+
+# E06: foo/* と !foo/keep.txt の組では、foo も keep.txt も止めない (dir は末尾の / を付けずに判定させる)。
+init_git_skill_repo "$gi/e06"
+printf 'foo/*\n!foo/keep.txt\n' > "$gi/e06/$gi_d/.gitignore"
+mkdir -p "$gi/e06/$gi_d/foo"
+echo keep > "$gi/e06/$gi_d/foo/keep.txt"
+git -C "$gi/e06" check-ignore -q --no-index "$gi_d/foo/" || fail "E06: the fixture must ignore foo/ with a trailing slash"
+gi_run "$check" --root "$gi/e06"
+gi_expect_pass E06
+
+# E07: tracked な file は、ignore の規則に当たっても止めず、build_id に含める。
+init_git_skill_repo "$gi/e07"
+printf '*.log\n' > "$gi/e07/.gitignore"
+echo v1 > "$gi/e07/$gi_d/keep.log"
+git -C "$gi/e07" add -f "$gi_d/keep.log"
+git -C "$gi/e07" check-ignore -q --no-index "$gi_d/keep.log" || fail "E07: the fixture must match the ignore rule"
+gi_run "$check" --root "$gi/e07"
+gi_expect_pass E07
+gi_bid1=$(bid "$gi/e07" "$gi_d" directory)
+echo v2 > "$gi/e07/$gi_d/keep.log"
+[ "$(bid "$gi/e07" "$gi_d" directory)" != "$gi_bid1" ] || fail "E07: the tracked keep.log must be in the build_id"
+gi_expect_built E07 "$gi/e07" keep.log
+
+# E08: tracked な子を持つ無視される dir は判定せずに中へ進み、未追跡の file と、tracked な子の無い dir を 1 つずつ出す。
+init_git_skill_repo "$gi/e08"
+printf 'cache/\n' > "$gi/e08/.gitignore"
+mkdir -p "$gi/e08/$gi_d/cache/sub"
+echo keep > "$gi/e08/$gi_d/cache/keep.txt"
+echo local > "$gi/e08/$gi_d/cache/local.txt"
+echo sub > "$gi/e08/$gi_d/cache/sub/s.txt"
+git -C "$gi/e08" add -f "$gi_d/cache/keep.txt"
+gi_run "$check" --root "$gi/e08"
+{ gi_file "$gi_d/cache/local.txt"; gi_dir "$gi_d/cache/sub"; } > "$tmp/gi-want"
+gi_expect_reject E08
+
+# E09: 未追跡で無視されない dotfile は今どおり通し、内容の変更で build_id が変わる。
+init_git_skill_repo "$gi/e09"
+printf '*.log\n' > "$gi/e09/.gitignore"
+mkdir -p "$gi/e09/$gi_d/references"
+echo v1 > "$gi/e09/$gi_d/references/.hidden.md"
+gi_run "$check" --root "$gi/e09"
+gi_expect_pass E09
+gi_bid1=$(bid "$gi/e09" "$gi_d" directory)
+echo v2 > "$gi/e09/$gi_d/references/.hidden.md"
+[ "$(bid "$gi/e09" "$gi_d" directory)" != "$gi_bid1" ] || fail "E09: the untracked .hidden.md must be in the build_id"
+
+# E10: tracked な a.log と同居する、名前が文字どおり ?.log の未追跡の file を、tracked と取り違えずに拒む。
+init_git_skill_repo "$gi/e10"
+printf '*.log\n' > "$gi/e10/.gitignore"
+echo a > "$gi/e10/$gi_d/a.log"
+git -C "$gi/e10" add -f "$gi_d/a.log"
+echo q > "$gi/e10/$gi_d/?.log"
+gi_run "$check" --root "$gi/e10"
+gi_file "$gi_d/?.log" > "$tmp/gi-want"
+gi_expect_reject E10
+
+# E11: root の *.log を、入れ子の .gitignore の !keep.log が取り消した file は通す。
+init_git_skill_repo "$gi/e11"
+printf '*.log\n' > "$gi/e11/.gitignore"
+mkdir -p "$gi/e11/$gi_d/references"
+printf '!keep.log\n' > "$gi/e11/$gi_d/references/.gitignore"
+echo keep > "$gi/e11/$gi_d/references/keep.log"
+gi_run "$check" --root "$gi/e11"
+gi_expect_pass E11
+gi_expect_built E11 "$gi/e11" references/keep.log
+
+# E12: core.excludesFile (global な ignore) だけに当たる file も拒む。GIT_CONFIG_GLOBAL は子 process に残す (決めたこと 4)。
+init_git_skill_repo "$gi/e12"
+echo local > "$gi/e12/$gi_d/local.txt"
+printf 'local.txt\n' > "$tmp/gi-excludes"
+cp "$GIT_CONFIG_GLOBAL" "$tmp/gi-global-excl"
+git config --file "$tmp/gi-global-excl" core.excludesFile "$tmp/gi-excludes"
+gi_run "$check" --root "$gi/e12"
+gi_expect_pass E12-control
+gi_run env GIT_CONFIG_GLOBAL="$tmp/gi-global-excl" "$check" --root "$gi/e12"
+gi_file "$gi_d/local.txt" > "$tmp/gi-want"
+gi_expect_reject E12
+
+# 決めたこと 4: GIT_CONFIG_SYSTEM と GIT_CONFIG_NOSYSTEM も子 process に残す。global に core.excludesFile が無いとき、
+# GIT_CONFIG_SYSTEM が指す設定の excludesFile で拒み、GIT_CONFIG_NOSYSTEM=1 ならその設定を読まずに通す。
+: > "$tmp/gi-global-empty"
+git config --file "$tmp/gi-system-excl" core.excludesFile "$tmp/gi-excludes"
+mkdir -p "$tmp/gi-xdg"
+gi_run env -u GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL="$tmp/gi-global-empty" GIT_CONFIG_SYSTEM="$tmp/gi-system-excl" \
+  XDG_CONFIG_HOME="$tmp/gi-xdg" "$check" --root "$gi/e12"
+gi_file "$gi_d/local.txt" > "$tmp/gi-want"
+gi_expect_reject E12-system
+gi_run env GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$tmp/gi-global-empty" GIT_CONFIG_SYSTEM="$tmp/gi-system-excl" \
+  XDG_CONFIG_HOME="$tmp/gi-xdg" "$check" --root "$gi/e12"
+gi_expect_pass E12-nosystem
+
+# E13: .git/info/exclude だけに当たる file も拒む。
+init_git_skill_repo "$gi/e13"
+mkdir -p "$gi/e13/.git/info"
+printf 'local.txt\n' > "$gi/e13/.git/info/exclude"
+echo local > "$gi/e13/$gi_d/local.txt"
+gi_run "$check" --root "$gi/e13"
+gi_file "$gi_d/local.txt" > "$tmp/gi-want"
+gi_expect_reject E13
+
+# E14: source.path の末尾に / があっても、top-level の evals/ の中は見ない (配らない。build_id も変わらない)。
+init_git_skill_repo "$gi/e14"
+write_asset_manifest "$gi/e14/$gi_m" personal-demo skill personal "$gi_d/" directory claude-code
+printf '*.log\n' > "$gi/e14/.gitignore"
+gi_bid1=$(bid "$gi/e14" "$gi_d/" directory)
+mkdir -p "$gi/e14/$gi_d/evals"
+echo log > "$gi/e14/$gi_d/evals/debug.log"
+git -C "$gi/e14" check-ignore -q --no-index "$gi_d/evals/debug.log" || fail "E14: the fixture must ignore evals/debug.log"
+gi_run "$check" --root "$gi/e14"
+gi_expect_pass E14
+[ "$(bid "$gi/e14" "$gi_d/" directory)" = "$gi_bid1" ] || fail "E14: evals/ must stay out of the build_id"
+
+# E15: top-level の asset.yml (配らない manifest) が未追跡で無視されても止めない。
+init_git_skill_repo "$gi/e15"
+printf 'asset.yml\n' > "$gi/e15/.gitignore"
+git -C "$gi/e15" check-ignore -q --no-index "$gi_m" || fail "E15: the fixture must ignore the manifest"
+gi_run "$check" --root "$gi/e15"
+gi_expect_pass E15
+
+# E16: 深い references/evals/ は予約の名前でなく、配るので拒む。
+init_git_skill_repo "$gi/e16"
+printf '*.log\n' > "$gi/e16/.gitignore"
+mkdir -p "$gi/e16/$gi_d/references/evals"
+echo log > "$gi/e16/$gi_d/references/evals/debug.log"
+gi_run "$check" --root "$gi/e16"
+gi_file "$gi_d/references/evals/debug.log" > "$tmp/gi-want"
+gi_expect_reject E16
+
+# E17: 深い references/asset.yml は配るので、入れ子の manifest の error とは別に、親の manifest に git の行を出す。
+init_git_skill_repo "$gi/e17"
+printf 'references/asset.yml\n' > "$gi/e17/$gi_d/.gitignore"
+mkdir -p "$gi/e17/$gi_d/references"
+cp "$gi/e17/$gi_m" "$gi/e17/$gi_d/references/asset.yml"
+gi_run "$check" --root "$gi/e17"
+gi_file "$gi_d/references/asset.yml" > "$tmp/gi-want"
+gi_expect_reject E17
+grep -qF "$gi_d/references/asset.yml: asset manifest is nested inside directory asset" "$tmp/gi-out" \
+  || fail "E17: the nested manifest error must stay: $(cat "$tmp/gi-out")"
+
+# E18: top-level の evals が regular file でも、予約の名前として見ない (copy も build_id も名前で除く)。
+init_git_skill_repo "$gi/e18"
+printf 'evals\n' > "$gi/e18/.gitignore"
+echo evals > "$gi/e18/$gi_d/evals"
+git -C "$gi/e18" check-ignore -q --no-index "$gi_d/evals" || fail "E18: the fixture must ignore the evals file"
+gi_run "$check" --root "$gi/e18"
+gi_expect_pass E18
+
+# E19: git の検査が見ない evals/ の中でも、既存の scripts/ の禁止は今のまま効く。
+init_git_skill_repo "$gi/e19"
+printf 'evals/\n' > "$gi/e19/.gitignore"
+mkdir -p "$gi/e19/$gi_d/evals/scripts"
+echo x > "$gi/e19/$gi_d/evals/scripts/x.txt"
+gi_run "$check" --root "$gi/e19"
+: > "$tmp/gi-want"
+gi_expect_reject E19
+grep -qF "$gi_m: directory skill must not contain scripts/ ($gi_d/evals/scripts)" "$tmp/gi-out" \
+  || fail "E19: the scripts/ ban must stay: $(cat "$tmp/gi-out")"
+
+# E20: 改行を含む名前と通常の名前の 2 件を、それぞれ 1 行で出す。改行を含む名前は String#dump の形にする。
+init_git_skill_repo "$gi/e20"
+printf '*.log\n' > "$gi/e20/.gitignore"
+gi_nl_name=$(printf 'a\nb.log')
+echo nl > "$gi/e20/$gi_d/$gi_nl_name"
+echo c > "$gi/e20/$gi_d/c.log"
+gi_run "$check" --root "$gi/e20"
+{ gi_file '"shared/skills/personal-demo/a\nb.log"'; gi_file "$gi_d/c.log"; } > "$tmp/gi-want"
+gi_expect_reject E20
+[ "$(wc -l < "$tmp/gi-out")" -eq 2 ] || fail "E20: stdout must have exactly 2 lines: $(cat "$tmp/gi-out")"
+
+# E21: UTF-8 として読めない名前も、元の byte で照合して拒み、表示は String#dump の形にする。APFS (この machine と CI の
+# macOS) は、そうした名前の file を作れない (EILSEQ)。走査の結果だけを差し替え、ls-files と check-ignore は本物の git に通す。
+init_git_skill_repo "$gi/e21"
+printf '*.log\n' > "$gi/e21/.gitignore"
+ruby -r"$script_dir/../lib/check_manifests" -e '
+  root, dir, manifest = ARGV
+  runner = CheckManifests::Runner.new(root)
+  name = dir.b + "/x".b + [0xff].pack("C") + ".log".b
+  runner.define_singleton_method(:git_ignore_level) { |_level, _top, _tracked, _tracked_dirs| [[[name, :file]], [], nil] }
+  source = CheckManifests::Runner::SourceCheck.new(path: dir, format: "directory", owned_dir: true, clean: true)
+  runner.send(:check_git_ignored_entries, manifest, source)
+  errors = runner.instance_variable_get(:@errors)
+  want = ["#{manifest}: directory skill must not contain a file ignored by git (\"#{dir}/x\\xFF.log\"); " \
+          "remove it or stop ignoring it, it would be distributed"]
+  abort "got #{errors.inspect}" unless errors == want && errors.all?(&:valid_encoding?)
+' "$gi/e21" "$gi_d" "$gi_m" 2> "$tmp/gi-err" || fail "E21: $(cat "$tmp/gi-err")"
+
+# E22: linked worktree の toplevel を、symlink を挟んだ相対の --root で指しても、同じ場所として検査する。
+init_git_skill_repo "$gi/e22main"
+printf '*.log\n' > "$gi/e22main/.gitignore"
+git -C "$gi/e22main" add .gitignore "$gi_d"
+commit_git_fixture "$gi/e22main" init
+git -C "$gi/e22main" worktree add -q --detach "$gi/e22wt"
+[ -f "$gi/e22wt/.git" ] || fail "E22: the linked worktree must have a .git file"
+echo log > "$gi/e22wt/$gi_d/debug.log"
+ln -s e22wt "$gi/e22link"
+gi_run sh -c 'cd "$1" && exec "$2" --root e22link' sh "$gi" "$check"
+gi_file "$gi_d/debug.log" > "$tmp/gi-want"
+gi_expect_reject E22
+
+# E23: 大文字小文字を区別しない file system で、root の表記が git の返す toplevel と違っても検査する。
+init_git_skill_repo "$gi/e23Case"
+printf '*.log\n' > "$gi/e23Case/.gitignore"
+echo log > "$gi/e23Case/$gi_d/debug.log"
+if [ -d "$gi/E23cASE" ]; then
+  gi_run "$check" --root "$gi/E23cASE"
+  gi_file "$gi_d/debug.log" > "$tmp/gi-want"
+  gi_expect_reject E23
+else
+  echo "skip: E23 needs a case-insensitive file system" >&2
+fi
+
+# E24: hook が渡す GIT_DIR と GIT_INDEX_FILE が別の repo と index を指しても、root の通常の index で判定する。
+init_git_skill_repo "$gi/e24"
+printf '*.log\n' > "$gi/e24/.gitignore"
+echo log > "$gi/e24/$gi_d/debug.log"
+init_git_skill_repo "$gi/e24other"
+echo log > "$gi/e24other/$gi_d/debug.log"
+git -C "$gi/e24other" add -f "$gi_d/debug.log"
+gi_run env GIT_DIR="$gi/e24other/.git" GIT_INDEX_FILE="$gi/e24other/.git/index" "$check" --root "$gi/e24"
+gi_file "$gi_d/debug.log" > "$tmp/gi-want"
+gi_expect_reject E24
+# 決めたこと 4: GIT_ で始まるほかの変数 (git を失敗させる GIT_LITERAL_PATHSPECS と、鍵の無い GIT_CONFIG_COUNT) も外す。
+gi_run env GIT_LITERAL_PATHSPECS=1 GIT_CONFIG_COUNT=1 "$check" --root "$gi/e24"
+gi_expect_reject E24-env
+
+# E25: git の外の root は、.gitignore があっても git を起動せずに今どおり通し、無視される名前の file も build_id に入る。
+gi_plain_skill "$gi/e25"
+printf '*.log\n' > "$gi/e25/.gitignore"
+gi_bid1=$(bid "$gi/e25" "$gi_d" directory)
+echo log > "$gi/e25/$gi_d/debug.log"
+[ "$(bid "$gi/e25" "$gi_d" directory)" != "$gi_bid1" ] || fail "E25: debug.log must stay in the build_id outside git"
+: > "$tmp/gi-git-log"
+gi_run env PATH="$gi_shim:$PATH" "$check" --root "$gi/e25"
+gi_expect_pass E25
+[ ! -s "$tmp/gi-git-log" ] || fail "E25: git must not be started outside git: $(cat "$tmp/gi-git-log")"
+gi_expect_built E25 "$gi/e25" debug.log
+
+# E26: 外側の repo の下の、自分の .git を持たない fixture は、外側の規則を当てずに今どおり通す。
+mkdir -p "$gi/e26outer"
+git init -q --template="$git_template_dir" "$gi/e26outer"
+printf '*.log\n' > "$gi/e26outer/.gitignore"
+gi_plain_skill "$gi/e26outer/fx"
+echo log > "$gi/e26outer/fx/$gi_d/debug.log"
+git -C "$gi/e26outer" check-ignore -q "fx/$gi_d/debug.log" || fail "E26: the outer repo must ignore the fixture's debug.log"
+: > "$tmp/gi-git-log"
+gi_run env PATH="$gi_shim:$PATH" "$check" --root "$gi/e26outer/fx"
+gi_expect_pass E26
+[ ! -s "$tmp/gi-git-log" ] || fail "E26: git must not be started without .git: $(cat "$tmp/gi-git-log")"
+
+# E27: git の実行 file が無くても、root の直下に .git が無ければ git を起動せずに通す。.git があるのに git を起動できない
+# ときは、判定できないとして止める (決めたこと 2)。PATH には git を置かない (macOS の Ruby の rbconfig が起動時に使う uname だけ)。
+gi_ruby=$(ruby -rrbconfig -e 'print RbConfig.ruby')
+mkdir -p "$tmp/gi-nobin"
+ln -s "$(command -v uname)" "$tmp/gi-nobin/uname"
+gi_run env PATH="$tmp/gi-nobin" "$gi_ruby" "$script_dir/../lib/check_manifests.rb" --root "$gi/e25"
+gi_expect_pass E27
+gi_run env PATH="$tmp/gi-nobin" "$gi_ruby" "$script_dir/../lib/check_manifests.rb" --root "$gi/e01"
+gi_cannot "git could not be started (Errno::ENOENT)" > "$tmp/gi-want"
+gi_expect_reject E27-dotgit
+
+# E28: root に .git があるのに rev-parse が失敗する (壊れた設定) ときは、検査を飛ばさずに止める。
+init_git_skill_repo "$gi/e28"
+printf '*.log\n' > "$gi/e28/.gitignore"
+echo log > "$gi/e28/$gi_d/debug.log"
+printf '[core\n' >> "$gi/e28/.git/config"
+gi_run "$check" --root "$gi/e28"
+gi_cannot "git rev-parse --show-toplevel exited 128" > "$tmp/gi-want"
+gi_expect_reject E28
+# root の直下の .git が repo でなく、git が外側の repo を見つけた (toplevel が root と違う) ときも止める。
+mkdir -p "$gi/e28outer"
+git init -q --template="$git_template_dir" "$gi/e28outer"
+gi_plain_skill "$gi/e28outer/fx"
+mkdir -p "$gi/e28outer/fx/.git"
+gi_run "$check" --root "$gi/e28outer/fx"
+[ "$gi_rc" -eq 1 ] || fail "E28-toplevel: check-manifests must exit 1, got $gi_rc: $(cat "$tmp/gi-out" "$tmp/gi-err")"
+grep -q "^$gi_m: could not check git ignore rules for $gi_d (the git toplevel .* is not the root)\$" "$tmp/gi-out" \
+  || fail "E28-toplevel: missing the toplevel mismatch line: $(cat "$tmp/gi-out")"
+
+# E29: check-ignore が途中まで出力して exit 128 で終わったら、途中の結果を捨てて判定できないことを 1 行出す。signal で
+# 終わったとき、NUL 区切りが壊れたとき、渡していない path を返したとき、exit と出力が食い違うときも同じ。
+# fixture は直下の debug.log だけを持つ (次の深さがあると、壊れた出力を 1 つ目の深さで受けても 2 つ目の深さで
+# 「渡していない path」として止まり、NUL の検査を壊した変更を見逃すため)。
+init_git_skill_repo "$gi/e29"
+printf '*.log\n' > "$gi/e29/.gitignore"
+echo log > "$gi/e29/$gi_d/debug.log"
+gi_run env FAKE_GIT_CHECK_IGNORE=partial128 PATH="$gi_shim:$PATH" "$check" --root "$gi/e29"
+gi_cannot "git check-ignore exited 128" > "$tmp/gi-want"
+gi_expect_reject E29
+gi_run env FAKE_GIT_CHECK_IGNORE=signal PATH="$gi_shim:$PATH" "$check" --root "$gi/e29"
+gi_cannot "git check-ignore was terminated by signal 9" > "$tmp/gi-want"
+gi_expect_reject E29-signal
+# nul1 (exit 1 で NUL だけ) と double-nul (exit 0 で、知っている path の後に NUL が 2 つ) は、空の要素を含む出力。
+for gi_mode in no-nul unknown empty0 paths1 nul1 double-nul; do
+  gi_run env FAKE_GIT_CHECK_IGNORE="$gi_mode" PATH="$gi_shim:$PATH" "$check" --root "$gi/e29"
+  case $gi_mode in
+    paths1|nul1) gi_cannot "git check-ignore printed malformed output (exit 1)" > "$tmp/gi-want" ;;
+    *) gi_cannot "git check-ignore printed malformed output (exit 0)" > "$tmp/gi-want" ;;
+  esac
+  gi_expect_reject "E29-$gi_mode"
+done
+# ls-files が失敗したとき (壊れた index) と、走査の途中で dir を読めないときも、判定できないとして止める。
+init_git_skill_repo "$gi/e29index"
+printf '*.log\n' > "$gi/e29index/.gitignore"
+echo log > "$gi/e29index/$gi_d/debug.log"
+printf 'not an index' > "$gi/e29index/.git/index"
+gi_run "$check" --root "$gi/e29index"
+gi_cannot "git ls-files exited 128" > "$tmp/gi-want"
+gi_expect_reject E29-index
+init_git_skill_repo "$gi/e29read"
+mkdir -p "$gi/e29read/$gi_d/locked"
+echo x > "$gi/e29read/$gi_d/locked/x.txt"
+chmod 000 "$gi/e29read/$gi_d/locked"
+if ls "$gi/e29read/$gi_d/locked" > /dev/null 2>&1; then
+  chmod 755 "$gi/e29read/$gi_d/locked"
+  echo "skip: E29-read needs a directory that the test cannot read" >&2
+else
+  gi_run "$check" --root "$gi/e29read"
+  chmod 755 "$gi/e29read/$gi_d/locked"
+  gi_cannot "could not read the source directory (Errno::EACCES)" > "$tmp/gi-want"
+  gi_expect_reject E29-read
+fi
+# E03 と E29-read の組: 無視される dir の中は読まないので、中に読めない dir があっても、その dir の 1 行と、同じ source の
+# ほかの無視される file の行を出す。
+init_git_skill_repo "$gi/e03read"
+printf 'cache/\n*.log\n' > "$gi/e03read/.gitignore"
+mkdir -p "$gi/e03read/$gi_d/cache/locked"
+echo a > "$gi/e03read/$gi_d/cache/a.txt"
+echo x > "$gi/e03read/$gi_d/cache/locked/x.txt"
+echo log > "$gi/e03read/$gi_d/debug.log"
+chmod 000 "$gi/e03read/$gi_d/cache/locked"
+if ls "$gi/e03read/$gi_d/cache/locked" > /dev/null 2>&1; then
+  chmod 755 "$gi/e03read/$gi_d/cache/locked"
+  echo "skip: E03-read needs a directory that the test cannot read" >&2
+else
+  gi_run "$check" --root "$gi/e03read"
+  chmod 755 "$gi/e03read/$gi_d/cache/locked"
+  { gi_dir "$gi_d/cache"; gi_file "$gi_d/debug.log"; } > "$tmp/gi-want"
+  gi_expect_reject E03-read
+fi
+
+# E30: 単独の check の --quiet は、明細を stdout に、件数を stderr に出す (消すのは成功時の要約だけ)。
+gi_run "$check" --root "$gi/e01" --quiet
+[ "$gi_rc" -eq 1 ] || fail "E30: check-manifests --quiet must exit 1, got $gi_rc"
+gi_file "$gi_d/debug.log" > "$tmp/gi-want"
+cmp -s "$tmp/gi-want" "$tmp/gi-out" || fail "E30: stdout must be the one error line: $(cat "$tmp/gi-out")"
+[ "$(cat "$tmp/gi-err")" = "1 error(s) in 1 manifest(s)" ] || fail "E30: stderr must be the count: $(cat "$tmp/gi-err")"
+
 echo "ok: check-manifests self-test passed"
