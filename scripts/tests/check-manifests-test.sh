@@ -1466,10 +1466,13 @@ EOF
 } > "$gi_shim/git"
 chmod +x "$gi_shim/git"
 
-# E01: 未追跡で *.log に当たる file を、manifest の path を頭に付けた 1 行で拒む。
+# E01: 未追跡で *.log に当たる file を、manifest の path を頭に付けた 1 行で拒む。無視されない entry を持つ次の深さ
+# (references/) を調べた後も、浅い深さで見つけた行が残ることも見る (深さごとの走査で、前の深さの結果を捨てないこと)。
 init_git_skill_repo "$gi/e01"
 printf '*.log\n' > "$gi/e01/.gitignore"
 echo log > "$gi/e01/$gi_d/debug.log"
+mkdir -p "$gi/e01/$gi_d/references"
+echo guide > "$gi/e01/$gi_d/references/guide.md"
 gi_run "$check" --root "$gi/e01"
 gi_file "$gi_d/debug.log" > "$tmp/gi-want"
 gi_expect_reject E01
