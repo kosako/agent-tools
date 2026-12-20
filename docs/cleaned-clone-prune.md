@@ -146,18 +146,23 @@ unlink、rmdir だけで、file の中身は読みません。この境界を変
 `ArgumentError` で消さず、`消せない (ArgumentError)` の `failed` にします。どちらも file の中身は読みません。後始末は
 `.cleaned` を `mkdir -p` で作るので、通常の umask では誰でも書ける directory になりません。
 
-## `--apply` を agent が毎回の確認なしで走らせてよいか
+## `--apply` を走らせる者
 
-この節は許可の規則に当たるので、決めるのは user です。この PR の merge で決まります。
+この節は許可の規則で、user が 2026-12-20 に決めました (#1005)。
 
-案は、走らせてよいとするものです。消す範囲 (退避から 14 日を過ぎた退避先) は user が 2026-12-09 に決めていて、`--apply` は
-dry-run と同じ判定でしか消さないためです。手順は、dry-run の出力を読んでから、`--apply` を別の呼び出しで走らせる形にします。
-`--apply` は走った時点でもう一度判定するので、dry-run の後に境目を越えた entry も消えます。
+`--days` を付けない run (既定の 14 日) は、agent が毎回の確認なしで `--apply` を走らせてよいです。消す範囲 (退避から 14 日を
+過ぎた退避先) は user が 2026-12-09 に決めていて、`--apply` は dry-run と同じ判定でしか消さないためです。渡す `<clones dir>` は、
+作業している repo の置き場 (`<main worktree>-clones`) だけです。
 
-ほかの案は、毎回 dry-run の一覧を見せて、user の確認を取ってから `--apply` を走らせる形です。安全ですが、確認の手間で誰も
-走らせず、溜まり続ける今の形に戻りやすくなります。
+手順では、先に同じ `<clones dir>` で dry-run を走らせて出力を読み、exit 0 のときだけ `--apply` を別の呼び出しで走らせます。
+dry-run が exit 0 以外で終わったら `--apply` は走らせず、出力を user に伝えます。`--apply` は走った時点でもう一度判定するので、
+dry-run の後に境目を越えた entry も消えます。`--apply` の後は、消した entry の数と `failed` の行と exit を報告に書きます。
 
-区切りの作業 (`personal-codex-worker` の後始末や `personal-session-handoff`) から自動で呼ぶ配線は、この決定の後に決めます。
+`--days` を付ける run は、値に関わらず (14 でも)、毎回 dry-run の一覧を user に見せ、確認を取ってから `--apply` を走らせます。
+日数を縮めると、14 日の決まりより早く消すことになるためです。値で分けず引数の有無で分けるのは、判定で迷わないためです。
+
+区切りの作業 (`personal-codex-worker` の後始末や `personal-session-handoff`) から自動で呼ぶ配線は、まだありません。入れるときは
+別の Issue で決めます。
 
 ## Test
 
