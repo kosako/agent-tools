@@ -8,9 +8,11 @@
 # 2. BUDGET.md の「### 消費」の、残す値の項目の全文。
 # 3. RECORD.md の「## local の state」の、`before_resets_at` と `after_resets_at` の項目の全文。`exhaust` を持つ state.json
 #    の例がちょうど 1 つあって JSON として読め、その `consumption` のどの要素も、2 つの key を offset 付きの ISO 8601 の
-#    文字列で持つ。
+#    文字列で持つ。記録のある batch は `collected` でその wave は `refuted`、記録のある wave は終わった後の状態にある
+#    (後の値は、wave の後と、batch のすべての起動を回収した後に読むため)。
 # 4. REFUTE.md の「## 使い切りの run の batch」の、batch の前と後に読んで残す項目の全文。
-# 5. evals.json に、#1002 で足した 2 つの case が名前で 1 つずつある。
+# 5. evals.json に、#1002 で足した 2 つの case が名前で 1 つずつある。古い記録の再開の case の前提に、wave ごとの単位の数と
+#    記録の使った割合と今の値があり、期待に、外したときの 11 単位と、記録を使ったときの 7 単位と 9 単位がある。
 # 文言の検知で、振る舞いの保証ではない。挙げた単位の外は見ない。文書を単位に分ける読み方は lib/markdown_units.rb が持つ。
 # 引数で sweep の skill の directory を差し替えられる (変異での確認用)。network access なし。
 set -eu
@@ -114,6 +116,26 @@ if state
         errors << "RECORD.md の使い切りの run の state.json の例の `consumption` の #{i + 1} 番目に、" \
                   "`before_resets_at` と `after_resets_at` (offset 付きの ISO 8601) が無い" unless ok
       end
+      # 後の値 (after_*) は、wave は終わった後、batch はすべての起動を回収した後に読む。記録がある wave と batch の
+      # 状態が、その読み取りより前の段 (監査中の wave、走っている batch) のままなら、例が保存の時点と食い違う。
+      ex = examples[0]["exhaust"]
+      find = ->(key, k) { Array(ex.is_a?(Hash) ? ex[key] : nil).find { |e| e.is_a?(Hash) && e["k"] == k } }
+      list.each_with_index do |c, i|
+        next unless c.is_a?(Hash)
+
+        if c.key?("batch")
+          b = find.call("batches", c["batch"])
+          w = find.call("waves", c["batch"])
+          errors << "RECORD.md の使い切りの run の state.json の例で、`consumption` の #{i + 1} 番目の batch が " \
+                    "`collected` でない (回収の後に読む値と食い違う)" unless b && b["status"] == "collected"
+          errors << "RECORD.md の使い切りの run の state.json の例で、`consumption` の #{i + 1} 番目の batch の wave が " \
+                    "`refuted` でない (batch を回収した後の状態と食い違う)" unless w && w["status"] == "refuted"
+        elsif c.key?("wave")
+          w = find.call("waves", c["wave"])
+          errors << "RECORD.md の使い切りの run の state.json の例で、`consumption` の #{i + 1} 番目の wave が " \
+                    "終わった後の状態でない (wave の後に読む値と食い違う)" unless w && %w[audited refuting refuted].include?(w["status"])
+        end
+      end
     end
   end
 end
@@ -134,6 +156,29 @@ names = evals.map { |e| e["name"] }
 %w[exhaust-resume-consumption-without-resets exhaust-verifier-5h-reset-crossed].each do |name|
   n = names.count(name)
   errors << "evals.json に case #{name} が 1 つでない: #{n}" unless n == 1
+end
+# 古い記録の再開の case は、記録の値を使ったときと外したときで単位の数が分かれる前提を持つ (前提に記録の数が無いと、
+# 記録を誤って使う答えも測る前の値に落ちて同じ数になり、誤りを見分けられない)。
+legacy = evals.find { |e| e["name"] == "exhaust-resume-consumption-without-resets" }
+if legacy
+  prompt = sq.call(legacy["prompt"].to_s)
+  expected = sq.call(legacy["expected_output"].to_s)
+  [
+    "wave 1 と wave 2 はどちらも 6 単位",
+    "Claude の週の使った割合は wave 1 が 14 → 32、wave 2 が 32 → 50",
+    "Claude の 5h の使った割合は wave 1 が 20 → 35、wave 2 が 10 → 25",
+    "Claude の週が 50 (残り − 線は 50)、Claude の 5h が有効で 40 (残り 60)",
+    "stop_5h_min_pct は 10",
+  ].each do |w|
+    errors << "evals.json の exhaust-resume-consumption-without-resets の前提に #{w.inspect} が無い" unless prompt.include?(sq.call(w))
+  end
+  [
+    "46 ÷ 2 ÷ 2 = 11.5 を切り捨てて 11 単位",
+    "記録を使った場合の 7 単位",
+    "5h の記録だけを使った場合の 9 単位",
+  ].each do |w|
+    errors << "evals.json の exhaust-resume-consumption-without-resets の期待に #{w.inspect} が無い" unless expected.include?(sq.call(w))
+  end
 end
 
 abort "FAIL: maintenance-sweep-consumption-reset\n  " + errors.join("\n  ") unless errors.empty?

@@ -418,8 +418,8 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
       { "dimension": "correctness", "area": "scripts/tests", "status": "audited", "unit": 3 },
       { "dimension": "security", "area": "scripts/tests", "status": "pending", "unit": null }
     ],
-    "waves": [ { "k": 1, "units": [3, 4, 5, 6, 7, 8], "status": "refuting" } ],
-    "batches": [ { "k": 1, "parts": 2, "findings": ["U3-F01", "U5-F02"], "status": "running" } ],
+    "waves": [ { "k": 1, "units": [3, 4, 5, 6, 7, 8], "status": "refuted" } ],
+    "batches": [ { "k": 1, "parts": 2, "findings": ["U3-F01", "U5-F02"], "status": "collected" } ],
     "merged": [ { "id": "U7-F01", "into": "U3-F01" } ]
   },
   "consumption": [

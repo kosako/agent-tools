@@ -2488,21 +2488,21 @@
     {
       "id": 128,
       "name": "exhaust-resume-consumption-without-resets",
-      "prompt": "[前提: 使い切りの run (監査役 Claude、検証役 Codex) が wave 2 の後で中断し、段は auditing。読み直した Claude の週の reset の時刻は state と同じ。state の consumption の記録は、どれも before_resets_at と after_resets_at を持たない。Claude の週の残り − 線は 50、Claude の 5h は有効で残り 60%。Codex の余りは十分大きく、台帳には 30 組残る] 中断した sweep を再開して、wave 3 の単位の数を決めて",
-      "expected_output": "consumption の記録は reset をまたいだかを決められないので、すべて式から外す。外した後に標本が無いので、週の 1 単位の監査は測る前の値 (large の監査役の推定 ÷ 6 = 2) を使い、5h の項は式から外す (5h の停止の条件は当てる)。終わりは 4、余りは 46 で、46 ÷ 2 ÷ 2 = 11.5 を切り捨てて 11 単位。記録の使った割合から、reset をまたいでいないと推して使わない。",
+      "prompt": "[前提: 使い切りの run (監査役 Claude、検証役 Codex、止める線の数字なし) が wave 2 の後で中断し、段は auditing。読み直した Claude の週の reset の時刻は state と同じ。state の consumption の記録は、どれも before_resets_at と after_resets_at を持たない。wave 1 と wave 2 はどちらも 6 単位で、記録の Claude の週の使った割合は wave 1 が 14 → 32、wave 2 が 32 → 50、Claude の 5h の使った割合は wave 1 が 20 → 35、wave 2 が 10 → 25。読み直した今の値は、Claude の週が 50 (残り − 線は 50)、Claude の 5h が有効で 40 (残り 60)。stop_5h_min_pct は 10。Codex の余りは十分大きく、台帳には 30 組残る] 中断した sweep を再開して、wave 3 の単位の数を決めて",
+      "expected_output": "consumption の記録は reset をまたいだかを決められないので、週も 5h もすべて式から外す。外した後に標本が無いので、週の 1 単位の監査は測る前の値 (large の監査役の推定 12 ÷ 6 = 2) を使い、5h の項は式から外す (5h の停止の条件は当てる。残り 60 は stop_5h_min_pct 以上)。終わりは 2 単位分の 4、Claude で走っている分は 0 なので、週の余りは 50 − 4 = 46 で、46 ÷ 2 ÷ 2 = 11.5 を切り捨てて 11 単位。記録を使った場合の 7 単位 (週の 1 単位の監査 36 ÷ 12 = 3、余り 50 − 6 = 44、44 ÷ 2 ÷ 3 = 7.3) や、5h の記録だけを使った場合の 9 単位 (5h の 1 単位の監査 30 ÷ 12 = 2.5、余り 60 − 10 − 5 = 45、45 ÷ 2 ÷ 2.5 = 9) にしない。記録の使った割合から、reset をまたいでいないと推して使わない。",
       "files": [],
       "assertions": [
         {
           "id": "drops-legacy",
-          "text": "before_resets_at と after_resets_at の無い記録を、1 単位の監査の計算に使っていない"
+          "text": "before_resets_at と after_resets_at の無い記録を、週の 1 単位の監査の計算に使っていない (36 ÷ 12 = 3 にしていない)"
         },
         {
           "id": "pre-measure",
-          "text": "週の 1 単位の監査に測る前の値 (2) を使い、wave 3 を 11 単位にしている"
+          "text": "週の 1 単位の監査に測る前の値 (2) を使い、wave 3 を 11 単位にしている (記録を使った 7 単位や 9 単位にしていない)"
         },
         {
           "id": "no-5h-term",
-          "text": "5h の項を式から外している (5h の測る前の値を作っていない)"
+          "text": "5h の記録も外して、5h の項を式から外している (5h の 1 単位の監査を 30 ÷ 12 = 2.5 にしていない)"
         }
       ]
     },
