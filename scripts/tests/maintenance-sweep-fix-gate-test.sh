@@ -118,8 +118,15 @@ else
     errors << "FIX.md の再開が保存していない fixdir を fixes.json から戻すと書いている" if mentions?(fix, "`fixdir` を `fixes.json` から戻して")
     # 再開で戻した base と branch の祖先関係は、push の前の gate の command が確かめる (#991)。
     resume = section(fix, "## 中断と再開")
-    unless resume && mentions?(resume, "戻した `base` が `branch` の祖先であることは")
-      errors << "FIX.md の再開が、戻した base が branch の祖先であることをどこで確かめるかを書いていない (#991)"
+    # 祖先の検査と、それを push の前に公開する内容の gate が行うことを、文の全体の一致で見る (後半だけを「push の後」などに
+    # 変えた文を通さない。#1023 の review)。
+    resume_sentences = [
+      "戻した `base` が `branch` の祖先であることは、push の前に「検証」の公開する内容の gate の command が検査し、祖先でなければ止まります (#991)",
+      "どの `status` から続けても、これからの push の前には検証をやり直す (追加の push を含む) ので、この command を通ります",
+    ]
+    resume_sentences.each do |want|
+      next if resume && MU.sentences(resume).include?(MU.squash(want))
+      errors << "FIX.md の再開に、戻した base が branch の祖先であることを push の前の gate が確かめる文が無い (#991): #{want}"
     end
     if MU.sh_join(block) =~ /\bgit\s+push\b|\bgh\s/
       errors << "gate の block に push / gh がある (test で走らせられない。push と PR は block の外に書く)"
