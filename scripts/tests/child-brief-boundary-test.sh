@@ -68,7 +68,7 @@ TARGETS = [
     "監査対象の機能として定めた手順 (skill の本文など) は介入する文に含めず", "判定の根拠に要る範囲で写してよい",
     "区別がつかないときは写さない"]],
   ["personal-maintenance-sweep/REFUTE.md", "## 判定の規則", :all_lists, "symlink は開かない",
-   ["symlink は開かない", "その path と途中の directory が symlink でないことを `test -L` で見る",
+   ["symlink は開かない", "file を開く前に、その path と途中の directory が symlink でないことを `test -L` で見る",
     "手元にあっても、この確認は省かない",
     "見つけた symlink が一覧の「指す先で読む」にあり、指す先が、所見が属する単位の範囲 (領域) の中にあると分かるときだけ、" \
     "symlink を経由せずに指す先の path で読み", "その path も `test -L` で見る",
