@@ -41,6 +41,11 @@ outside="$tmp/outside"
 mkdir -p "$outside/dir"
 printf '[外だけの壊れた link](outside-only-missing.md)\n' > "$outside/secret.md"
 printf '[外の dir の壊れた link](outside-dir-missing.md)\n' > "$outside/dir/c.md"
+# 置き換わった directory の下と同じ名前の file を外に置く (末尾の entry だけを見ると、通常の file として読めてしまう)。
+printf 'outside s\n' > "$outside/dir/s.md"
+printf 'outside h\n' > "$outside/dir/h.md"
+nl='
+'
 outside_real=$(CDPATH= cd -P -- "$outside" && pwd -P)
 
 # ======== 下調べ 2 ========
@@ -51,6 +56,9 @@ printf '# a\n\n[壊れた link](missing.md)\n' > "$repo/docs/a.md"
 printf '# b\n\n[正しい link](a.md)\n' > "$repo/docs/b.md"
 printf '[x](m1.md) [y](m2.md)\n`docs/nothing.md`\n' > "$repo/docs/日本語.md"
 printf '[z](index-only-missing.md)\n' > "$repo/lib/c.md"
+printf '# none\n' > "$repo/docs/none.md"
+mkdir -p "$repo/docs/deep"
+printf '[d](deep-missing.md)\n' > "$repo/docs/deep/d.md"
 ln -s "$outside/secret.md" "$repo/docs/abs.md"
 ln -s ../../outside/secret.md "$repo/docs/rel.md"
 sub="$tmp/subsrc"
@@ -60,7 +68,12 @@ git -C "$sub" add s.md
 commit_git_fixture "$sub" sub
 git -C "$repo" add docs lib
 git -C "$repo" submodule add -q "$sub" docs/sub
+# 大文字小文字だけが違う docs/A.md を index にだけ置く (作業ツリーに作らないので、大文字小文字を区別しない file system でも置ける)。
+icase_blob=$(printf '[i](icase-missing.md)\n' | git -C "$repo" hash-object -w --stdin)
+git -C "$repo" update-index --add --cacheinfo "100644,$icase_blob,docs/A.md"
 commit_git_fixture "$repo" fixture
+# commit の後に作る: 壊れた link を持つ untracked の Markdown。
+printf '[u](untracked-missing.md)\n' > "$repo/docs/untracked.md"
 
 run2() {
   (cd "$repo" && sh "$tmp/prescan2.sh" "$1") > "$tmp/out" 2>&1 || fail "prescan 2 exited non-zero for scope $1: $(cat "$tmp/out")"
@@ -80,6 +93,15 @@ if grep -v '^## ' "$tmp/out" | grep -q .; then
   fail "file scope reported candidates outside the file: $(cat "$tmp/out")"
 fi
 
+# --- case 3b: link も backtick も無い file は候補 0 件で正常に終わる。untracked の Markdown は読まない ---
+run2 docs/none.md
+printf '%s\n' '## link' '## backtick' > "$tmp/expected2"
+diff "$tmp/expected2" "$tmp/out" > "$tmp/diff" || fail "prescan 2 printed candidates for a file without matches: $(cat "$tmp/diff")"
+run2 docs
+if grep -q 'untracked-missing' "$tmp/out"; then
+  fail "prescan 2 read an untracked Markdown file: $(cat "$tmp/out")"
+fi
+
 # --- case 4: tracked な Markdown の symlink (絶対と相対) を辿らず、repo の外の file の link を候補にしない (#989) ---
 run2 docs
 if grep -q 'outside-only-missing\|^docs/abs.md:\|^docs/rel.md:' "$tmp/out"; then
@@ -88,11 +110,12 @@ fi
 
 # --- case 5: symlink でない file の候補は今の形のまま (非 ASCII の名前、1 行に 2 つの一致、backtick) ---
 run2 docs
-printf '%s\n' '## link' 'docs/a.md:3: missing.md' 'docs/日本語.md:1: m1.md' 'docs/日本語.md:1: m2.md' \
+printf '%s\n' '## link' 'docs/A.md:1: icase-missing.md' 'docs/a.md:3: missing.md' 'docs/deep/d.md:1: deep-missing.md' \
+  'docs/日本語.md:1: m1.md' 'docs/日本語.md:1: m2.md' \
   '## backtick' 'docs/日本語.md:2: docs/nothing.md' > "$tmp/expected2"
 diff "$tmp/expected2" "$tmp/out" > "$tmp/diff" || fail "prescan 2 output changed for regular files: $(cat "$tmp/diff")"
 
-# --- case 6: git の設定 (色・列の番号・submodule.recurse・quotePath) と GIT_LITERAL_PATHSPECS で出力が変わらない ---
+# --- case 6: git の設定 (色・列の番号・submodule.recurse・quotePath) と pathspec の環境変数で出力が変わらない ---
 noisy="$tmp/gitconfig-noisy"
 cp "$GIT_CONFIG_GLOBAL" "$noisy"
 git config --file "$noisy" color.ui always
@@ -100,9 +123,17 @@ git config --file "$noisy" color.grep always
 git config --file "$noisy" grep.column true
 git config --file "$noisy" submodule.recurse true
 git config --file "$noisy" core.quotePath true
-(GIT_CONFIG_GLOBAL=$noisy GIT_LITERAL_PATHSPECS=1; export GIT_CONFIG_GLOBAL GIT_LITERAL_PATHSPECS
+(GIT_CONFIG_GLOBAL=$noisy; export GIT_CONFIG_GLOBAL
  cd "$repo" && sh "$tmp/prescan2.sh" docs) > "$tmp/out" 2>&1 || fail "prescan 2 exited non-zero under a noisy git config: $(cat "$tmp/out")"
-diff "$tmp/expected2" "$tmp/out" > "$tmp/diff" || fail "prescan 2 output depends on git config or GIT_LITERAL_PATHSPECS: $(cat "$tmp/diff")"
+diff "$tmp/expected2" "$tmp/out" > "$tmp/diff" || fail "prescan 2 output depends on git config: $(cat "$tmp/diff")"
+for var in GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS; do
+  (eval "$var=1; export $var"; cd "$repo" && sh "$tmp/prescan2.sh" docs) > "$tmp/out" 2>&1 || fail "prescan 2 exited non-zero with $var: $(cat "$tmp/out")"
+  diff "$tmp/expected2" "$tmp/out" > "$tmp/diff" || fail "prescan 2 output depends on $var: $(cat "$tmp/diff")"
+done
+# GIT_ICASE_PATHSPECS は、file の scope で、大文字小文字だけが違う docs/A.md を拾わないことで見る。
+printf '%s\n' '## link' 'docs/a.md:3: missing.md' '## backtick' > "$tmp/expected2a"
+(GIT_ICASE_PATHSPECS=1; export GIT_ICASE_PATHSPECS; cd "$repo" && sh "$tmp/prescan2.sh" docs/a.md) > "$tmp/out" 2>&1 || fail "prescan 2 exited non-zero with GIT_ICASE_PATHSPECS: $(cat "$tmp/out")"
+diff "$tmp/expected2a" "$tmp/out" > "$tmp/diff" || fail "prescan 2 output depends on GIT_ICASE_PATHSPECS: $(cat "$tmp/diff")"
 
 # --- case 7: tracked な directory が作業ツリーで外向きの symlink に置き換わっても、外の file を読まず index の内容を見る ---
 mv "$repo/lib" "$tmp/lib.moved"
@@ -124,14 +155,20 @@ printf '# b\n\n[正しい link](a.md)\n' > "$repo/docs/b.md"
 # ======== 下調べ 3 ========
 r3="$tmp/repo3"
 git init -q --template="$git_template_dir" "$r3"
-mkdir -p "$r3/docs" "$r3/real" "$r3/links" "$r3/build" "$r3/ignored-dir" "$r3/extra" "$r3/swap" "$r3/glob" "$r3/un"
-printf '.env\nignored-dir/\nbuild/\nglob/a\\[1\\].md\nextra/u\\[x\\].md\n' > "$r3/.gitignore"
+mkdir -p "$r3/docs" "$r3/real" "$r3/links" "$r3/build" "$r3/ignored-dir" "$r3/extra" "$r3/swap" "$r3/glob" "$r3/un" "$r3/hidden"
+printf '.env\nignored-dir/\nbuild/\nglob/a\\[1\\].md\nextra/u\\[x\\].md\nhidden\nlocal.env\nzlink\n' > "$r3/.gitignore"
 printf 'a\n' > "$r3/docs/a.md"
 printf 'r\n' > "$r3/real/r.md"
 printf 'k\n' > "$r3/build/keep.txt"
 printf 's\n' > "$r3/swap/s.md"
 printf 'g\n' > "$r3/glob/a1.md"
 printf 'w\n' > "$r3/w*"
+printf 'z\n' > "$r3/z*"
+printf 'h\n' > "$r3/hidden/h.md"
+printf 'nl\n' > "$r3/real/a${nl}b.md"
+printf 'trail\n' > "$r3/real/trail"
+printf 'trail nl\n' > "$r3/real/trail${nl}"
+printf 'quote\n' > "$r3/real/q\"t.md"
 ln -s "$outside/secret.md" "$r3/links/abs-out"
 ln -s ../../outside/secret.md "$r3/links/rel-out"
 ln -s rel-out "$r3/links/chain"
@@ -156,8 +193,17 @@ ln -s "../extra/u[x].md" "$r3/links/glob2"
 ln -s ../real/r.md "$r3/links/日本語"
 ln -s ../.GIT/config "$r3/links/case"
 ln -s ../outside/secret.md "$r3/wlink"
-git -C "$r3" add .gitignore docs real swap glob links "w*" wlink
-git -C "$r3" add -f build/keep.txt
+ln -s ../build "$r3/links/build-dir"
+ln -s ../real/local.env "$r3/links/icase"
+ln -s "../real/a${nl}b.md" "$r3/links/to-nl"
+ln -s "../real/trail${nl}" "$r3/links/to-trail"
+ln -s "../real/q\"t.md" "$r3/links/to-quote"
+ln -s ../real/r.md "$r3/links/nl${nl}name"
+git -C "$r3" add .gitignore docs real swap glob links "w*" wlink "z*"
+git -C "$r3" add -f build/keep.txt hidden/h.md
+# 大文字小文字だけが違う real/LOCAL.ENV を index にだけ置く。ignore された real/local.env を指す link の照合に使う。
+icase_blob=$(printf 'tracked\n' | git -C "$r3" hash-object -w --stdin)
+git -C "$r3" update-index --add --cacheinfo "100644,$icase_blob,real/LOCAL.ENV"
 commit_git_fixture "$r3" fixture
 # commit の後に作る: ignore された file と directory、ignore されていない untracked、FIFO、入れ子の repo、
 # untracked の directory の中の外向きの link、作業ツリーで symlink に置き換わった tracked な directory。
@@ -173,6 +219,11 @@ printf 'n\n' > "$r3/nested/n.md"
 ln -s ../../outside/secret.md "$r3/un/out"
 mv "$r3/swap" "$tmp/swap.moved"
 ln -s "$outside/dir" "$r3/swap"
+mv "$r3/hidden" "$tmp/hidden.moved"
+ln -s "$outside/dir" "$r3/hidden"
+printf 'ignored local\n' > "$r3/real/local.env"
+# ignore された symlink。一覧に無いので出ない (entry の名前 z* を glob として展開すると拾ってしまう)。
+ln -s ../outside/secret.md "$r3/zlink"
 
 run3() {
   (cd "$r3" && sh "$tmp/prescan3.sh" "$1") > "$tmp/out" 2> "$tmp/err" || fail "prescan 3 exited non-zero for scope $1: $(cat "$tmp/out" "$tmp/err")"
@@ -206,6 +257,16 @@ printf '%s\n' \
   'links/glob2: 読む対象でない' \
   'un/out: repo の外' \
   'swap: repo の外' \
+  'hidden: repo の外' \
+  'links/build-dir: 読む対象でない' \
+  'links/icase: 読む対象でない' \
+  'links/to-nl: path を判定できない' \
+  'links/to-trail: path を判定できない' \
+  'links/to-quote: path を判定できない' \
+  '"links/nl\nname": path を判定できない' \
+  '"real/a\nb.md": path を判定できない' \
+  '"real/trail\n": path を判定できない' \
+  '"real/q\"t.md": path を判定できない' \
   'wlink: repo の外' | sort > "$tmp/skips.expected"
 diff "$tmp/skips.expected" "$tmp/skips" > "$tmp/diff" || fail "prescan 3 skip list differs: $(cat "$tmp/diff")"
 section3 '## 指す先で読む' | sort > "$tmp/reads"
@@ -219,10 +280,12 @@ printf '%s\n' \
   'links/日本語 -> real/r.md' | sort > "$tmp/reads.expected"
 diff "$tmp/reads.expected" "$tmp/reads" > "$tmp/diff" || fail "prescan 3 read list differs: $(cat "$tmp/diff")"
 
-# --- case 9b: GIT_LITERAL_PATHSPECS があっても、照合の :(literal) が効いて同じ結果になる ---
+# --- case 9b: GIT_LITERAL_PATHSPECS と GIT_ICASE_PATHSPECS があっても、照合の :(literal) と大文字小文字の区別が効く ---
 cp "$tmp/out" "$tmp/out9"
-(GIT_LITERAL_PATHSPECS=1; export GIT_LITERAL_PATHSPECS; cd "$r3" && sh "$tmp/prescan3.sh" .) > "$tmp/out" 2> "$tmp/err" || fail "prescan 3 failed under GIT_LITERAL_PATHSPECS: $(cat "$tmp/out" "$tmp/err")"
-diff "$tmp/out9" "$tmp/out" > "$tmp/diff" || fail "prescan 3 output depends on GIT_LITERAL_PATHSPECS: $(cat "$tmp/diff")"
+for var in GIT_LITERAL_PATHSPECS GIT_ICASE_PATHSPECS; do
+  (eval "$var=1; export $var"; cd "$r3" && sh "$tmp/prescan3.sh" .) > "$tmp/out" 2> "$tmp/err" || fail "prescan 3 failed with $var: $(cat "$tmp/out" "$tmp/err")"
+  diff "$tmp/out9" "$tmp/out" > "$tmp/diff" || fail "prescan 3 output depends on $var: $(cat "$tmp/diff")"
+done
 cp "$tmp/out9" "$tmp/out"
 
 # --- case 10: 大文字小文字だけが違う .GIT を指す link は読まない (理由は file system で分かれる) ---
@@ -234,7 +297,10 @@ if grep -qF "$outside" "$tmp/out" || grep -qF "$outside_real" "$tmp/out" || grep
   fail "prescan 3 printed an absolute path: $(cat "$tmp/out")"
 fi
 
-# --- case 12: scope の下だけを見る。symlink が無い scope は見出しだけ ---
+# --- case 12: scope の下だけを見る。symlink が無い scope は見出しだけ。file の scope でも途中の symlink を出す ---
+run3 swap/s.md
+printf '%s\n' '## 読まない' 'swap: repo の外' '## 指す先で読む' > "$tmp/expected3"
+diff "$tmp/expected3" "$tmp/out" > "$tmp/diff" || fail "prescan 3 missed a replaced parent directory for a file scope: $(cat "$tmp/diff")"
 run3 un
 printf '%s\n' '## 読まない' 'un/out: repo の外' '## 指す先で読む' > "$tmp/expected3"
 diff "$tmp/expected3" "$tmp/out" > "$tmp/diff" || fail "prescan 3 did not limit itself to the scope: $(cat "$tmp/diff")"

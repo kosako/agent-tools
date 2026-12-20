@@ -47,9 +47,10 @@ sh -c '
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "prescan: git 管理外" >&2; exit 2; }
 cd "$top" || exit 2
 scope=$1
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 if [ -d "$scope" ]; then spec=$scope/*.md; else spec=$scope; fi
 echo "## link"
-git -c core.quotePath=false --no-literal-pathspecs grep --cached --no-color --no-column --no-recurse-submodules -noE "\]\([^()[:space:]]+\)" -- "$spec" | while IFS= read -r hit; do
+git -c core.quotePath=false grep --cached --no-color --no-column --no-recurse-submodules -noE "\]\([^()[:space:]]+\)" -- "$spec" | while IFS= read -r hit; do
   file=${hit%%:*}; rest=${hit#*:}; line=${rest%%:*}; ref=${rest#*:}
   ref=${ref#"]("}; ref=${ref%")"}; ref=${ref%%#*}; ref=${ref%%\?*}
   case $ref in ""|*:*) continue ;; esac
@@ -57,7 +58,7 @@ git -c core.quotePath=false --no-literal-pathspecs grep --cached --no-color --no
   [ -e "$target" ] || printf "%s:%s: %s\n" "$file" "$line" "$ref"
 done
 echo "## backtick"
-git -c core.quotePath=false --no-literal-pathspecs grep --cached --no-color --no-column --no-recurse-submodules -noE "\`[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+/?\`" -- "$spec" | while IFS= read -r hit; do
+git -c core.quotePath=false grep --cached --no-color --no-column --no-recurse-submodules -noE "\`[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+/?\`" -- "$spec" | while IFS= read -r hit; do
   file=${hit%%:*}; rest=${hit#*:}; line=${rest%%:*}; ref=${rest#*:}
   ref=${ref#"\`"}; ref=${ref%"\`"}; dir=$(dirname -- "$file")
   [ -e "${ref%%/*}" ] || [ -e "$dir/${ref%%/*}" ] || continue
@@ -71,8 +72,9 @@ done
 - 読むのは tracked な file の index の内容 (`git grep --cached`) です。symlink の entry は読まず、作業ツリーの file も
   開きません (#989)。以前は作業ツリーの file を `grep` で開いていたので、symlink と、symlink に置き換わった directory
   の下の file を辿り、repo の外の file に書かれた link から候補を出していました。index と作業ツリーが違う file
-  (stage していない変更) は index の内容で見ます。git の設定 (色、列の番号、`submodule.recurse`) と環境変数
-  `GIT_LITERAL_PATHSPECS` で出力が変わらないように、option を付けています。
+  (stage していない変更) は index の内容で見ます。git の設定 (色、列の番号、`submodule.recurse`、`core.quotePath`) で
+  出力が変わらないように option を付け、pathspec の環境変数 (`GIT_LITERAL_PATHSPECS`・`GIT_GLOB_PATHSPECS`・
+  `GIT_NOGLOB_PATHSPECS`・`GIT_ICASE_PATHSPECS`) を外しています。
 - link は、Markdown の link `[…](path)` のうち、参照先が無いもの。URL や `mailto:` など `:` を含む
   参照と、anchor だけの参照は見ません。`/` で始まる参照は repo の root から、それ以外は file の
   directory から解決します。
@@ -93,35 +95,63 @@ top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "prescan: git 管理�
 cd "$top" || exit 2
 root=$(pwd -P) || exit 2
 command -v realpath >/dev/null 2>&1 || { echo "prescan: realpath が無い" >&2; exit 2; }
+unset GIT_LITERAL_PATHSPECS GIT_ICASE_PATHSPECS
 scope=$1
 entries=$(git -c core.quotePath=false ls-files -- "$scope" && git -c core.quotePath=false ls-files --others --exclude-standard -- "$scope") || { echo "prescan: git の一覧を取れない" >&2; exit 2; }
 nl="
 "
-skips= reads=
+skips= reads= seen=$nl
 set -f
 IFS=$nl
+classify() {
+  case $seen in *"$nl$1$nl"*) return 0 ;; esac
+  seen="$seen$1$nl"
+  dest=$(realpath -- "$1" 2>/dev/null && printf x) || dest=
+  dest=${dest%x}
+  dest=${dest%"$nl"}
+  if [ -z "$dest" ] || [ ! -e "$dest" ]; then skips="$skips$1: 指す先が無いか解決できない$nl"; return 0; fi
+  case $dest in
+    "$root") skips="$skips$1: repo の root$nl"; return 0 ;;
+    "$root"/*) ;;
+    *) skips="$skips$1: repo の外$nl"; return 0 ;;
+  esac
+  rel=${dest#"$root"/}
+  case $rel in *[[:cntrl:]]*|*\"*|*\\*) skips="$skips$1: path を判定できない$nl"; return 0 ;; esac
+  hit=
+  if [ -f "$dest" ]; then
+    hit=$(git ls-files -- ":(literal)$rel" | head -n 1)
+    [ -n "$hit" ] || hit=$(git ls-files --others --exclude-standard -- ":(literal)$rel" | head -n 1)
+  elif [ -d "$dest" ]; then
+    git check-ignore -q --no-index -- "$rel"
+    if [ $? -eq 1 ]; then
+      hit=$(git ls-files -- ":(literal)$rel" | head -n 1)
+      [ -n "$hit" ] || hit=$(git ls-files --others --exclude-standard -- ":(literal)$rel" | head -n 1)
+    fi
+  else
+    skips="$skips$1: 読めない種類の file$nl"; return 0
+  fi
+  if [ -n "$hit" ]; then reads="$reads$1 -> $rel$nl"; else skips="$skips$1: 読む対象でない$nl"; fi
+}
 for f in $entries; do
   case $f in \"*) skips="$skips$f: path を判定できない$nl"; continue ;; esac
+  rest=$f p=
+  while :; do
+    case $rest in */*) ;; *) break ;; esac
+    p=${p:+$p/}${rest%%/*}
+    rest=${rest#*/}
+    if [ -L "$p" ]; then classify "$p"; continue 2; fi
+  done
   [ -L "$f" ] || continue
-  dest=$(realpath -- "$f" 2>/dev/null) || dest=
-  if [ -z "$dest" ] || [ ! -e "$dest" ]; then skips="$skips$f: 指す先が無いか解決できない$nl"; continue; fi
-  case $dest in
-    "$root") skips="$skips$f: repo の root$nl"; continue ;;
-    "$root"/*) ;;
-    *) skips="$skips$f: repo の外$nl"; continue ;;
-  esac
-  if [ ! -f "$dest" ] && [ ! -d "$dest" ]; then skips="$skips$f: 読めない種類の file$nl"; continue; fi
-  rel=${dest#"$root"/}
-  hit=$(git --no-literal-pathspecs ls-files -- ":(literal)$rel" | head -n 1)
-  [ -n "$hit" ] || hit=$(git --no-literal-pathspecs ls-files --others --exclude-standard -- ":(literal)$rel" | head -n 1)
-  if [ -n "$hit" ]; then reads="$reads$f -> $rel$nl"; else skips="$skips$f: 読む対象でない$nl"; fi
+  classify "$f"
 done
 printf "## 読まない\n%s## 指す先で読む\n%s" "$skips" "$reads"
 ' sh '.'
 ```
 
 - 見るのは、scope の下の tracked な entry と、ignore されていない untracked な entry です (`SKILL.md` 手順 1 で読む範囲)。
-  symlink の指す先は `realpath` で解決するだけで、開きません (#989)。
+  symlink の指す先は `realpath` で解決するだけで、開きません (#989)。entry の途中の directory が symlink なら、その
+  directory を symlink として出し、下の entry は見ません。tracked な directory が作業ツリーで symlink に置き換わったときも、
+  ignore されていても、scope が file でも、この形で出ます。
 - 「読まない」の各行は `<symlink の path>: <理由>`。理由は次の 6 つです。監査はこの path と、その下の path を開かず、報告の
   「対象範囲」の「見ていない範囲」に、この行の path と理由だけを書きます (指す先の path は書かない。repo の外の path は
   local の path でありうるため)。
@@ -129,17 +159,18 @@ printf "## 読まない\n%s## 指す先で読む\n%s" "$skips" "$reads"
   - repo の root: repo の root そのものを指す。
   - 読む対象でない: 指す先は repo の中だが、git の一覧 (tracked か、ignore されていない untracked) に無い。ignore された
     file と directory、`.git` の中、worktree の `.git` の file、submodule の中、大文字小文字だけが違う path がこれに当たります。
+    directory を指すときは、中に tracked な file があっても、directory そのものが ignore されていればここに入ります。
   - 指す先が無いか解決できない: 指す先が無い、循環している、権限などで解決できない。
   - 読めない種類の file: 指す先が通常の file でも directory でもない (FIFO や device など)。
-  - path を判定できない: git が path を引用して出した。改行・`"`・`\`・制御文字を含む名前は、`"` で始まる行になります。
-    symlink かを判定しないので、通常の file もここに出ます。引用のままの 1 行が 1 件です。
+  - path を判定できない: entry の path か、指す先の path が、改行・`"`・`\`・制御文字を含む。git はこの形の entry を
+    引用して出す (`"` で始まる行) ので、symlink かを判定せず、通常の file もここに出ます。引用のままの 1 行が 1 件です。
 - 「指す先で読む」の各行は `<symlink の path> -> <repo 相対の指す先>`。監査は symlink を開かず、指す先が監査の範囲の
   中にあるときだけ、その path で通常どおり読みます。directory を指すときも symlink を経由して中を辿らず、範囲も広げません。
-- tracked な directory が作業ツリーで symlink に置き換わると、その directory は untracked の symlink として出ます。監査は
-  その下の tracked な path も開きません。
-- repo の root と指す先は、どちらも実体の path (`pwd -P` と `realpath`) で比べます。git の一覧との照合は `:(literal)` で、
-  大文字小文字も区別します。環境変数 `GIT_LITERAL_PATHSPECS` で `:(literal)` が効かなくならないよう、照合の git には
-  `--no-literal-pathspecs` を付けます。git が失敗したときは、一覧に在るとは見ません。
+- repo の root と指す先は、どちらも実体の path (`pwd -P` と `realpath`) で比べます。指す先の path の末尾の改行も
+  落とさずに受け取ります。git の一覧との照合は `:(literal)` で行い、環境変数 `GIT_LITERAL_PATHSPECS` と
+  `GIT_ICASE_PATHSPECS` を外してあるので、大文字小文字も区別します。directory を指すときは、index を見ない
+  `git check-ignore --no-index` で、directory そのものが ignore の規則に当たらないことも見ます (index を見ると、中に
+  tracked な file がある directory を ignore と見ない。実測)。git が失敗したときは、一覧に在るとは見ません。
 - symlink が無いときも、2 つの見出しだけを出して exit 0 で終わります。exit 2 (git 管理外、`realpath` が無い、repository
   を選ぶ git の環境変数がある、一覧を取る git が失敗した) のときは、報告の「対象範囲」に「下調べ 3: 未実施 (理由)」と書き、
   file を開く前に、その path と途中の directory が symlink でないことを `test -L` で見ます。symlink なら開かずに、
