@@ -264,14 +264,15 @@ run3() {
 }
 # 節の本文を取り出す (見出しの行を除く)。
 section3() {
-  awk -v h="$1" '/^## /{on = ($0 == h); next} on' "$tmp/out"
+  # 見出しは byte で比べる (en_US.UTF-8 などの locale の照合順では、日本語の 2 つの見出しが等しいと見なされる。実測)。
+  LC_ALL=C awk -v h="$1" '/^## /{on = ($0 == h); next} on' "$tmp/out"
 }
 
 # --- case 9: 区分ごとの期待の集合 (大文字小文字の file system で結果が分かれる links/case は case 10 で見る) ---
 run3 .
 grep -c '^## ' "$tmp/out" | grep -qx 2 || fail "prescan 3 did not print exactly the two headings: $(cat "$tmp/out")"
 head -n 1 "$tmp/out" | grep -qx '## 読まない' || fail "prescan 3 did not start with the skip heading: $(cat "$tmp/out")"
-section3 '## 読まない' | grep -v '^links/case: ' | sort > "$tmp/skips"
+section3 '## 読まない' | grep -v '^links/case: ' | LC_ALL=C sort > "$tmp/skips"
 printf '%s\n' \
   'links/abs-out: repo の外' \
   'links/rel-out: repo の外' \
@@ -304,9 +305,9 @@ printf '%s\n' \
   '"real/a\nb.md": path を判定できない' \
   '"real/trail\n": path を判定できない' \
   '"real/q\"t.md": path を判定できない' \
-  'wlink: repo の外' | sort > "$tmp/skips.expected"
+  'wlink: repo の外' | LC_ALL=C sort > "$tmp/skips.expected"
 diff "$tmp/skips.expected" "$tmp/skips" > "$tmp/diff" || fail "prescan 3 skip list differs: $(cat "$tmp/diff")"
-section3 '## 指す先で読む' | sort > "$tmp/reads"
+section3 '## 指す先で読む' | LC_ALL=C sort > "$tmp/reads"
 printf '%s\n' \
   'links/abs-in -> real/r.md' \
   'links/in-dir -> real' \
@@ -317,7 +318,7 @@ printf '%s\n' \
   'links/日本語 -> real/r.md' \
   'links/to-jp -> real/日本.md' \
   'links/magic -> :(icase)q.md' \
-  'links/magic-u -> :(icase)u.md' | sort > "$tmp/reads.expected"
+  'links/magic-u -> :(icase)u.md' | LC_ALL=C sort > "$tmp/reads.expected"
 diff "$tmp/reads.expected" "$tmp/reads" > "$tmp/diff" || fail "prescan 3 read list differs: $(cat "$tmp/diff")"
 
 # --- case 9b: pathspec の 4 つの環境変数があっても、照合の :(literal)・大文字小文字の区別・check-ignore が効く ---
