@@ -10,6 +10,9 @@
 #   ものを含む)・題名・本文のどれか 1 つにだけある値で止まり (exit 1)、clean なら exit 0、材料の git が失敗
 #   したら exit 0 にならない (fail-closed)。gate は偽の HOME に置いた repo の gate で、止める値は偽の HOME の
 #   local pattern file に置く。
+# - gate の前に範囲が直線の履歴であることを確かめる。merge commit があれば止まる (#522)。その列挙の前に
+#   `git merge-base --is-ancestor` で base が branch の祖先であることを確かめ、祖先でないときと検査が失敗したときの
+#   両方で、理由を分けて止まる (#991)。再開の節が、戻した base と branch の祖先関係をどこで確かめるかを書いている。
 # - SKILL.md の fix モードの要約 (7b) と evals.json の verify-then-publish が commit の message を挙げている。
 # 引数で sweep の skill の directory を差し替えられる (変異での確認用)。
 # 実 HOME / 実 git config には触れない (gate の command は偽の HOME で走らせ、git は GIT_CONFIG_GLOBAL /
@@ -97,6 +100,12 @@ else
     unless input.include?(MU.squash(merge_check)) && input.index(MU.squash(merge_check)) < input.index(MU.squash("git diff"))
       errors << "公開前の gate の前に、範囲の merge commit を確かめていない (#{merge_check})"
     end
+    # rev-list --merges は base が branch の祖先でなくても空で成功するので、merge commit の列挙の前に祖先関係を確かめる (#991)。
+    ancestor_check = 'git merge-base --is-ancestor "$base" "$branch"'
+    unless input.include?(MU.squash(ancestor_check)) && input.include?(MU.squash(merge_check)) &&
+           input.index(MU.squash(ancestor_check)) < input.index(MU.squash(merge_check))
+      errors << "公開前の gate の、merge commit の列挙の前に、base が branch の祖先であることを確かめていない (#{ancestor_check})"
+    end
     # PR の作成は cwd の今の branch に頼らない (main の checkout から続けても fix の branch の PR にする。#419 F4)。
     errors << "FIX.md の PR の作成が --head \"$branch\" を明示していない" unless mentions?(fix, %q{gh pr create --head "$branch"})
     # review の preflight は cwd の local HEAD を PR の head と照合するので、worktree で走らせる (#419 F5)。
@@ -107,6 +116,11 @@ else
     # fixdir と basedir は fixes.json に保存しないので、再開では run_id と Issue 番号から導出する (#419 F8)。
     errors << "FIX.md の再開が fixdir と basedir を run_id と Issue 番号から導出していない" unless mentions?(fix, "`fixdir` と `basedir` は保存せず、記録の `run_id` と Issue 番号から導出します")
     errors << "FIX.md の再開が保存していない fixdir を fixes.json から戻すと書いている" if mentions?(fix, "`fixdir` を `fixes.json` から戻して")
+    # 再開で戻した base と branch の祖先関係は、push の前の gate の command が確かめる (#991)。
+    resume = section(fix, "## 中断と再開")
+    unless resume && mentions?(resume, "戻した `base` が `branch` の祖先であることは")
+      errors << "FIX.md の再開が、戻した base が branch の祖先であることをどこで確かめるかを書いていない (#991)"
+    end
     if MU.sh_join(block) =~ /\bgit\s+push\b|\bgh\s/
       errors << "gate の block に push / gh がある (test で走らせられない。push と PR は block の外に書く)"
       block = nil
@@ -165,6 +179,9 @@ printf 'base\n' > "$repo/doc.md"
 git -C "$repo" add doc.md
 git -C "$repo" commit -q -m base
 base=$(git -C "$repo" rev-parse HEAD)
+# base の後に main が進んだ commit (#991)。これを base として渡すと、base から作った fix の branch の祖先でない。
+git -C "$repo" commit -q --allow-empty -m 'main advanced'
+advanced=$(git -C "$repo" rev-parse HEAD)
 
 title_clean='docs: clean (sweep #1)'
 title_dirty="docs: $marker (sweep #1)"
@@ -310,6 +327,26 @@ for shell in sh zsh; do
   fi
   run_block "$base" "$title_clean" "$tmp/body-clean.md"
   [ "$rc" -eq 2 ] || fail "[$shell] merge の解決にだけある値の場面で止まらない (rc=$rc): $(cat "$tmp/out")"
+
+  # (n) base が branch の祖先でなければ、merge commit が無く値も無くても、gate に通さずに exit 2 で止まり、理由を出す (#991)。
+  # 保存した base より古い commit から branch を作った形 (中断のあいだに branch の基点が変わった場面)。
+  make_fix 'clean line' 'clean message'
+  [ -z "$(git -C "$repo" rev-list --merges "$advanced"..sweep/fix-1)" ] || fail "[$shell] (n) の前提が崩れた: 範囲に merge commit がある"
+  if git -C "$repo" merge-base --is-ancestor "$advanced" sweep/fix-1; then
+    fail "[$shell] (n) の前提が崩れた: base が branch の祖先になっている"
+  fi
+  run_block "$advanced" "$title_clean" "$tmp/body-clean.md"
+  [ "$rc" -eq 2 ] || fail "[$shell] base が branch の祖先でない範囲で exit 2 にならない (rc=$rc): $(cat "$tmp/out")"
+  grep -q 'base が branch の祖先でない' "$tmp/out" || fail "[$shell] base が branch の祖先でないことを止めた理由に出していない: $(cat "$tmp/out")"
+
+  # (o) 祖先関係の検査そのものが失敗したら (base の commit が無い)、exit 1 だけを止める形で素通りせずに、
+  # 検査できない理由を出して exit 2 で止まる (#991)。merge commit の列挙も失敗する入力なので、理由の行で分ける。
+  run_block 0000000000000000000000000000000000000001 "$title_clean" "$tmp/body-clean.md"
+  [ "$rc" -eq 2 ] || fail "[$shell] 祖先関係を判定できない base で exit 2 にならない (rc=$rc): $(cat "$tmp/out")"
+  grep -q 'base が branch の祖先かを判定できない' "$tmp/out" || fail "[$shell] 祖先関係の検査の失敗で止めた理由を出していない: $(cat "$tmp/out")"
+  if grep -q 'base が branch の祖先でない' "$tmp/out"; then
+    fail "[$shell] 祖先関係の検査の失敗を、祖先でないと取り違えている: $(cat "$tmp/out")"
+  fi
 done
 [ "$ran" -gt 0 ] || fail "gate の command を走らせる shell (sh / zsh) が無い"
 
