@@ -423,8 +423,10 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
     "merged": [ { "id": "U7-F01", "into": "U3-F01" } ]
   },
   "consumption": [
-    { "wave": 1, "tool": "claude-code", "window": "weekly", "role": "audit", "before_used_pct": 40, "after_used_pct": 52 },
-    { "batch": 1, "tool": "codex", "window": "weekly", "role": "refute", "before_used_pct": 20, "after_used_pct": 23 }
+    { "wave": 1, "tool": "claude-code", "window": "weekly", "role": "audit", "before_used_pct": 40, "after_used_pct": 52,
+      "before_resets_at": "2026-10-08T00:00:00+09:00", "after_resets_at": "2026-10-08T00:00:00+09:00" },
+    { "batch": 1, "tool": "codex", "window": "weekly", "role": "refute", "before_used_pct": 20, "after_used_pct": 23,
+      "before_resets_at": "2026-10-06T21:00:00+09:00", "after_resets_at": "2026-10-06T21:00:00+09:00" }
   ]
 }
 ```
@@ -445,6 +447,11 @@ directory は作った時点で mode 700 にします (残量の数字と、publ
 - `merged` は、まとめた所見 (`id`) と、まとめた先の代表 (`into`)。代表の判定を、まとめた所見にも当てる (`REFUTE.md`)。
 - `consumption` の `role` は、wave の監査が `audit`、batch の反証が `refute`、Codex を使い切る run の Claude の進行
   (batch の外の区間の前と後) が `orchestration`、終わりの処理の Claude の分が `finish`。
+- `consumption` の `before_resets_at` と `after_resets_at` は、前と後のそれぞれで読んだ、その window の reset の時刻
+  (読み取り口の `resets_at` の値のまま)。残す window は前と後の両方で値が有効で、有効な値は reset の時刻を持つので
+  (`BUDGET.md` の「残量の読み方」)、2 つとも書き、null にしない。2 つが違う記録は reset をまたいだものとして、
+  この 2 つの key の無い記録 (#1002 より前に残したもの) はまたいだかを決められないものとして、`BUDGET.md` の
+  「使い切りのモード」の式から外す。
 - 単位の `units` と `status` は、通常の run と同じく持つ (番号は wave をまたいで通し)。
 - `latest-run` は通常の run と同じく更新する (監査をした run なので)。前の使い切りの run は、`runs/` の下の state の
   うち `exhaust` を持つ最新のものとして探す (`BUDGET.md` の台帳の順番)。
