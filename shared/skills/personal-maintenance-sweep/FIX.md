@@ -177,14 +177,23 @@ worktree であること・`HEAD` が `base` で detached であること・clea
   公開される。#413)、PR の題名と本文を
   まとめて public-safety の gate に通し、exit 0 で警告 (`public-safety-gate: warning:` の行) が無いときだけ push と PR へ進みます。
   警告があれば push も PR もせず、gate の出力を人に見せて判断を仰ぎます (#413)。各 commit の差分を漏れなく検査の
-  入力にするため、`base` から branch までは直線の履歴であることを先に確かめ、merge commit があれば gate に通さずに
-  止めます (fix の branch は `base` から直線に積む。#522)。下の command は、merge commit があるか commit の一覧を
-  取れなければ 2、gate が止めたらその exit code (1 / 2)、警告があれば 3、どちらも無ければ 0 で終わり、止めた理由と
-  gate の出力を stderr に出します。
+  入力にするため、`base` から branch までは直線の履歴であることを先に確かめ、崩れていれば gate に通さずに止めます
+  (fix の branch は `base` から直線に積む。#522)。直線の履歴とは、`base` が branch の祖先で、あいだに merge commit が
+  無いことです。`git rev-list --merges` は `base` が branch の祖先でなくても空で成功するので、その前に
+  `git merge-base --is-ancestor` で祖先関係を検査します (#991)。下の command は、gate に通す前の検査で止めたら 2、
+  gate が止めたらその exit code (1 / 2)、警告があれば 3、どれも無ければ 0 で終わり、止めた理由と gate の出力を
+  stderr に出します。gate に通す前の検査で止めるのは、`base` が branch の祖先でない、祖先かを判定できない、
+  merge commit がある、commit の一覧を取れない、のどれかのときです。
 
   ```sh
   gate="$HOME/.claude/agent-tools/scripts/personal-public-safety-gate"
-  ( merges=$(git rev-list --merges "$base".."$branch") || { printf '検査できない: commit の一覧を取れない\n' >&2; exit 2; }
+  ( anc=0; git merge-base --is-ancestor "$base" "$branch" || anc=$?
+    case $anc in
+      0) ;;
+      1) printf '検査できない: base が branch の祖先でない (branch の基点が base から変わった)\n' >&2; exit 2 ;;
+      *) printf '検査できない: base が branch の祖先かを判定できない (git merge-base の exit %s)\n' "$anc" >&2; exit 2 ;;
+    esac
+    merges=$(git rev-list --merges "$base".."$branch") || { printf '検査できない: commit の一覧を取れない\n' >&2; exit 2; }
     [ -z "$merges" ] || { printf '検査できない: 公開する範囲に merge commit がある\n%s\n' "$merges" >&2; exit 2; }
     gate_out=$( set -o pipefail
       { git diff "$base" "$branch" --text --no-textconv --no-ext-diff && git log --format=%B "$base".."$branch" &&
@@ -201,7 +210,12 @@ worktree であること・`HEAD` が `base` で detached であること・clea
   出し、textconv や外部 diff の command を起動しないためです (#414)。`pipefail` は、材料の `git` が失敗したときに gate が残りだけを読んで
   exit 0 になるのを防ぎます。gate が無い・exit 0 でない・警告 (exit 3) のときは push も PR もせず、gate の出力 (どの
   規則に当たったか) を報告します。merge commit で止まったときは、branch を `base` から直線に積み直して (merge commit を
-  含まない形にして) から、この節の検証からやり直します。それ以外も、直したら、この節の検証からやり直します。
+  含まない形にして) から、この節の検証からやり直します。`base` が branch の祖先でないと止まったときは、中断の
+  あいだに branch が作り直されたか、記録の `base` が branch の基点と違っています。積み直しも、main の今の `HEAD`
+  からの `base` の取り直しもしません (「中断と再開」)。その所見を `blocked` (理由: base が branch の祖先でない) にし、
+  `base` と branch の tip の OID を添えて人に渡します。祖先かを判定できないとき (`base` の commit や branch の ref が
+  無いなどで git が失敗した) も、git の出力を添えて同じく `blocked` にし、人に渡します。それ以外も、直したら、
+  この節の検証からやり直します。
 - commit の message は Claude の trailer 付きで、file に書いて `-F` で渡します。commit の前にその file を
   `personal-ja-style-check --title-line --stdin` に通し、指摘を直すか理由を持ちます (指摘だけで止めない。#556。運用
   instruction の「日本語の文章」)。1 行目が題名なので `--title-line` を付けます。同じ file を同じ gate (上の `gate` の path) の `--stdin` にも通しておくと、push の前の gate で
@@ -320,7 +334,9 @@ personal-maintenance-sweep の run `<run id>` の fix (観点: <観点> / 種別
 - 再開では、`base` と `branch` を `fixes.json` の記録から戻して使います (main の今の `HEAD` から取り直さない)。
   `fixdir` と `basedir` は保存せず、記録の `run_id` と Issue 番号から導出します (run dir は `RECORD.md` の local の
   state の `runs/<run_id>/`、`fixdir` = `<run dir>/fix/<Issue 番号>`、`basedir` = `<run dir>/fix/<Issue 番号>-base`)。
-  base の worktree は、検証と同じ「base の worktree の用意」の手順で用意します。
+  base の worktree は、検証と同じ「base の worktree の用意」の手順で用意します。戻した `base` が `branch` の祖先で
+  あることは、push の前に「検証」の公開する内容の gate の command が検査し、祖先でなければ止まります (#991)。
+  どの `status` から続けても、これからの push の前には検証をやり直す (追加の push を含む) ので、この command を通ります。
 - 所見 Issue の本文・label・状態が候補の選定のあとで変わっていたら、変更の開始前と公開の前に照合し直し、
   scope が変わっていれば止めます。
 - 着手のあとで所見が既に解決していると分かれば (別の変更で直っていた)、空の修正や不適切な `Closes` を作らず、その
