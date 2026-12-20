@@ -1796,15 +1796,20 @@ grep -q "^$gi_m: could not check git ignore rules for $gi_d (the git toplevel .*
 
 # E29: check-ignore が途中まで出力して exit 128 で終わったら、途中の結果を捨てて判定できないことを 1 行出す。signal で
 # 終わったとき、NUL 区切りが壊れたとき、渡していない path を返したとき、exit と出力が食い違うときも同じ。
-gi_run env FAKE_GIT_CHECK_IGNORE=partial128 PATH="$gi_shim:$PATH" "$check" --root "$gi/e01"
+# fixture は直下の debug.log だけを持つ (次の深さがあると、壊れた出力を 1 つ目の深さで受けても 2 つ目の深さで
+# 「渡していない path」として止まり、NUL の検査を壊した変更を見逃すため)。
+init_git_skill_repo "$gi/e29"
+printf '*.log\n' > "$gi/e29/.gitignore"
+echo log > "$gi/e29/$gi_d/debug.log"
+gi_run env FAKE_GIT_CHECK_IGNORE=partial128 PATH="$gi_shim:$PATH" "$check" --root "$gi/e29"
 gi_cannot "git check-ignore exited 128" > "$tmp/gi-want"
 gi_expect_reject E29
-gi_run env FAKE_GIT_CHECK_IGNORE=signal PATH="$gi_shim:$PATH" "$check" --root "$gi/e01"
+gi_run env FAKE_GIT_CHECK_IGNORE=signal PATH="$gi_shim:$PATH" "$check" --root "$gi/e29"
 gi_cannot "git check-ignore was terminated by signal 9" > "$tmp/gi-want"
 gi_expect_reject E29-signal
 # nul1 (exit 1 で NUL だけ) と double-nul (exit 0 で、知っている path の後に NUL が 2 つ) は、空の要素を含む出力。
 for gi_mode in no-nul unknown empty0 paths1 nul1 double-nul; do
-  gi_run env FAKE_GIT_CHECK_IGNORE="$gi_mode" PATH="$gi_shim:$PATH" "$check" --root "$gi/e01"
+  gi_run env FAKE_GIT_CHECK_IGNORE="$gi_mode" PATH="$gi_shim:$PATH" "$check" --root "$gi/e29"
   case $gi_mode in
     paths1|nul1) gi_cannot "git check-ignore printed malformed output (exit 1)" > "$tmp/gi-want" ;;
     *) gi_cannot "git check-ignore printed malformed output (exit 0)" > "$tmp/gi-want" ;;
