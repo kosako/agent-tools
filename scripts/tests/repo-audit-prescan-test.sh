@@ -155,8 +155,8 @@ printf '# b\n\n[正しい link](a.md)\n' > "$repo/docs/b.md"
 # ======== 下調べ 3 ========
 r3="$tmp/repo3"
 git init -q --template="$git_template_dir" "$r3"
-mkdir -p "$r3/docs" "$r3/real" "$r3/links" "$r3/build" "$r3/ignored-dir" "$r3/extra" "$r3/swap" "$r3/glob" "$r3/un" "$r3/hidden"
-printf '.env\nignored-dir/\nbuild/\nglob/a\\[1\\].md\nextra/u\\[x\\].md\nhidden\nlocal.env\nzlink\n' > "$r3/.gitignore"
+mkdir -p "$r3/docs" "$r3/real" "$r3/links" "$r3/build" "$r3/ignored-dir" "$r3/extra" "$r3/swap" "$r3/glob" "$r3/un" "$r3/hidden" "$r3/hfile" "$r3/:colon"
+printf '.env\nignored-dir/\nbuild/\nglob/a\\[1\\].md\nextra/u\\[x\\].md\nhidden\nlocal.env\nzlink\n/hfile\n:colon\ndswap/*.log\n' > "$r3/.gitignore"
 printf 'a\n' > "$r3/docs/a.md"
 printf 'r\n' > "$r3/real/r.md"
 printf 'k\n' > "$r3/build/keep.txt"
@@ -165,6 +165,11 @@ printf 'g\n' > "$r3/glob/a1.md"
 printf 'w\n' > "$r3/w*"
 printf 'z\n' > "$r3/z*"
 printf 'h\n' > "$r3/hidden/h.md"
+printf 'hf\n' > "$r3/hfile/h.md"
+printf 'c\n' > "$r3/:colon/keep.txt"
+printf 'd\n' > "$r3/dswap"
+printf 'jp\n' > "$r3/real/日本.md"
+printf 'magic\n' > "$r3/:(icase)q.md"
 printf 'nl\n' > "$r3/real/a${nl}b.md"
 printf 'trail\n' > "$r3/real/trail"
 printf 'trail nl\n' > "$r3/real/trail${nl}"
@@ -199,8 +204,14 @@ ln -s "../real/a${nl}b.md" "$r3/links/to-nl"
 ln -s "../real/trail${nl}" "$r3/links/to-trail"
 ln -s "../real/q\"t.md" "$r3/links/to-quote"
 ln -s ../real/r.md "$r3/links/nl${nl}name"
-git -C "$r3" add .gitignore docs real swap glob links "w*" wlink "z*"
-git -C "$r3" add -f build/keep.txt hidden/h.md
+ln -s ../hfile "$r3/links/hfile"
+ln -s ../:colon "$r3/links/colon"
+ln -s ../dswap "$r3/links/dswap"
+ln -s ../real/日本.md "$r3/links/to-jp"
+ln -s "../:(icase)q.md" "$r3/links/magic"
+ln -s "../:(icase)u.md" "$r3/links/magic-u"
+git -C "$r3" add .gitignore docs real swap glob links "w*" wlink "z*" dswap ":(literal):(icase)q.md"
+git -C "$r3" add -f build/keep.txt hidden/h.md hfile/h.md ":(literal):colon/keep.txt"
 # 大文字小文字だけが違う real/LOCAL.ENV を index にだけ置く。ignore された real/local.env を指す link の照合に使う。
 icase_blob=$(printf 'tracked\n' | git -C "$r3" hash-object -w --stdin)
 git -C "$r3" update-index --add --cacheinfo "100644,$icase_blob,real/LOCAL.ENV"
@@ -211,6 +222,8 @@ printf 'SECRET=1\n' > "$r3/.env"
 printf 'x\n' > "$r3/ignored-dir/x"
 printf 'ignored\n' > "$r3/glob/a[1].md"
 printf 'u\n' > "$r3/extra/u.md"
+# 先頭が : の名前は、:(literal) が無いと pathspec の magic と読まれる (tracked と untracked の両方)。
+printf 'magic u\n' > "$r3/:(icase)u.md"
 printf 'ux\n' > "$r3/extra/ux.md"
 printf 'ignored\n' > "$r3/extra/u[x].md"
 mkfifo "$r3/fifo"
@@ -224,6 +237,13 @@ ln -s "$outside/dir" "$r3/hidden"
 printf 'ignored local\n' > "$r3/real/local.env"
 # ignore された symlink。一覧に無いので出ない (entry の名前 z* を glob として展開すると拾ってしまう)。
 ln -s ../outside/secret.md "$r3/zlink"
+# index に directory の entry (hfile/h.md) を残したまま、ignore された通常の file に置き換える。
+mv "$r3/hfile" "$tmp/hfile.moved"
+printf 'ignored file\n' > "$r3/hfile"
+# tracked な file (dswap) を、ignore された file だけを持つ directory に置き換える。
+rm "$r3/dswap"
+mkdir "$r3/dswap"
+printf 'log\n' > "$r3/dswap/x.log"
 
 run3() {
   (cd "$r3" && sh "$tmp/prescan3.sh" "$1") > "$tmp/out" 2> "$tmp/err" || fail "prescan 3 exited non-zero for scope $1: $(cat "$tmp/out" "$tmp/err")"
@@ -259,6 +279,9 @@ printf '%s\n' \
   'swap: repo の外' \
   'hidden: repo の外' \
   'links/build-dir: 読む対象でない' \
+  'links/hfile: 読む対象でない' \
+  'links/colon: 読む対象でない' \
+  'links/dswap: 読む対象でない' \
   'links/icase: 読む対象でない' \
   'links/to-nl: path を判定できない' \
   'links/to-trail: path を判定できない' \
@@ -277,13 +300,17 @@ printf '%s\n' \
   'links/sp ace -> real/r.md' \
   'links/tracked-ignored -> build/keep.txt' \
   'links/untracked-src -> extra/u.md' \
-  'links/日本語 -> real/r.md' | sort > "$tmp/reads.expected"
+  'links/日本語 -> real/r.md' \
+  'links/to-jp -> real/日本.md' \
+  'links/magic -> :(icase)q.md' \
+  'links/magic-u -> :(icase)u.md' | sort > "$tmp/reads.expected"
 diff "$tmp/reads.expected" "$tmp/reads" > "$tmp/diff" || fail "prescan 3 read list differs: $(cat "$tmp/diff")"
 
-# --- case 9b: GIT_LITERAL_PATHSPECS と GIT_ICASE_PATHSPECS があっても、照合の :(literal) と大文字小文字の区別が効く ---
+# --- case 9b: pathspec の 4 つの環境変数があっても、照合の :(literal)・大文字小文字の区別・check-ignore が効く ---
 cp "$tmp/out" "$tmp/out9"
-for var in GIT_LITERAL_PATHSPECS GIT_ICASE_PATHSPECS; do
+for var in GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS; do
   (eval "$var=1; export $var"; cd "$r3" && sh "$tmp/prescan3.sh" .) > "$tmp/out" 2> "$tmp/err" || fail "prescan 3 failed with $var: $(cat "$tmp/out" "$tmp/err")"
+  [ ! -s "$tmp/err" ] || fail "prescan 3 wrote to stderr with $var: $(cat "$tmp/err")"
   diff "$tmp/out9" "$tmp/out" > "$tmp/diff" || fail "prescan 3 output depends on $var: $(cat "$tmp/diff")"
 done
 cp "$tmp/out9" "$tmp/out"

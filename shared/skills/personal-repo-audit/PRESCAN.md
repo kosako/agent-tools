@@ -6,7 +6,7 @@
 
 ## 前提
 
-- 下調べは read-only で行います。使うのは git の読み取りの command (`rev-parse` / `log` / `ls-files` / `grep`)、`grep`、
+- 下調べは read-only で行います。使うのは git の読み取りの command (`rev-parse` / `log` / `ls-files` / `grep` / `check-ignore`)、`grep`、
   `realpath`、text の加工 (`sort` / `uniq` / `head` / `dirname` / `printf`)、`test` (`-e` / `-d` / `-f` / `-L`) だけで、
   file・index・ref を書き換えません。
 - 下調べは symlink を辿って中身を読みません。下調べ 2 は index の blob を読み (作業ツリーの file を開かない)、下調べ 3 は
@@ -95,7 +95,7 @@ top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "prescan: git 管理�
 cd "$top" || exit 2
 root=$(pwd -P) || exit 2
 command -v realpath >/dev/null 2>&1 || { echo "prescan: realpath が無い" >&2; exit 2; }
-unset GIT_LITERAL_PATHSPECS GIT_ICASE_PATHSPECS
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 scope=$1
 entries=$(git -c core.quotePath=false ls-files -- "$scope" && git -c core.quotePath=false ls-files --others --exclude-standard -- "$scope") || { echo "prescan: git の一覧を取れない" >&2; exit 2; }
 nl="
@@ -117,19 +117,16 @@ classify() {
   esac
   rel=${dest#"$root"/}
   case $rel in *[[:cntrl:]]*|*\"*|*\\*) skips="$skips$1: path を判定できない$nl"; return 0 ;; esac
-  hit=
   if [ -f "$dest" ]; then
-    hit=$(git ls-files -- ":(literal)$rel" | head -n 1)
-    [ -n "$hit" ] || hit=$(git ls-files --others --exclude-standard -- ":(literal)$rel" | head -n 1)
+    hit=$(git -c core.quotePath=false ls-files -- ":(literal)$rel" | grep -Fx -- "$rel")
   elif [ -d "$dest" ]; then
-    git check-ignore -q --no-index -- "$rel"
-    if [ $? -eq 1 ]; then
-      hit=$(git ls-files -- ":(literal)$rel" | head -n 1)
-      [ -n "$hit" ] || hit=$(git ls-files --others --exclude-standard -- ":(literal)$rel" | head -n 1)
-    fi
+    git check-ignore -q --no-index -- "./$rel"
+    [ $? -eq 1 ] || { skips="$skips$1: 読む対象でない$nl"; return 0; }
+    hit=$(git ls-files -- ":(literal)$rel/" | head -n 1)
   else
     skips="$skips$1: 読めない種類の file$nl"; return 0
   fi
+  [ -n "$hit" ] || hit=$(git ls-files --others --exclude-standard -- ":(literal)$rel" | head -n 1)
   if [ -n "$hit" ]; then reads="$reads$1 -> $rel$nl"; else skips="$skips$1: 読む対象でない$nl"; fi
 }
 for f in $entries; do
@@ -167,10 +164,13 @@ printf "## 読まない\n%s## 指す先で読む\n%s" "$skips" "$reads"
 - 「指す先で読む」の各行は `<symlink の path> -> <repo 相対の指す先>`。監査は symlink を開かず、指す先が監査の範囲の
   中にあるときだけ、その path で通常どおり読みます。directory を指すときも symlink を経由して中を辿らず、範囲も広げません。
 - repo の root と指す先は、どちらも実体の path (`pwd -P` と `realpath`) で比べます。指す先の path の末尾の改行も
-  落とさずに受け取ります。git の一覧との照合は `:(literal)` で行い、環境変数 `GIT_LITERAL_PATHSPECS` と
-  `GIT_ICASE_PATHSPECS` を外してあるので、大文字小文字も区別します。directory を指すときは、index を見ない
+  落とさずに受け取ります。git の一覧との照合は `:(literal)` で行い、pathspec の環境変数 (`GIT_LITERAL_PATHSPECS`・
+  `GIT_GLOB_PATHSPECS`・`GIT_NOGLOB_PATHSPECS`・`GIT_ICASE_PATHSPECS`) を外してあるので、大文字小文字も区別します。
+  tracked の一覧では、通常の file を指すときは一覧の path が指す先と同じときだけ、directory を指すときはその下の
+  path が在るときだけ在ると見ます (index に残った同じ名前の directory や file の entry には一致させない)。その前に、index を見ない
   `git check-ignore --no-index` で、directory そのものが ignore の規則に当たらないことも見ます (index を見ると、中に
-  tracked な file がある directory を ignore と見ない。実測)。git が失敗したときは、一覧に在るとは見ません。
+  tracked な file がある directory を ignore と見ない。実測)。`check-ignore` には `./` を付けた path を渡し、先頭が `:` の
+  名前を pathspec の magic と読ませません。git が失敗したときは、一覧に在るとは見ません。
 - symlink が無いときも、2 つの見出しだけを出して exit 0 で終わります。exit 2 (git 管理外、`realpath` が無い、repository
   を選ぶ git の環境変数がある、一覧を取る git が失敗した) のときは、報告の「対象範囲」に「下調べ 3: 未実施 (理由)」と書き、
   file を開く前に、その path と途中の directory が symlink でないことを `test -L` で見ます。symlink なら開かずに、
