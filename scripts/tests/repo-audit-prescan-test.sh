@@ -57,6 +57,10 @@ printf '# b\n\n[正しい link](a.md)\n' > "$repo/docs/b.md"
 printf '[x](m1.md) [y](m2.md)\n`docs/nothing.md`\n' > "$repo/docs/日本語.md"
 printf '[z](index-only-missing.md)\n' > "$repo/lib/c.md"
 printf '# none\n' > "$repo/docs/none.md"
+# 先頭が : の directory と、: を外した名前の別の directory。
+mkdir -p "$repo/:dd" "$repo/dd"
+printf '# colon\n' > "$repo/:dd/x.md"
+printf '[w](wrong-dir-missing.md)\n' > "$repo/dd/y.md"
 mkdir -p "$repo/docs/deep"
 printf '[d](deep-missing.md)\n' > "$repo/docs/deep/d.md"
 ln -s "$outside/secret.md" "$repo/docs/abs.md"
@@ -66,7 +70,7 @@ git init -q --template="$git_template_dir" "$sub"
 printf '[q](sub-missing.md)\n' > "$sub/s.md"
 git -C "$sub" add s.md
 commit_git_fixture "$sub" sub
-git -C "$repo" add docs lib
+git -C "$repo" add docs lib dd ":(literal):dd"
 git -C "$repo" submodule add -q "$sub" docs/sub
 # 大文字小文字だけが違う docs/A.md を index にだけ置く (作業ツリーに作らないので、大文字小文字を区別しない file system でも置ける)。
 icase_blob=$(printf '[i](icase-missing.md)\n' | git -C "$repo" hash-object -w --stdin)
@@ -101,6 +105,11 @@ run2 docs
 if grep -q 'untracked-missing' "$tmp/out"; then
   fail "prescan 2 read an untracked Markdown file: $(cat "$tmp/out")"
 fi
+
+# --- case 3c: 先頭が : の directory の scope で、: を外した名前の別の directory を見ない ---
+run2 :dd
+printf '%s\n' '## link' '## backtick' > "$tmp/expected2"
+diff "$tmp/expected2" "$tmp/out" > "$tmp/diff" || fail "prescan 2 read another directory for a scope starting with a colon: $(cat "$tmp/diff")"
 
 # --- case 4: tracked な Markdown の symlink (絶対と相対) を辿らず、repo の外の file の link を候補にしない (#989) ---
 run2 docs
@@ -155,7 +164,7 @@ printf '# b\n\n[正しい link](a.md)\n' > "$repo/docs/b.md"
 # ======== 下調べ 3 ========
 r3="$tmp/repo3"
 git init -q --template="$git_template_dir" "$r3"
-mkdir -p "$r3/docs" "$r3/real" "$r3/links" "$r3/build" "$r3/ignored-dir" "$r3/extra" "$r3/swap" "$r3/glob" "$r3/un" "$r3/hidden" "$r3/hfile" "$r3/:colon"
+mkdir -p "$r3/docs" "$r3/real" "$r3/links" "$r3/build" "$r3/ignored-dir" "$r3/extra" "$r3/swap" "$r3/glob" "$r3/un" "$r3/hidden" "$r3/hfile" "$r3/:colon" "$r3/:sc/swap" "$r3/sc"
 printf '.env\nignored-dir/\nbuild/\nglob/a\\[1\\].md\nextra/u\\[x\\].md\nhidden\nlocal.env\nzlink\n/hfile\n:colon\ndswap/*.log\n' > "$r3/.gitignore"
 printf 'a\n' > "$r3/docs/a.md"
 printf 'r\n' > "$r3/real/r.md"
@@ -168,6 +177,8 @@ printf 'h\n' > "$r3/hidden/h.md"
 printf 'hf\n' > "$r3/hfile/h.md"
 printf 'c\n' > "$r3/:colon/keep.txt"
 printf 'd\n' > "$r3/dswap"
+printf 'sc\n' > "$r3/:sc/swap/s.md"
+printf 'sc plain\n' > "$r3/sc/plain.md"
 printf 'jp\n' > "$r3/real/日本.md"
 printf 'magic\n' > "$r3/:(icase)q.md"
 printf 'nl\n' > "$r3/real/a${nl}b.md"
@@ -210,7 +221,7 @@ ln -s ../dswap "$r3/links/dswap"
 ln -s ../real/日本.md "$r3/links/to-jp"
 ln -s "../:(icase)q.md" "$r3/links/magic"
 ln -s "../:(icase)u.md" "$r3/links/magic-u"
-git -C "$r3" add .gitignore docs real swap glob links "w*" wlink "z*" dswap ":(literal):(icase)q.md"
+git -C "$r3" add .gitignore docs real swap glob links "w*" wlink "z*" dswap ":(literal):(icase)q.md" ":(literal):sc" sc
 git -C "$r3" add -f build/keep.txt hidden/h.md hfile/h.md ":(literal):colon/keep.txt"
 # 大文字小文字だけが違う real/LOCAL.ENV を index にだけ置く。ignore された real/local.env を指す link の照合に使う。
 icase_blob=$(printf 'tracked\n' | git -C "$r3" hash-object -w --stdin)
@@ -241,6 +252,8 @@ ln -s ../outside/secret.md "$r3/zlink"
 mv "$r3/hfile" "$tmp/hfile.moved"
 printf 'ignored file\n' > "$r3/hfile"
 # tracked な file (dswap) を、ignore された file だけを持つ directory に置き換える。
+mv "$r3/:sc/swap" "$tmp/sc-swap.moved"
+ln -s "$outside/dir" "$r3/:sc/swap"
 rm "$r3/dswap"
 mkdir "$r3/dswap"
 printf 'log\n' > "$r3/dswap/x.log"
@@ -278,6 +291,7 @@ printf '%s\n' \
   'un/out: repo の外' \
   'swap: repo の外' \
   'hidden: repo の外' \
+  ':sc/swap: repo の外' \
   'links/build-dir: 読む対象でない' \
   'links/hfile: 読む対象でない' \
   'links/colon: 読む対象でない' \
@@ -325,6 +339,9 @@ if grep -qF "$outside" "$tmp/out" || grep -qF "$outside_real" "$tmp/out" || grep
 fi
 
 # --- case 12: scope の下だけを見る。symlink が無い scope は見出しだけ。file の scope でも途中の symlink を出す ---
+run3 :sc
+printf '%s\n' '## 読まない' ':sc/swap: repo の外' '## 指す先で読む' > "$tmp/expected3"
+diff "$tmp/expected3" "$tmp/out" > "$tmp/diff" || fail "prescan 3 missed a symlink under a scope starting with a colon: $(cat "$tmp/diff")"
 run3 swap/s.md
 printf '%s\n' '## 読まない' 'swap: repo の外' '## 指す先で読む' > "$tmp/expected3"
 diff "$tmp/expected3" "$tmp/out" > "$tmp/diff" || fail "prescan 3 missed a replaced parent directory for a file scope: $(cat "$tmp/diff")"

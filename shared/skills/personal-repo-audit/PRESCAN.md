@@ -47,6 +47,7 @@ sh -c '
 top=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "prescan: git 管理外" >&2; exit 2; }
 cd "$top" || exit 2
 scope=$1
+case $scope in :*) scope=./$scope ;; esac
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 if [ -d "$scope" ]; then spec=$scope/*.md; else spec=$scope; fi
 echo "## link"
@@ -68,7 +69,8 @@ done
 ```
 
 - scope は、directory ならその下の Markdown を、file ならその file だけを見ます (#419)。以前は directory だけを
-  想定していて、file を渡すと対象が 0 件になり、候補が無いように見えました。
+  想定していて、file を渡すと対象が 0 件になり、候補が無いように見えました。先頭が `:` の scope は `./` を付けて渡し、
+  pathspec の magic と読ませません (下調べ 3 も同じ)。
 - 読むのは tracked な file の index の内容 (`git grep --cached`) です。symlink の entry は読まず、作業ツリーの file も
   開きません (#989)。以前は作業ツリーの file を `grep` で開いていたので、symlink と、symlink に置き換わった directory
   の下の file を辿り、repo の外の file に書かれた link から候補を出していました。index と作業ツリーが違う file
@@ -97,6 +99,7 @@ root=$(pwd -P) || exit 2
 command -v realpath >/dev/null 2>&1 || { echo "prescan: realpath が無い" >&2; exit 2; }
 unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
 scope=$1
+case $scope in :*) scope=./$scope ;; esac
 entries=$(git -c core.quotePath=false ls-files -- "$scope" && git -c core.quotePath=false ls-files --others --exclude-standard -- "$scope") || { echo "prescan: git の一覧を取れない" >&2; exit 2; }
 nl="
 "
@@ -148,7 +151,7 @@ printf "## 読まない\n%s## 指す先で読む\n%s" "$skips" "$reads"
 - 見るのは、scope の下の tracked な entry と、ignore されていない untracked な entry です (`SKILL.md` 手順 1 で読む範囲)。
   symlink の指す先は `realpath` で解決するだけで、開きません (#989)。entry の途中の directory が symlink なら、その
   directory を symlink として出し、下の entry は見ません。tracked な directory が作業ツリーで symlink に置き換わったときも、
-  ignore されていても、scope が file でも、この形で出ます。
+  ignore されていても、scope が file でも、この形で出ます。先頭が `:` の scope は `./` を付けて git に渡します。
 - 「読まない」の各行は `<symlink の path>: <理由>`。理由は次の 6 つです。監査はこの path と、その下の path を開かず、報告の
   「対象範囲」の「見ていない範囲」に、この行の path と理由だけを書きます (指す先の path は書かない。repo の外の path は
   local の path でありうるため)。
