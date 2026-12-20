@@ -139,5 +139,5 @@ brief には、`CODEX-LAUNCH.md` の brief の制約 (read-only、subagent な�
 - wave の単位を `refuted` に進めるのは、その batch のすべての起動を回収した後 (上の「結果の取り込み」の
   単位に戻す処理は、起動ごとではなく batch ごとに行う)。照合の後に新しく残った所見が 0 件の wave は、batch を起動せずに
   `refuted` に進める。
-- batch の起動の前と、すべての起動を回収した後に、検証役の各 window の使った割合を読んで残す
+- batch の起動の前と、すべての起動を回収した後に、検証役の各 window の使った割合と reset の時刻を読んで残す
   (`BUDGET.md` の「使い切りのモード」の 1 件あたりの反証の消費に使う)。
