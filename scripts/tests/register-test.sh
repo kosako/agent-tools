@@ -477,4 +477,22 @@ ruby -r"$script_dir/../lib/register" -e '
 ' "$tmp/reuse" > "$tmp/r-reuse" 2> "$tmp/r-reuse.err" \
   || fail "register must reuse the gate results: $(cat "$tmp/r-reuse" "$tmp/r-reuse.err")"
 
+# --- #998 の E32: 低 risk の directory skill に git の無視する file があれば、register は exit 1 で、既存の catalog を変えない ---
+# fixture の root は git init した独立の repo で、git は親の GIT_ の変数と user の設定を読まない。
+isolate_git_fixture_env "$tmp/gi-env"
+gr="$tmp/gi-register"
+init_git_skill_repo "$gr"
+printf '*.log\n' > "$gr/.gitignore"
+"$register" --root "$gr" > "$tmp/out-gr0" 2>&1 || fail "E32: the clean register should pass: $(cat "$tmp/out-gr0")"
+[ "$(jget "$gr/generated/catalog.json" assets 0 registration)" = '"registered"' ] \
+  || fail "E32: the clean skill should be registered: $(cat "$gr/generated/catalog.json")"
+cp "$gr/generated/catalog.json" "$tmp/gr-catalog-before"
+echo log > "$gr/shared/skills/personal-demo/debug.log"
+rc=0
+"$register" --root "$gr" > "$tmp/out-gr" 2>&1 || rc=$?
+[ "$rc" -eq 1 ] || fail "E32: register must exit 1 on an ignored file, got $rc: $(cat "$tmp/out-gr")"
+grep -qF "shared/skills/personal-demo/asset.yml: directory skill must not contain a file ignored by git (shared/skills/personal-demo/debug.log)" \
+  "$tmp/out-gr" || fail "E32: missing the ignored file error: $(cat "$tmp/out-gr")"
+cmp -s "$tmp/gr-catalog-before" "$gr/generated/catalog.json" || fail "E32: the catalog must not change"
+
 echo "ok: register self-test passed"

@@ -261,5 +261,46 @@ padding_lines() {
   done
 }
 
+# git の fixture を作る suite の準備 (#998)。親から継承した GIT_ で始まる環境変数を外し (#987 の形。一覧は Ruby の
+# ENV.keys から 1 つの command で読み、失敗したら最初の git より前に終わる)、global の設定を <dir>/gitconfig (既定の branch、
+# hook と署名を無効にし、global な ignore を読まない) に、system の設定は読まないようにする。git init の template には
+# 空の <dir>/git-template を使う (init_git_skill_repo)。suite は source の後、最初の git より前に呼ぶ。
+# 使い方: isolate_git_fixture_env <dir>
+isolate_git_fixture_env() {
+  igfe_vars=$(ruby -e 'puts ENV.keys.grep(/\AGIT_[A-Za-z0-9_]*\z/)') || fail "GIT_ で始まる環境変数の一覧を作れない"
+  for igfe_var in $igfe_vars; do
+    unset "$igfe_var"
+  done
+  mkdir -p "$1/git-template"
+  GIT_CONFIG_NOSYSTEM=1
+  GIT_CONFIG_GLOBAL="$1/gitconfig"
+  export GIT_CONFIG_NOSYSTEM GIT_CONFIG_GLOBAL
+  : > "$GIT_CONFIG_GLOBAL"
+  git config --file "$GIT_CONFIG_GLOBAL" init.defaultBranch main
+  git config --file "$GIT_CONFIG_GLOBAL" core.hooksPath /dev/null
+  git config --file "$GIT_CONFIG_GLOBAL" core.excludesFile /dev/null
+  git config --file "$GIT_CONFIG_GLOBAL" commit.gpgsign false
+  git_template_dir="$1/git-template"
+}
+
+# <root> を独立の git repo にし (空の template で git init)、directory skill shared/skills/personal-demo (SKILL.md と
+# asset.yml、claude-code に配る低 risk の skill) を置く。何も add しない (#998)。isolate_git_fixture_env の後に使う。
+# 使い方: init_git_skill_repo <root>
+init_git_skill_repo() {
+  mkdir -p "$1/shared/skills/personal-demo"
+  git init -q --template="$git_template_dir" "$1"
+  printf '# demo skill\n' > "$1/shared/skills/personal-demo/SKILL.md"
+  write_asset_manifest "$1/shared/skills/personal-demo/asset.yml" \
+    personal-demo skill personal shared/skills/personal-demo directory claude-code
+}
+
+# <repo> の index を commit する。author と committer は env で渡す (#998)。
+# 使い方: commit_git_fixture <repo> <message>
+commit_git_fixture() {
+  env GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com \
+    GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com \
+    git -C "$1" commit -q -m "$2"
+}
+
 # repo root (scripts/tests/ の 2 つ上)。実 repo を対象にする case が使う。
 repo_root=$(CDPATH= cd -- "$script_dir/../.." && pwd)

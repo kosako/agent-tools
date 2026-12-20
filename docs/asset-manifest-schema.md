@@ -57,6 +57,26 @@ directory 形式の配置ルールと、両 source 形式に共通する frontma
   socket / device 等) が含まれると **fail-closed** で拒否する。build の `cp_r` / build_id 計算が
   symlink を辿り `shared/` の外の内容を generated/ へ脱出させうるため、check-manifests が
   error にして gate を止める。
+- directory skill の配る範囲に **git が無視する entry** (未追跡で、ignore の規則に当たる file と directory) があると
+  **fail-closed** で拒否する (#998)。build の copy と build_id は git を見ずに source の dir を写すので、`.DS_Store` や
+  `*.log` を置いたまま build すると、clean な checkout と違う配布物と build_id になる。黙って除かずに止め、置いた file に
+  気づけるようにする。
+  - 配る範囲は copy と build_id と同じで、top-level の `asset.yml` と予約の名前 (`evals`) は種類によらず見ない。深い
+    `references/evals/` や `references/asset.yml` は配るので見る。
+  - tracked な file と、未追跡で無視されない file (開発中の新しい file) は今どおり配る。`git add -f` で足した file も
+    tracked に数える。無視の規則は git のまま数え、`.gitignore` の階層と否定の規則、`.git/info/exclude`、`core.excludesFile`
+    (global な ignore) を含む。
+  - 無視される directory は 1 行で出し、中の entry は出さない。tracked な file を中に持つ directory は、中の未追跡の
+    entry を 1 つずつ見る。UTF-8 として読めない名前と制御文字を含む名前は、`String#dump` の形で出す。
+  - 検査するのは、root の直下に `.git` (file でも directory でもよい) があるときだけ。無いとき (git の外の root や
+    test の fixture) は git を起動せずに飛ばす。`.git` があるのに git を起動できない、`git rev-parse --show-toplevel`
+    が失敗する、toplevel が root と違うときは、判定できないとして止める。`git ls-files` が失敗する、走査の途中で
+    directory を読めない、`git check-ignore` の結果が読めないときも同じ。
+  - git の子 process の環境からは、`GIT_` で始まる変数 (hook が渡す `GIT_DIR` や `GIT_INDEX_FILE` など) を外し、
+    `GIT_CONFIG_GLOBAL`・`GIT_CONFIG_SYSTEM`・`GIT_CONFIG_NOSYSTEM` だけを残す。tracked かどうかは root の通常の index で
+    決める。
+  - status と doctor も manifest の検査を走らせるので、無視される entry を置いている間は `manifest_validation` が
+    `fail` になり、doctor は exit 1 で終わる。
 - **directory skill は `SKILL.md` を entrypoint として必須**にする (#187 M-01)。build は
   directory skill の `SKILL.md` を無改変でコピーする (単一ファイル skill も source を無改変で配り、
   frontmatter を生成しない。#376) ため、無いと entrypoint 欠落の inert skill が配布される。

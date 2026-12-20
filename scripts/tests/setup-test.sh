@@ -162,4 +162,27 @@ grep -qxF "人が書いた行。" "$tmp/i-claude/CLAUDE.md" || fail "setup --app
 head -1 "$tmp/i-codex/AGENTS.md" | grep -q "target=codex" || fail "the codex owned file has no marker"
 grep -qF "setup-test の instruction の本文。" "$tmp/i-codex/AGENTS.md" || fail "the codex owned file has no body"
 
+# --- case 6: #998 の E33。directory skill に git の無視する file があれば、setup は build で exit 1 になり、register・connect・
+# sync に進まない。fixture の root は git init した独立の repo で、git は親の GIT_ の変数と user の設定を読まない ---
+isolate_git_fixture_env "$tmpbase/gi-env"
+groot="$tmp/gi-setup"
+init_git_skill_repo "$groot"
+printf '*.log\n' > "$groot/.gitignore"
+echo log > "$groot/shared/skills/personal-demo/debug.log"
+mkdir -p "$tmp/g-codex" "$tmp/g-claude" "$tmp/g-opencode"
+rc=0
+out=$("$setup" --apply --root "$groot" --codex-home "$tmp/g-codex" --claude-home "$tmp/g-claude" \
+  --opencode-home "$tmp/g-opencode" 2>&1) || rc=$?
+[ "$rc" -eq 1 ] || fail "E33: setup must exit 1 on an ignored file, got $rc: $out"
+echo "$out" | grep -q "==> build" || fail "E33: setup should run build: $out"
+echo "$out" | grep -qF "shared/skills/personal-demo/asset.yml: directory skill must not contain a file ignored by git" \
+  || fail "E33: missing the ignored file error: $out"
+for step in register connect sync; do
+  echo "$out" | grep -q "==> $step" && fail "E33: setup must stop before $step: $out"
+done
+[ ! -e "$groot/generated" ] || fail "E33: nothing should be generated"
+for home in "$tmp/g-codex" "$tmp/g-claude" "$tmp/g-opencode"; do
+  [ -z "$(ls -A "$home")" ] || fail "E33: the tool home must stay empty: $home"
+done
+
 echo "ok: setup-test passed"

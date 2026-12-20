@@ -6,6 +6,7 @@
 #
 # 外部依存ゼロ、network access なしで実行できること。
 
+require "open3"
 require "yaml"
 
 require_relative "yaml_util"
@@ -60,6 +61,10 @@ module CheckManifests
   SKILL_TARGET_METADATA_DIRS = %w[agents].freeze
   # JavaScript の whitespace / trim と同じ集合。Ruby の [:space:] は U+0085 等で異なる。
   CLAUDE_DYNAMIC_SPACE = /[\t\n\v\f\r \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]/.freeze
+  # git の無視する entry の検査 (#998) で、git の子 process に残す環境変数。GIT_ で始まるほかの変数 (hook が渡す
+  # GIT_DIR・GIT_INDEX_FILE、GIT_LITERAL_PATHSPECS、GIT_CONFIG_COUNT など) は外し、root と root の通常の index で
+  # 判定する。user や test が選んだ設定の置き場だけを残す。
+  GIT_KEPT_ENV = %w[GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM].freeze
 
   class Runner
     def initialize(root)
@@ -552,6 +557,172 @@ module CheckManifests
       unless File.file?(skill_md)
         error(path, "directory skill must contain a SKILL.md entrypoint")
       end
+
+      check_git_ignored_entries(path, source)
+    end
+
+    # directory skill の配る範囲 (copy と build_id が見る範囲) に、git が無視する entry を置かせない (#998)。copy と
+    # build_id は git を見ずに source の dir を写すので、無視される file (.DS_Store や *.log) を置いたまま build すると、
+    # clean な checkout とは違う配布物と build_id ができる。黙って除かずに止め、置いた file に気づけるようにする。
+    # tracked な file と、未追跡で無視されない file (開発中の新しい file) は今どおり配る。root の直下に .git が無い
+    # (git の外の root や fixture) ときは git を起動せずに飛ばし、.git があるのに判定できないときは止める。
+    # 上の既存の検査 (symlink・特殊 file・実行ビット・scripts/) は、この検査が中へ進まない dir でも省かない。
+    def check_git_ignored_entries(path, source)
+      failure = git_root_failure
+      return if failure == :outside
+
+      found, failure = failure ? [nil, failure] : git_ignored_entries(source.path.chomp("/").b)
+      if failure
+        error(path, "could not check git ignore rules for #{source.path} (#{failure})")
+        return
+      end
+      found.each do |rel, type|
+        error(path, "directory skill must not contain #{type == :directory ? 'a directory' : 'a file'} ignored by git " \
+                    "(#{display_path(rel)}); remove it or stop ignoring it, it would be distributed")
+      end
+    end
+
+    # source の dir (root からの相対、binary) の下で git が無視する entry を、[[相対 path, :file か :directory], ...] で
+    # 返す。無視される dir の中の entry は、その dir の 1 つにまとめる。判定できないときは [nil, 理由]。
+    def git_ignored_entries(dir_rel)
+      tracked, failure = git_tracked_paths(dir_rel)
+      return [nil, failure] if failure
+
+      candidates, failure = git_ignore_candidates(dir_rel, tracked)
+      return [nil, failure] if failure
+      return [[], nil] if candidates.empty?
+
+      ignored, failure = git_ignored_paths(candidates.map(&:first))
+      return [nil, failure] if failure
+
+      [candidates.select { |rel, _type| ignored.key?(rel) && !git_ignored_ancestor?(rel, ignored) }, nil]
+    end
+
+    # root が git の work tree の toplevel かを、Runner ごとに 1 回だけ調べる。:outside (root の直下に .git が無い)、
+    # nil (toplevel)、判定できない理由の文字列のどれかを返す。toplevel と root は path の文字列でなく、stat の device と
+    # inode で比べる (linked worktree、symlink を挟んだ相対の --root、大文字小文字を区別しない file system で、同じ場所を
+    # 別と見ないため)。
+    def git_root_failure
+      return @git_root_failure if defined?(@git_root_failure)
+
+      @git_root_failure = find_git_root_failure
+    end
+
+    def find_git_root_failure
+      dot_git = File.join(@root, ".git")
+      # .git は file (linked worktree) でも directory でもよい。壊れた symlink も「ある」と数え、判定できないとして止める。
+      return :outside unless File.exist?(dot_git) || File.symlink?(dot_git)
+
+      out, _code, failure = run_git("rev-parse --show-toplevel", ["-C", @root, "rev-parse", "--show-toplevel"])
+      return failure if failure
+
+      toplevel = out.delete_suffix("\n")
+      return "git rev-parse --show-toplevel printed no path" if toplevel.empty?
+
+      top = File.stat(toplevel)
+      root = File.stat(@root)
+      return nil if top.dev == root.dev && top.ino == root.ino
+
+      "the git toplevel #{display_path(toplevel)} is not the root"
+    rescue SystemCallError => e
+      "could not stat the git toplevel or the root (#{e.class.name})"
+    end
+
+    # source の dir の下の tracked な path (root からの相対、binary) を集合 (Hash) で返す。名前は glob として読ませず
+    # (--literal-pathspecs)、元の byte 列のまま完全一致で照合する。
+    def git_tracked_paths(dir_rel)
+      out, _code, failure = run_git("ls-files", ["--literal-pathspecs", "-C", @root, "ls-files", "-z", "--", dir_rel])
+      return [nil, failure] if failure
+      return [nil, "git ls-files printed malformed output"] unless out.empty? || out.end_with?("\0".b)
+
+      [out.split("\0".b).each_with_object({}) { |rel, set| set[rel] = true }, nil]
+    end
+
+    # git に判定させる entry を、copy と build_id が見る範囲から集める。[root からの相対 path (binary), :file か :directory]
+    # の配列を、走査の順 (名前の byte 順) で返す。top-level の asset.yml と予約の名前 (evals) は、種類によらず先頭の名前で
+    # 除く (copy と build_id に合わせる)。tracked な file と、tracked な file を中に持つ dir は渡さずに中へ進み、中の未追跡の
+    # entry を 1 つずつ判定させる。symlink と特殊 file は辿らずに飛ばす (check_directory_no_symlinks が拒む)。
+    def git_ignore_candidates(dir_rel, tracked)
+      tracked_dirs = {}
+      tracked.each_key do |rel|
+        parent = rel
+        while (slash = parent.rindex("/".b)) && slash > dir_rel.bytesize
+          parent = parent.byteslice(0, slash)
+          tracked_dirs[parent] = true
+        end
+      end
+      candidates = []
+      collect_git_ignore_candidates(dir_rel, true, tracked, tracked_dirs, candidates)
+      [candidates, nil]
+    rescue SystemCallError => e
+      [nil, "could not read the source directory (#{e.class.name})"]
+    end
+
+    def collect_git_ignore_candidates(rel, top, tracked, tracked_dirs, candidates)
+      root = @root.b
+      Dir.children(File.join(root, rel)).map(&:b).sort.each do |name|
+        next if top && (name == "asset.yml".b || ArtifactTargets::SKILL_NON_DEPLOY_DIRS.any? { |dir| name == dir.b })
+
+        child = rel + "/".b + name
+        stat = File.lstat(File.join(root, child))
+        if stat.directory?
+          candidates << [child, :directory] unless tracked.key?(child) || tracked_dirs.key?(child)
+          collect_git_ignore_candidates(child, false, tracked, tracked_dirs, candidates)
+        elsif stat.file?
+          candidates << [child, :file] unless tracked.key?(child)
+        end
+      end
+    end
+
+    # 未追跡の entry を git check-ignore --no-index に渡し、ignore の規則に当たる path の集合 (Hash) を返す。index を見ない
+    # ので、名前の ? や * を tracked な path との照合に使わない。dir は末尾の / を付けずに渡す (foo/* と !foo/keep.txt の
+    # 組で、foo を無視されたと見ないため)。exit が 0 (当たりあり) と 1 (当たりなし) の約束に合わない、出力が渡した entry
+    # だけの NUL 区切りの列でないときは、途中までの結果を捨てて判定できないとする。
+    def git_ignored_paths(paths)
+      out, code, failure = run_git("check-ignore", ["-C", @root, "check-ignore", "--no-index", "-z", "--stdin"],
+                                   stdin_data: paths.map { |rel| rel + "\0".b }.join, ok_codes: [0, 1])
+      return [nil, failure] if failure
+
+      sent = paths.each_with_object({}) { |rel, set| set[rel] = true }
+      names = out.split("\0".b)
+      well_formed = (out.empty? || out.end_with?("\0".b)) && names.all? { |rel| sent.key?(rel) } &&
+                    (code.zero? ? !names.empty? : names.empty?)
+      return [nil, "git check-ignore printed malformed output (exit #{code})"] unless well_formed
+
+      [names.each_with_object({}) { |rel, set| set[rel] = true }, nil]
+    end
+
+    def git_ignored_ancestor?(rel, ignored)
+      parent = rel
+      while (slash = parent.rindex("/".b))
+        parent = parent.byteslice(0, slash)
+        return true if ignored.key?(parent)
+      end
+      false
+    end
+
+    # git を argv の配列で起動し (shell を通さない)、[stdout (binary), exit code, nil] か [nil, nil, 判定できない理由] を
+    # 返す。子 process の環境からは GIT_KEPT_ENV 以外の GIT_ で始まる変数を外す。stderr は 1 行の契約に収まらないので
+    # 出さない。
+    def run_git(label, args, stdin_data: "", ok_codes: [0])
+      env = ENV.keys.grep(/\AGIT_/).reject { |key| GIT_KEPT_ENV.include?(key) }.map { |key| [key, nil] }.to_h
+      out, _err, status = Open3.capture3(env, "git", *args, stdin_data: stdin_data, binmode: true)
+      return [nil, nil, "git #{label} was terminated by signal #{status.termsig}"] if status.signaled?
+      return [nil, nil, "git #{label} did not exit normally"] unless status.exited?
+      return [nil, nil, "git #{label} exited #{status.exitstatus}"] unless ok_codes.include?(status.exitstatus)
+
+      [out, status.exitstatus, nil]
+    rescue SystemCallError => e
+      [nil, nil, "git could not be started (#{e.class.name})"]
+    end
+
+    # 名前は元の byte 列で照合し、表示だけを変える。UTF-8 として読めない名前と、制御文字 (改行など) を含む名前は
+    # String#dump の形にして 1 行に収め、表示の変換で落ちないようにする。
+    def display_path(bytes)
+      text = bytes.dup.force_encoding(Encoding::UTF_8)
+      return text if text.valid_encoding? && !text.match?(/[[:cntrl:]]/)
+
+      text.dump
     end
 
     # plugin artifact になる asset の source を検証する。validate_source が error 無しで通した source (clean) だけを受け取り、

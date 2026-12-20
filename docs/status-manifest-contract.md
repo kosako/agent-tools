@@ -84,7 +84,8 @@ dotfiles 側の実装は含めません。
 - `assets.manifest_errors`: manifest validation error の数。
 - `checks.*`: 各 check の最新結果。`manifest_validation` は `pass` / `fail`、
   `prompt_injection_static` は `pass` / `human_review` / `fail`。`not_run` は予約値で、現行の status は
-  出さない (status は毎回両方の check を実行する)。
+  出さない (status は毎回両方の check を実行する)。directory skill の配る範囲に git が無視する entry を置いている間も、
+  check-manifests と同じ error で `manifest_validation` が `fail` になる ([skill source の制約](asset-manifest-schema.md#skill-source-の制約)、#998)。
 - `generated.total`: 生成済み artifact の数。
 - `generated.stale`: source より古い artifact の数。
 - `register.*`: [catalog](register-catalog.md) の summary。target-artifact 単位の
