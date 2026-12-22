@@ -173,7 +173,7 @@ rm -f "$tmp/irepo/shared/instructions/personal-ops.md"
 # --- case 13: script の generated も generated.total に数え、sync_target を報告する ---
 mkdir -p "$tmp/screpo/shared/scripts" "$tmp/sccodex" "$tmp/scclaude"
 printf '#!/bin/sh\necho hi\n' > "$tmp/screpo/shared/scripts/personal-wrap.sh"
-# script kind は human review 必須 (#147) + 承認は内容に紐づく (#148)。
+# script kind は承認が要る (#147) + 承認は内容に紐づく (#148)。
 write_approved_script_manifest "$tmp/screpo" shared/scripts/personal-wrap.sh \
   personal-wrap personal claude-code
 "$build" --root "$tmp/screpo" --quiet > /dev/null

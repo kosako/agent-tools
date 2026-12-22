@@ -10,9 +10,8 @@ risk:
   # 呼び出し側が渡した command を起動して、その process group の memory と時間を測るだけ。report は呼び出し側が
   # 渡した path に件数と数値だけを書き、command の出力・引数・環境変数は記録しない。
   privacy: low
-# script kind は実行コード配布のため常に human review 必須 (#147)。承認は内容と配布形態に紐づく
-# (#148, #184)。本 script の review block は #466 の PR で author≠reviewer レビューののち、人が
-# approved_build_id を入れる。それまで register は human_review_required とし sync は配備しない。
+# script kind は実行コード配布のため、risk によらず承認が要る (#147)。承認は内容と配布形態に紐づく
+# (#148, #184)。承認の根拠は docs/register-catalog.md の「承認の意味と根拠」。
 review:
   human_review: approved
   approved_build_id: sha256:9813be93f60789fd9178ba0ae80ffaaf0085d8f30e6e683eca8694199bcd064c

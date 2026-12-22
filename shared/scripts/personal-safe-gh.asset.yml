@@ -8,7 +8,7 @@ targets:
 risk:
   prompt_injection: low
   privacy: low
-# script kind は実行コード配布のため常に human review 必須 (#147)。
+# script kind は実行コード配布のため、risk によらず承認が要る (#147)。
 # 本 script は PR #135 / #141 / #156 / #160 (+ usage 文言の #176 M-05 是正、
 # review 経路拡張 pr review-comments/reviews の #189(3)) で author≠reviewer
 # レビュー済み・承認。今回の説明訂正・再レビュー・承認 hash 更新は PR #243。

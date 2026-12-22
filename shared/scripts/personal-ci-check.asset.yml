@@ -8,7 +8,7 @@ targets:
 risk:
   prompt_injection: low
   privacy: low
-# script kind は実行コード配布のため常に human review 必須 (#147)。
+# script kind は実行コード配布のため、risk によらず承認が要る (#147)。
 # 本 script は #541 の 1 番目の PR (workflow の file の静的な検査) で author≠reviewer レビューのうえ承認し、3 番目の
 # PR (--since の run の記録の点検) で再レビューする。
 # 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして

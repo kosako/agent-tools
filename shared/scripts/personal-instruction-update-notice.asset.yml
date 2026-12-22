@@ -9,7 +9,7 @@ risk:
   # 実行時に、配備済みの instruction の節の名前と hash を、session ごとの file としてユーザーの state dir に書く。
   # 本文は書かず、local の断片は中の見出しも書かない (1 つの節の hash だけ)。
   privacy: low
-# script kind は実行コード配布のため常に human review 必須 (#147)。
+# script kind は実行コード配布のため、risk によらず承認が要る (#147)。
 # 本 script は #688 の 1 本目の PR で author≠reviewer レビューのうえ承認する。
 # 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。

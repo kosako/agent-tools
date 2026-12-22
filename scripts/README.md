@@ -468,8 +468,8 @@ usage: register.sh [--root DIR] [--quiet]
   どの asset にも属さない file の medium finding / catalog の経路の symlink / catalog.json が regular
   file でない) / 2 (usage の誤り)。
   unsupported は exit code に影響しない。
-- resolve 後の artifact_kind が `script` / `plugin` の asset は、risk / finding によらず常に human
-  review 必須 (`Register::Runner#review_needed?`。実行コードの配布)。catalog_version は 4 のまま
+- resolve 後の artifact_kind が `script` / `plugin` の asset は、risk / finding によらず承認が
+  要る (`Register::Runner#review_needed?`。実行コードの配布)。catalog_version は 4 のまま
   ([Register / Catalog](../docs/register-catalog.md))。
 - 書き込みは `generated/catalog.json` のみ。
 - self-test: `tests/register-test.sh`
@@ -495,7 +495,7 @@ kind / tool の知識は `lib/artifact_targets.rb` に集約されているが (
    marker 戦略は [Status / Manifest Contract](../docs/status-manifest-contract.md)
    (directory = 直下 marker / 単一ファイル = sidecar / 本文コメント) に従う。本文コメント marker
    なら `lib/<kind>_marker.rb` を分けて作り、既存 marker と相互に拒否させる。
-4. `lib/register.rb`: 実行コードの配布形態なら `review_needed?` に足して常に human review 必須にする。
+4. `lib/register.rb`: 実行コードの配布形態なら `review_needed?` に足して、risk によらず承認を要求する。
    entry の key の順は変えない。
 5. `lib/sync.rb`: `plan_<kind>` の実装 (所有 / stale / symlink 防御を既存 kind と
    対称に)、`apply` / `delete_target` の分岐、`prune_plans` の kind 別の走査。

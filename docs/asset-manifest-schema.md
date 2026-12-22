@@ -363,8 +363,8 @@ asset の種類を表す意味ラベルです。**用途に応じて選びます
 | `prompt` | 定型のプロンプト断片やテンプレート的な指示。 | `skill` (skill として配置) |
 | `workflow` | 複数ステップの再利用可能な作業手順。 | `skill` |
 | `instruction` | 常時読まれる運用ルール。tool 別の `CLAUDE.md` / `AGENTS.md` として生成。詳細は [Instruction Artifact Kind](instruction-artifact-kind.md)。 | `instruction` |
-| `script` | tool home に配る実行可能な script body (hook / wrapper 等)。単一ファイルのみ。常に human review 必須 ([Register / Catalog](register-catalog.md))。 | `script` |
-| `plugin` | OpenCode の process の中で動く plugin (ESM の単一 `.js`)。target は `opencode` のみ。常に human review 必須 ([Register / Catalog](register-catalog.md))。 | `plugin` |
+| `script` | tool home に配る実行可能な script body (hook / wrapper 等)。単一ファイルのみ。risk によらず承認が要る ([Register / Catalog](register-catalog.md))。 | `script` |
+| `plugin` | OpenCode の process の中で動く plugin (ESM の単一 `.js`)。target は `opencode` のみ。risk によらず承認が要る ([Register / Catalog](register-catalog.md))。 | `plugin` |
 | `agent` | サブエージェント定義。**現状は配備未対応** (各 tool の agent 形式へのマッピングが未設計)。register では `unsupported` になる。 | 未対応 |
 
 補足:
@@ -494,7 +494,8 @@ planning tool の情報を含めません。
 
 ### `review`
 
-人間が宣言する review 状態です。
+変更の作者が PR で宣言する承認の状態です。何を根拠に承認してよいかは、[register-catalog.md](register-catalog.md) の
+「承認の意味と根拠」が正本です。
 
 allowed values:
 
@@ -506,13 +507,13 @@ allowed values:
 
 `human_review` の値ごとの効果 (詳細は [register-catalog.md](register-catalog.md)):
 
-- `approved`: human review が要る asset (medium finding がある・宣言 risk に `medium` / `unknown` がある・
+- `approved`: 承認が要る asset (medium finding がある・宣言 risk に `medium` / `unknown` がある・
   script / plugin artifact に解決される) を、下記の承認 identity が一致する target だけ `registered` にする。
 - `pending` / `not_needed`: register 上の効果は無い (情報だけ)。`not_needed` は承認の代わりにならず、
-  human review が要る asset は `human_review_required` のまま。
+  承認が要る asset は `human_review_required` のまま。
 - `rejected`: build / register を止める致命 gate。asset を直すか消すまで fail する。
 
-`human_review` は人間が宣言する値で、register が medium finding の解決に参照します。
+`human_review` は、register が承認の有無を決めるのに参照します。
 承認 identity は **(内容, 配布形態) の対** です (#148, #184): `approved_build_id`
 (承認時点の build_id) が現在の build_id と一致し、**かつ** `approved_artifact_kind` が
 その target の解決済み artifact_kind と一致するときだけ効きます。内容が同じでも kind を
