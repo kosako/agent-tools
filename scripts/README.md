@@ -68,7 +68,7 @@ usage: setup.sh [--apply] [--root DIR] [--codex-home DIR] [--claude-home DIR] [-
   build / register は dry-run でも `generated/` と catalog を更新する)。`--apply` を
   付けたときだけ connect / sync に `--apply` を渡す。
 - build の gate fail / connect・sync の conflict では停止する。register の exit 3
-  (有効な承認が無い entry がある)は非致命として継続し、note を出す(sync は registered のものだけ配置)。
+  (承認が要るのに有効な承認が無い entry がある)は非致命として継続し、note を出す(sync は registered のものだけ配置)。
 - 引数は各 sub-script へ forward する(`--root` / `--quiet` は全段、`--codex-home` /
   `--claude-home` は connect / sync、`--opencode-home` は sync だけ。connect は instruction を
   配らない opencode を扱わないので渡さない)。

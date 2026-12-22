@@ -71,7 +71,7 @@ echo "==> build"
 run build.sh 0 0 0 --prune
 
 echo "==> register"
-# register は human_review 待ちがあると exit 3 を返す。これは致命ではない
+# register は、承認が要るのに有効な承認が無い entry があると exit 3 を返す。これは致命ではない
 # (catalog は書かれ、sync は registered のものだけ配置する) ので継続する。
 # build の gate fail (1) や他の異常はそのまま伝播させる。
 register_rc=0

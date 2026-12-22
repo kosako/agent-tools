@@ -43,9 +43,9 @@ shared/<category>/personal-*        ← source asset + manifest (sidecar .asset.
 ```
 
 実行は手動。典型的には `setup.sh` で build → register → connect → sync を通す
-(dry-run で確認 → `setup.sh --apply`)。setup は register の exit 3 (有効な承認が無い entry がある) を
-致命にせず先へ進む。個別に `build.sh && register.sh && sync.sh` と繋ぐと、有効な承認の無い entry が 1 つでも
-あれば sync に進まない。個別に回して instruction を初めて配るときは sync の前に
+(dry-run で確認 → `setup.sh --apply`)。setup は register の exit 3 (`human_review_required` の entry がある。承認が要るのに
+有効な承認が無いもの) を致命にせず先へ進む。個別に `build.sh && register.sh && sync.sh` と繋ぐと、
+`human_review_required` の entry が 1 つでもあれば sync に進まない。個別に回して instruction を初めて配るときは sync の前に
 `connect.sh --apply` で所有を確立する(冪等・初回のみ)。connect は catalog に registered な
 instruction entry が無いと skip するので、register の後に回す。sync は register と connect の両方の後。
 図の順 (`setup.sh` と同じ build → register → connect → sync) は推奨ではなく必須の順。CI は PR ごとに
@@ -117,7 +117,7 @@ medium の扱いは段階で異なる:
 - **sync** (`Sync::Runner#plan_for_entry`): catalog を読み、`registered` の artifact
   だけ配置する。`human_review_required` / catalog 不在は理由つきで skip。
 
-「build は生成する、有効な承認が無いものは sync が止める」という一貫した流れ。
+「build は生成する、承認が要るのに有効な承認が無いものは sync が止める」という一貫した流れ。
 詳細は [register-catalog](register-catalog.md)。
 
 ### 4.2 prompt injection 検査の二層構造

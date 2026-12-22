@@ -104,7 +104,7 @@ rc=0
 "$setup" --bogus >/dev/null 2>&1 || rc=$? # no-opencode-home: usage で止まる parse-only の case
 [ "$rc" -eq 2 ] || fail "unknown option should exit 2, got $rc"
 
-# --- case 4: register が exit 3 (有効な承認が無い) を返しても止まらず、登録できる asset だけを配置する (#517) ---
+# --- case 4: register が exit 3 (承認が要るのに有効な承認が無い) を返しても止まらず、登録できる asset だけを配置する (#517) ---
 # 登録できる skill (case 1 と同じ) と、宣言 risk が medium で未承認の skill (register は human_review_required) を混ぜる。
 proot="$tmp/pending-root"
 mkdir -p "$proot/shared/skills" "$tmp/p-codex" "$tmp/p-claude" "$tmp/p-opencode"

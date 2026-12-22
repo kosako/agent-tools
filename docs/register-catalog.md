@@ -114,7 +114,7 @@ register は gate の評価の途中で作った injection の finding と manif
   `manifest_digest` が一致し、generated の marker が entry と一致する instruction だけを配置する。
   それ以外は理由つきで skip する (初回配置で sync の gate を迂回させないため)。
 
-これにより「build は生成するが、有効な承認が無いものは sync が止める」という
+これにより「build は生成するが、承認が要るのに有効な承認が無いものは sync が止める」という
 一貫した流れになる。
 
 ## Register の意味論
