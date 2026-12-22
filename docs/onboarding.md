@@ -43,8 +43,8 @@ shared/<category>/personal-*        ← source asset + manifest (sidecar .asset.
 ```
 
 実行は手動。典型的には `setup.sh` で build → register → connect → sync を通す
-(dry-run で確認 → `setup.sh --apply`)。setup は register の exit 3 (human review 待ちの entry がある) を
-致命にせず先へ進む。個別に `build.sh && register.sh && sync.sh` と繋ぐと、review 待ちが 1 つでも
+(dry-run で確認 → `setup.sh --apply`)。setup は register の exit 3 (有効な承認が無い entry がある) を
+致命にせず先へ進む。個別に `build.sh && register.sh && sync.sh` と繋ぐと、有効な承認の無い entry が 1 つでも
 あれば sync に進まない。個別に回して instruction を初めて配るときは sync の前に
 `connect.sh --apply` で所有を確立する(冪等・初回のみ)。connect は catalog に registered な
 instruction entry が無いと skip するので、register の後に回す。sync は register と connect の両方の後。

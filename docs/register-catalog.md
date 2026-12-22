@@ -195,7 +195,8 @@ enforce する。static finding と宣言 risk の厳しい方が勝つ。
 - いずれかが `medium` / `unknown` → human review 必須として扱う
   (承認が有効 = `approved` かつ `approved_build_id` / `approved_artifact_kind` 一致なら
   `registered`、それ以外は `human_review_required`。上記「承認は内容と配布形態に紐づく」参照)。
-- 両方 `low` → finding がなければ `registered`。
+- 両方 `low` → 宣言 risk による承認は要らない。medium finding があるときと、script / plugin artifact に解決されるときは、
+  宣言 risk とは別に承認が要る (次の節)。どれにも当たらなければ `registered`。
 
 ## script / plugin artifact は risk によらず承認が要る
 
