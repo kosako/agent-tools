@@ -10,9 +10,11 @@ risk:
   # 実行時に tool 呼び出しの記録 (tool 名・引数の key・session_id) をユーザーの state dir に書く。
   # 値は書かないが、記録そのものが private な runtime state なので medium。
   privacy: medium
-# script kind は実行コード配布のため常に human review 必須 (#147)。承認は内容と配布形態に紐づく
-# (#148, #184)。本 script の review block は #454 の PR で author≠reviewer レビューののち、人が
-# approved_build_id を入れる。それまで register は human_review_required とし sync は配備しない。
+# script kind は実行コード配布のため、risk によらず承認が要る (#147)。
+# 宣言 risk が medium なので、読む情報や、記録・出力に残す情報の範囲が広がる変更などは、agent が merge せず、人が見て merge する。
+# 条件は docs/register-catalog.md の「medium の asset で、人が見て merge する変更」(#1028)。
+# 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
+# approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
   approved_build_id: sha256:2f0d36dbf0d034c000f1542768f3510808c4b8497a6fb89c3ce8fc89121188e7

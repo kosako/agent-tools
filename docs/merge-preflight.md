@@ -17,6 +17,8 @@ merge の条件は、今まで agent が毎回手で確かめていました。�
   狭めもしません。規則を変えるときは、instruction とこの script と test を同じ PR で直します (その PR は人が merge する)。
 - squash の本文の検査 (`personal-ja-style-check` と public-safety の gate) は、この script の外です。本文は merge の
   command を組むときに作るので、merge の直前に通します。
+- repo が別に決めた「人が merge する PR」に当たるかの判定も、この script の外です。agent-tools では、medium の asset を変える
+  PR の一部が当たります ([register-catalog.md](register-catalog.md) の「承認の意味と根拠」)。
 
 ## 使い方
 

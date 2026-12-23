@@ -195,7 +195,7 @@ check(lines_of(out, "note:").empty?, "S6: no managed note without managed rows: 
 check(lines_of(out, "target:").all? { |l| l.end_with?(" missing") }, "missing rows stay bare: #{out}")
 expect_contract("empty homes", status_json(empty_homes))
 
-# --- S1・D1: human review の要る skill と script の承認を外す。旧い body は残り、表示は止まったと言わない ---
+# --- S1・D1: 承認の要る skill と script の承認を外す。旧い body は残り、表示は止まったと言わない ---
 med_skill = File.join(CODEX, "skills/personal-med/SKILL.md")
 tool_body = File.join(CODEX, "agent-tools/scripts/personal-tool")
 before = [File.binread(med_skill), File.binread(tool_body)]

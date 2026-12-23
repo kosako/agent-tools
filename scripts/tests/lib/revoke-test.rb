@@ -369,7 +369,7 @@ end
 check(rc.zero?, "B1: doctor passes")
 check(snapshot(tool_paths) == others, "N1・B1: restoring does not touch other targets")
 
-# ===== 承認を外す道で、source を変えずに戻す (human review の要る skill の personal-med。控えた 2 行をそのまま戻す) =====
+# ===== 承認を外す道で、source を変えずに戻す (承認の要る skill の personal-med。控えた 2 行をそのまま戻す) =====
 med_manifest = File.join(REPO, "shared/skills/personal-med.asset.yml")
 med_paths = %w[codex claude-code].flat_map { |t| paths_of(t, "personal-med", "skill") }
 others = snapshot(med_paths)

@@ -76,10 +76,10 @@ printf '# demo with hidden\342\200\213marker\n' | write_demo_source "$tmp/medium
 write_manifest "$tmp/medium/shared/workflows"
 status=0
 "$register" --root "$tmp/medium" > "$tmp/r3" 2>&1 || status=$?
-[ "$status" -eq 3 ] || fail "pending human review should exit 3, got $status: $(cat "$tmp/r3")"
+[ "$status" -eq 3 ] || fail "medium without approval should exit 3, got $status: $(cat "$tmp/r3")"
 catalog="$tmp/medium/generated/catalog.json"
 [ "$(jget "$catalog" assets 0 registration)" = '"human_review_required"' ] \
-  || fail "asset should require human review"
+  || fail "medium without approval should be human_review_required"
 [ "$(jget "$catalog" assets 0 checks prompt_injection_static)" = '"human_review"' ] \
   || fail "injection check should be human_review"
 

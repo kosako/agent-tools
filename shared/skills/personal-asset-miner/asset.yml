@@ -9,7 +9,7 @@ risk:
   prompt_injection: low
   # 実行時に private session logs を横断分析するため privacy: medium。asset 自体は
   # public-safe だが、宣言 risk を実態に合わせ、runtime-state pattern が将来変わっても
-  # privacy 由来で human review を要求できるようにする (Codex review #87)。
+  # privacy 由来で承認を要求できるようにする (Codex review #87)。
   privacy: medium
 source:
   path: shared/skills/personal-asset-miner
@@ -43,6 +43,8 @@ review:
   # 2026-12-10 (#925): 本文を意味を変えずに書き直した (太字の見出しを地の文にし、和語の用語を言い換えた) ため build_id が
   # 変わった。private log の read-only 境界と非転記規律の文言は、太字の見出しを外しただけで変えていない。author ≠ reviewer の
   # 再レビューはこの変更の PR の cross-review で行い、approved_build_id を焼き直す。
+  # medium の asset なので、読む log や報告に残す情報の範囲が広がる変更などは、agent が merge せず、人が見て merge する。
+  # 条件は docs/register-catalog.md の「medium の asset で、人が見て merge する変更」(#1028)。
   human_review: approved
   approved_build_id: sha256:94594c5b0dc343131b89ff3ff4b5d2efcc63637a0b1df8d51fd3b6ebd23f8eda
   approved_artifact_kind: skill

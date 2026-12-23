@@ -111,7 +111,7 @@ module Register
       end
     end
 
-    # 宣言 risk の medium / unknown も human review 必須として扱う。
+    # 宣言 risk の medium / unknown も承認を要求する。
     # script artifact は実行コードの配布で、静的 gate が当てられるのは injection 文言の
     # regex のみ (コードの悪性は検査できない)。directory skill の scripts/ を #43 まで
     # fail-closed にしているのと対称に、risk によらず承認を要求する (承認の根拠は

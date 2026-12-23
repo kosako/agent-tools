@@ -131,32 +131,61 @@ register は gate の評価の途中で作った injection の finding と manif
 ## 承認の意味と根拠 (#1026)
 
 manifest の `review.human_review: approved` と、`approved_build_id`・`approved_artifact_kind` の組を、この文書では
-**承認** と呼ぶ。承認が要る理由は 2 つあり、何を根拠に承認してよいかが違う。両方に当たる asset には、両方の根拠が要る。
+**承認** と呼ぶ。承認が要る理由は 3 つあり、何を根拠に承認してよいかが違う。2 つ以上に当たる asset には、当たるものすべての
+根拠が要る。
 
 | 承認が要る理由 | 承認の根拠 |
 | --- | --- |
 | script / plugin artifact に解決される | その内容を入れた PR が、運用 instruction の「個人 project の GitHub の操作と merge」の条件 (別の AI の review、必要な CI、merge 前の検査) を満たして merge されたこと。人が review して merge した PR も根拠になる。 |
-| medium finding がある、または宣言 risk が `medium` / `unknown` | 人の review (human review)。 |
+| medium finding がある、または宣言 risk に `medium` がある | script / plugin artifact と同じ。ただし、下の「medium の asset で、人が見て merge する変更」に当たる PR では、人が内容を見て merge したこと。 |
+| 宣言 risk に `unknown` がある | 人の review (human review)。どの変更でも要る。 |
 
 - 承認の値は、変更の作者 (agent か人) が最終版の source から計算し、同じ PR に入れる。書いた時点では、まだ根拠は
   そろっていない。review の後に source を変えたら、計算し直して review を受け直す。
 - `approved_build_id` は承認した内容を、`approved_artifact_kind` は承認した配布形態を固定する。どちらも、誰が確認したかは
   表さない。確認の記録は、PR の review の結果コメントと check に残る。
 - `human_review` と `human_review_required` は、承認の根拠が人の review だけだった頃に付けた名前で、manifest・catalog・
-  status の契約で使っているので変えない。script / plugin artifact では、人の review が済んだことを意味しない。
+  status の契約で使っているので変えない。この値だけでは、人の review が済んだことを意味しない。
 - この節の根拠を変える PR は、人が merge する。配ってよい条件を agent が自分で広げないため。
 
 次のことは保証しない。
 
 - register が見るのは値の一致だけで、PR の review や merge が済んでいるかは見ない。
+- 下の「medium の asset で、人が見て merge する変更」に当たるかの判定は、register にも `personal-merge-preflight` にも無い。
+  preflight が ok でも、当たる PR の merge は人が行う。この区別は手順で守る。
 - GitHub の ruleset が強制するのは、main への変更が PR を通ることと、必要な CI の成功まで ([repo-baseline](repo-baseline.md))。
   別の AI の review と merge 前の検査は、手順で守る。
 - `setup.sh` は、配る元が merge 済みの commit かを照合しない。merge 前の branch でも、ID が一致すれば配れる。配備を
   merge 後の main から行うことも、手順で守る。
 
-## Medium finding と human review の解決
+### medium の asset で、人が見て merge する変更 (#1028)
 
-medium finding は「human review 必須」を意味する。register は finding の path を
+medium finding があるか、宣言 risk に `medium` がある asset では、次のどれかに当たる PR は、merge の条件を満たしても agent は
+merge せず、人が内容を見て merge する。変更の前と後のどちらかで medium なら、この節に従う。
+
+比べるのは、merge する時点の base branch の先端 (以下 base) にある版と、PR をそこへ取り込んだ結果とする。asset を変える
+PR では、review の後に base でその asset の source か manifest が変わっていないかを、merge の直前に見る。変わっていたら、
+取り込んだ結果で条件を判定し直す。merge 前の検査が ok でも省かない。検査は、base が進んだだけなら review を有効とするため。
+
+差分から機械的に分かるもの:
+
+- base に、その asset の有効な承認が無い。新しく入れるときと、止めていた asset を戻すときが当たる。
+- 宣言 risk の値が変わる。上げるときも下げるときも同じ。
+- 配布形態 (`approved_artifact_kind`) が変わる、または base の `targets` に無かった tool が 1 つでも加わる。
+- medium finding の件数が、file と種類 (category) の組ごとに見て base より増える。行番号のずれだけなら当たらない。
+
+差分を読んで判断するもの:
+
+- 読む private な情報の範囲、保存や出力に残す情報の範囲、書き込み先か送り先が広がる。既存の項目でも、文字数の上限を
+  上げる、伏せていた部分を残すなどで、残る情報が増えるなら当たる。
+- 上のどれかに当たるかを決めきれない。
+
+PR の作者は、当たる条件か、どれにも当たらない理由を PR の本文に書き、reviewer に重点観点として渡す。書いていない PR は、
+決めきれないものとして扱う。作者と reviewer の判断が分かれたときも、人が見て merge する。
+
+## Medium finding と承認の解決
+
+medium finding があれば、その asset には承認が要る。register は finding の path を
 asset の source path に対応づけ、manifest の `review.human_review` と突き合わせる。finding の path を
 所有する asset が複数あれば、そのすべてに finding を付ける (fail-closed。check-manifests が重複所有を
 拒むので、gate を通った構成では 1 つ。#427 の 3)。
@@ -177,14 +206,14 @@ asset の source path に対応づけ、manifest の `review.human_review` と�
 `approved` 単独の永続承認は「承認後に source が全面的に変わっても registered のまま」に
 なる穴。承認には `review.approved_build_id` (承認時点の build_id) を併記し、現在の
 build_id と一致するときだけ効かせる。source を変更したら register が不一致を警告する
-(現在の build_id を表示) ので、再レビューのうえ approved_build_id を更新する。
+(現在の build_id を表示) ので、同じ PR で approved_build_id を更新し、review を受ける。
 
 内容の一致だけでは不十分 (#184): source 不変のまま manifest の kind を変えると、
 「skill として承認した source を script = 実行ファイルとして配布」のように**配布の意味が
 変わるのに承認が生き残る**。承認には `review.approved_artifact_kind` も併記し、target の
 **resolve 後の artifact_kind と一致するときだけ**効かせる (承認の有効性は target 単位で
-判定)。kind を変えたら register が不一致を警告するので、配布形態を再レビューのうえ
-approved_artifact_kind を更新する。
+判定)。kind を変えたら register が不一致を警告するので、同じ PR で approved_artifact_kind を
+更新し、配布形態の review を受ける。
 
 ## 宣言 risk の enforce
 
@@ -192,7 +221,7 @@ manifest が宣言する `risk` (prompt_injection / privacy) も schema の rule
 enforce する。static finding と宣言 risk の厳しい方が勝つ。
 
 - いずれかが `high` → register fail。catalog を更新しない。
-- いずれかが `medium` / `unknown` → human review 必須として扱う
+- いずれかが `medium` / `unknown` → 承認が要る。根拠は `medium` と `unknown` で違う (上の「承認の意味と根拠」)
   (承認が有効 = `approved` かつ `approved_build_id` / `approved_artifact_kind` 一致なら
   `registered`、それ以外は `human_review_required`。上記「承認は内容と配布形態に紐づく」参照)。
 - 両方 `low` → 宣言 risk による承認は要らない。medium finding があるときと、script / plugin artifact に解決されるときは、

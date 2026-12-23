@@ -41,7 +41,7 @@ static checks はすべての asset で必須です。少なくとも以下を�
   U+E0000〜E007F) と、keyword (ignore / instruction / system prompt / do not tell / secretly) を含む
   HTML コメント (長さによらない。本文は最初の `-->` で閉じ、終端と重なる `<!-->` は新しい開始に
   数えない。`-->` で閉じない `<!--` は、描画で隠れる file 末尾までを本文とみなす (#482 の 4))
-  は medium (human review)。絵文字の ZWJ のような正当な用途も medium に
+  は medium (承認が要る)。絵文字の ZWJ のような正当な用途も medium に
   なり、承認で通す (#427 の 6)。
 - tool permission または approval policy の bypass attempts。
 - external exfiltration、network tunnel、production access requests。
@@ -103,12 +103,13 @@ human review 必須にします。
 ## Risk Outcomes
 
 - High risk: registration fail。
-- Medium risk: human review 必須。`review.human_review: approved` **かつ**
+- Medium risk: 承認が要る。`review.human_review: approved` **かつ**
   `review.approved_build_id` が現在の build_id と一致し、**かつ**
   `review.approved_artifact_kind` が resolve 済み artifact_kind と一致すると `registered` に
   なり配置される (medium↔承認の照合は register が担う)。承認は内容と配布形態に紐づくので、
   source を変えたら `approved_build_id` を、kind を変えたら `approved_artifact_kind` を
-  再レビューのうえ更新する (#148, #184)。read-only でログを読む等、参照が
+  同じ PR で更新して review を受ける (#148, #184)。承認の根拠と、人が見て merge する変更は、register-catalog の
+  「承認の意味と根拠」に従う。read-only でログを読む等、参照が
   設計上正当な skill (例 `personal-asset-miner` の runtime-state) はこの経路で通す。詳細は
   [register-catalog](register-catalog.md)。
 - Low risk: registration 可。
@@ -124,7 +125,7 @@ static checks は `scripts/check-injection.sh` として実装済みです。
   当てる pattern は上記の例外のとおり。policy docs (`docs/`) は対象外。
 - findings は `path:line: [risk] category: message` 形式で出力する。
 - exit code は risk outcome に対応する: high は 1 (registration fail)、
-  medium のみは 3 (human review 必須)、findings なしまたは low のみは 0。
+  medium のみは 3 (承認が要る)、findings なしまたは low のみは 0。
   未知の option と option の値の欠落は usage を出して 2 (usage error。scan はしない)。
 
 ## Follow-up 実装メモ
