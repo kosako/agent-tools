@@ -161,19 +161,23 @@ manifest の `review.human_review: approved` と、`approved_build_id`・`approv
 ### medium の asset で、人が見て merge する変更 (#1028)
 
 medium finding があるか、宣言 risk に `medium` がある asset では、次のどれかに当たる PR は、merge の条件を満たしても agent は
-merge せず、人が内容を見て merge する。PR の前と後のどちらかで medium なら、この節に従う。比べる相手は、PR の base にある
-その asset の版とする。
+merge せず、人が内容を見て merge する。変更の前と後のどちらかで medium なら、この節に従う。
+
+比べるのは、merge する時点の base branch の先端 (以下 base) にある版と、PR をそこへ取り込んだ結果とする。asset を変える
+PR では、review の後に base でその asset の source か manifest が変わっていないかを、merge の直前に見る。変わっていたら、
+取り込んだ結果で条件を判定し直す。merge 前の検査が ok でも省かない。検査は、base が進んだだけなら review を有効とするため。
 
 差分から機械的に分かるもの:
 
 - base に、その asset の有効な承認が無い。新しく入れるときと、止めていた asset を戻すときが当たる。
 - 宣言 risk の値が変わる。上げるときも下げるときも同じ。
-- 配布形態 (`approved_artifact_kind`) が変わる、または `targets` に tool が増える。
+- 配布形態 (`approved_artifact_kind`) が変わる、または base の `targets` に無かった tool が 1 つでも加わる。
 - medium finding の件数が、file と種類 (category) の組ごとに見て base より増える。行番号のずれだけなら当たらない。
 
 差分を読んで判断するもの:
 
-- 読む private な情報の範囲、保存や出力に残す項目、書き込み先か送り先が広がる。
+- 読む private な情報の範囲、保存や出力に残す情報の範囲、書き込み先か送り先が広がる。既存の項目でも、文字数の上限を
+  上げる、伏せていた部分を残すなどで、残る情報が増えるなら当たる。
 - 上のどれかに当たるかを決めきれない。
 
 PR の作者は、当たる条件か、どれにも当たらない理由を PR の本文に書き、reviewer に重点観点として渡す。書いていない PR は、

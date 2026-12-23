@@ -81,7 +81,7 @@ grep -q "shared/workflows/personal-cache.md:1: \[medium\] runtime-state: instruc
 status=0
 "$check" --root "$repo_root" --quiet > "$tmp/out-repo" 2>&1 || status=$?
 case "$status" in
-  0|3) : ;;  # clean / low only、または human-review 対象の medium のみ
+  0|3) : ;;  # clean / low only、または承認が要る medium のみ
   *) fail "repository shared assets must have no high-risk findings (exit $status): $(cat "$tmp/out-repo")" ;;
 esac
 if grep -q "\[high\]" "$tmp/out-repo"; then
