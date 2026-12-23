@@ -444,9 +444,12 @@ required keys:
 rules:
 
 - `high` は register fail。
-- `medium` は human review 必須。
-- `unknown` は register 前に review 必須。
+- `medium` は承認が要る。
+- `unknown` は承認が要り、変更のたびに人の review が要る。
 - `low` は registration 可。
+
+承認の根拠と、`medium` の asset で人が見て merge する変更は、[register-catalog.md](register-catalog.md) の
+「承認の意味と根拠」に従います。
 
 ### `source`
 

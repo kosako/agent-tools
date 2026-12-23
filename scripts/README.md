@@ -113,7 +113,7 @@ usage: check-injection.sh [--root DIR] [--quiet]
 
 - findings は `path:line: [risk] category: message` 形式で出力される。
 - exit code: high findings は 1 (registration fail)、medium のみは 3
-  (human review 必須)、findings なしまたは low のみは 0。未知の option と option の値の欠落は
+  (承認が要る)、findings なしまたは low のみは 0。未知の option と option の値の欠落は
   usage を出して 2 (scan はしない)。
 - 対象は `shared/` 配下のすべての file (manifest・dotfile・binary と、どの asset にも属さない file を
   含む。NUL を含む file は high)。policy docs は対象外。

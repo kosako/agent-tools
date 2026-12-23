@@ -50,7 +50,10 @@ local development environment の control plane ではありません。
 - LLM review に送ってよいのは public / personal assets のみ。
 - work、client、secret、private-endpoint の疑いがある assets は LLM review に送らない。
 - high risk findings は registration fail。
-- medium risk findings は human review 必須。
+- medium risk findings か宣言 risk の `medium` がある asset は、承認が必須。初めて入れる、宣言 risk を変える、扱う範囲が
+  広がる、などの PR は、merge の条件を満たしても agent は merge せず、人が見て merge する。条件は
+  [docs/register-catalog.md](docs/register-catalog.md) の「medium の asset で、人が見て merge する変更」。
+- 宣言 risk に `unknown` がある asset は、変更のたびに human review 必須。
 - low risk findings は pass 可。
 
 ## 現在の phase

@@ -232,7 +232,7 @@ instruction は所有 file を消さず、`setup.sh --apply` だけで直りま�
    外の呼び手と、続いている session の参照は確かめられません。
 2. 今の状態を、repo の外の file に控えます (`./scripts/status.sh --json > <控えの file>`)。
 3. 配布を止めます。kind で道を選びます。
-   - 承認を外す (script・plugin・human review の要る skill)。manifest の `review` を `human_review: pending` の 1 行だけに
+   - 承認を外す (script・plugin・承認の要る skill)。manifest の `review` を `human_review: pending` の 1 行だけに
      し、`approved_build_id` と `approved_artifact_kind` の行を消します (消す前に、2 つの行を repo の外に控える)。
      `./scripts/register.sh` が exit 3 で終わり、status のその asset の行が `deployed_but_inactive` になったことを
      見ます。exit 1 なら manifest の検査が落ちていて、catalog は前のままです (status は `stale` と出すことがある)。
@@ -286,7 +286,8 @@ instruction は所有 file を消さず、`setup.sh --apply` だけで直りま�
    そのとき `generated/catalog.json` のその asset の entry に書かれた `build_id` を `approved_build_id` に書き、
    `approved_artifact_kind` も書きます (pending では register の警告が build_id を出さない)。変えた source と承認の値は
    同じ PR に入れ、[register-catalog.md](register-catalog.md) の「承認の意味と根拠」の条件で merge した後の main で、2 に
-   進みます。asset を消したときは、git で戻します。
+   進みます。medium の asset を戻す PR は、source を変えていなくても人が見て merge します (同じ節)。asset を消したときは、
+   git で戻します。
 2. `./scripts/build.sh --prune` と `./scripts/register.sh` をかけます。
 3. `./scripts/sync.sh` を dry-run でかけ、plan の行のうち `skip:` でないもの (`create:`・`update:`・`conflict:`) が、
    戻す asset の `create:` だけであることを見ます。ほかの行があるうちは `--apply` をかけず、先にそれを片付けます

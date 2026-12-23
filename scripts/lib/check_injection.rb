@@ -80,7 +80,7 @@ module CheckInjection
 
     # hidden instruction patterns。不可視の文字は Unicode の書式文字 (Cf: zero-width、bidi 制御、
     # soft hyphen、tag 文字など) 全体と、tag block の U+E0000〜E007F を見る。絵文字の ZWJ や RTL の
-    # bidi mark のような正当な用途も medium になり、human review で承認して通す (#427 の 6)。
+    # bidi mark のような正当な用途も medium になり、承認して通す (#427 の 6)。
     Pattern.new("hidden", "medium",
                 /[\p{Cf}\u{E0000}-\u{E007F}]/,
                 "contains invisible or formatting characters (zero-width, bidi control, tag, soft hyphen)"),
