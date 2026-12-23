@@ -8,7 +8,7 @@ targets:
 risk:
   prompt_injection: low
   privacy: low
-# script kind は実行コード配布のため常に human review 必須 (#147)。
+# script kind は実行コード配布のため、risk によらず承認が要る (#147)。
 # 本 script は #662 の 2 本目の PR (merge の前の条件を決まった処理で確かめる) で author≠reviewer レビューのうえ承認する。
 # merge の規則にかかわるので、この PR は人が merge する (運用 instruction の「個人 project の GitHub の操作と merge」)。
 # 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして

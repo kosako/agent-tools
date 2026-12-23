@@ -140,13 +140,14 @@ git pull
 
 - `setup.sh` は冪等な connect を含むので、更新でもそのまま使えます。個別に回すなら
   `build → register → sync --apply`(connect は所有確立済みなら不要)。
-- source asset を編集したときも同じ流れです(`build` が source の sha256 で
-  `build_id` を再計算し、`sync` が差分のある target だけ `update` します)。
+- source asset を編集したときは、PR の中では `build` と `register` までを確かめ、tool home への反映は merge した後の
+  main から同じ流れで行います(`build` が source の sha256 で `build_id` を再計算し、`sync` が差分のある target だけ
+  `update` します)。
 - ただし script / plugin に解決される asset と、宣言 risk が `medium` / `unknown` か medium finding を持つ asset は、
-  承認が `review.approved_build_id` に紐づきます。source を変えたら review のうえ `approved_build_id` を
-  新しい build_id に焼き直してから `register` します。焼き直すまでは register が exit 3 を返し、sync が
-  `human_review_required` で skip して旧版が配置されたまま残ります(下の「トラブルシュート」と
-  [register-catalog.md](register-catalog.md) の「承認は内容と配布形態に紐づく」)。
+  承認が `review.approved_build_id` に紐づきます。source を変えたら、同じ PR の中で `approved_build_id` を新しい build_id に
+  書き直します。値が一致するだけでは配ってよいことにならず、要る review と merge の条件は
+  [register-catalog.md](register-catalog.md) の「承認の意味と根拠」に従います。書き直すまでは register が exit 3 を返し、
+  sync が `human_review_required` で skip して旧版が配置されたまま残ります(下の「トラブルシュート」)。
 - 運用 instruction を変えた配備は、配備の前から続いている Claude Code の session には、次の compaction か起動し直しまで
   届きません (#688)。`sync` は instruction を書き換えるときに、変わった節を note の行で出します
   ([sync-policy.md](sync-policy.md) の「配備の報告」)。配備済みの hook `personal-instruction-update-notice` を Claude Code に登録しておくと、続いている session が
@@ -282,9 +283,10 @@ instruction は所有 file を消さず、`setup.sh --apply` だけで直りま�
 1. 承認か `targets` を戻します。承認は、`human_review: pending` を `human_review: approved` に戻し、その下に 2 つの行を
    書きます。source を変えていなければ、控えた 2 つの行をそのまま戻します。止めている間に source を変えたときは、
    先に pending のまま `./scripts/build.sh --prune` と `./scripts/register.sh` をかけ、catalog を今の source に合わせます。
-   review のうえで、そのとき `generated/catalog.json` のその asset の entry に書かれた `build_id` を `approved_build_id`
-   に書き、`approved_artifact_kind` も書きます (pending では register の警告が build_id を出さない)。asset を消したときは、
-   git で戻します。
+   そのとき `generated/catalog.json` のその asset の entry に書かれた `build_id` を `approved_build_id` に書き、
+   `approved_artifact_kind` も書きます (pending では register の警告が build_id を出さない)。変えた source と承認の値は
+   同じ PR に入れ、[register-catalog.md](register-catalog.md) の「承認の意味と根拠」の条件で merge した後の main で、2 に
+   進みます。asset を消したときは、git で戻します。
 2. `./scripts/build.sh --prune` と `./scripts/register.sh` をかけます。
 3. `./scripts/sync.sh` を dry-run でかけ、plan の行のうち `skip:` でないもの (`create:`・`update:`・`conflict:`) が、
    戻す asset の `create:` だけであることを見ます。ほかの行があるうちは `--apply` をかけず、先にそれを片付けます
@@ -398,13 +400,13 @@ model_reasoning_effort = "high"
 2. `./scripts/check-manifests.sh` と `./scripts/check-injection.sh` で検証。`evals/evals.json` を持つ
    skill では `ruby scripts/lib/check_evals.rb` も通す(check-manifests には入らず、CI では self-test が通す。
    形式は [asset-manifest-schema.md](asset-manifest-schema.md) の「evals の形式」)。
-3. `build` → `register` → `sync --apply` で配置(上の「アップデート」と同じ)。新しい instruction を
-   初めて配置するときは、`register` の後に `connect` の dry-run (`./scripts/connect.sh`) と
+3. `build` → `register` で登録できることを確かめ、PR を出す。script / plugin に解決される asset と、宣言 risk が
+   `medium` / `unknown` か medium finding を持つ asset は、同じ PR の manifest に承認の値(`review.human_review: approved`・
+   `review.approved_build_id`・`review.approved_artifact_kind`)を書く。無いと `register` が exit 3 を返す。要る review と
+   merge の条件は [register-catalog.md](register-catalog.md) の「承認の意味と根拠」。
+4. merge した後の main から、`build` → `register` → `sync --apply` で配置(上の「アップデート」と同じ)。新しい
+   instruction を初めて配置するときは、`register` の後に `connect` の dry-run (`./scripts/connect.sh`) と
    `./scripts/connect.sh --apply` を挟み、所有先を確立してから `sync --apply` します。
-   script / plugin に解決される asset と、宣言 risk が `medium` / `unknown` か medium finding を持つ asset は、
-   review のうえ manifest に承認(`review.human_review: approved`・
-   `review.approved_build_id`・`review.approved_artifact_kind`)を書いてから `register` します(下の
-   「トラブルシュート」の `human_review_required` の行と [register-catalog.md](register-catalog.md))。
 
 ## トラブルシュート
 
@@ -412,7 +414,7 @@ model_reasoning_effort = "high"
 | --- | --- | --- |
 | `skip ... (run build first)` | generated が無い / 古い | `./scripts/build.sh` を実行 |
 | `skip ... (run connect first)` | instruction の所有先が未確立(未接続 / 空ファイル) | `./scripts/connect.sh --apply` |
-| `skip ... (human_review_required)` | catalog で human review 待ち | manifest の `review.human_review: approved` と `review.approved_build_id`(現在の build_id)・`review.approved_artifact_kind`(配布形態)を設定して `register` し直す。止めたままにするなら、残った配置を「配った asset を止める (取り消し)」の手順で動かす |
+| `skip ... (human_review_required)` | 承認が要るのに有効な承認が無い | source を変えた PR の中で、manifest の `review.human_review: approved` と `review.approved_build_id`(現在の build_id)・`review.approved_artifact_kind`(配布形態)を設定して `register` し直す。要る review と merge の条件は [register-catalog.md](register-catalog.md) の「承認の意味と根拠」。止めたままにするなら、残った配置を「配った asset を止める (取り消し)」の手順で動かす |
 | `skip ... (manifest changed; run scripts/register.sh first)` | register 後に manifest を変更した(登録判断が古い) | `./scripts/register.sh` で catalog を再生成 |
 | `conflict ... (existing target is unmanaged)` | 同名の手書き / 別管理ファイルがある | 中身を確認。agent-tools に委ねてよいなら退避してから再実行(無断上書きはしない) |
 | `conflict ... (owned file belongs to another instruction asset (<旧名>); ...)` | instruction の asset を改名した後で、所有ファイルに旧名の marker が残っている | 所有ファイル (`<claude home>/agent-tools/CLAUDE.md` / `<codex home>/AGENTS.md`) を空にして `./scripts/connect.sh --apply` をやり直す ([instruction-artifact-kind.md](instruction-artifact-kind.md)) |

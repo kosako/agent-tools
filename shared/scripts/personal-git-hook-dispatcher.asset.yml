@@ -8,7 +8,7 @@ targets:
 risk:
   prompt_injection: low
   privacy: low
-# script kind は実行コード配布のため常に human review 必須 (#147)。
+# script kind は実行コード配布のため、risk によらず承認が要る (#147)。
 # 本 script は #202 (Phase 1) の実装 PR で author≠reviewer レビューのうえ承認。
 # #267 (引数ゼロでの shell 経由起動の修正) で body を変更し、同じく author≠reviewer
 # レビューのうえ approved_build_id を焼き直した。

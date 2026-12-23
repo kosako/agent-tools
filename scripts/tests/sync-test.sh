@@ -230,7 +230,7 @@ grep -q "conflict: \[codex\].*symlink" "$tmp/out-skparent" || fail "missing skil
 # --- case 15: script artifact を <home>/agent-tools/scripts/ に配置する ---
 mkdir -p "$tmp/srepo15/shared/scripts" "$tmp/scodex15" "$tmp/sclaude15"
 printf '#!/bin/sh\necho v1\n' > "$tmp/srepo15/shared/scripts/personal-wrap.sh"
-# script kind は human review 必須 (#147) + 承認は内容に紐づく (#148)。
+# script kind は承認が要る (#147) + 承認は内容に紐づく (#148)。
 # source を書き換える case (v2/v3) の前に呼び直し、現内容で approved を焼き直す。
 write_wrap_manifest() {
   write_approved_script_manifest "$tmp/srepo15" shared/scripts/personal-wrap.sh \
@@ -702,7 +702,7 @@ run15 --apply --quiet > /dev/null 2>&1
   || fail "create should deploy the body when the existing sidecar is managed"
 
 # --- case 32: plugin artifact を <opencode home>/plugins/<name>.js に配置する (#295) ---
-# fixture: approved plugin (plugin kind は常に human review 必須) と、OpenCode 側の既存 file
+# fixture: approved plugin (plugin kind は risk によらず承認が要る) と、OpenCode 側の既存 file
 # (opencode.json / package.json / node_modules / 非 personal の herdr-agent-state.js)。sync が
 # 書くのは plugins/personal-*.js だけで、それ以外は byte で変わらないことを見る。
 mkdir -p "$tmp/plrepo/shared/plugins" "$tmp/plopen/plugins" "$tmp/plopen/node_modules/@opencode-ai/plugin" \
@@ -855,7 +855,7 @@ run32 --prune --apply > "$tmp/out35" 2>&1 || fail "prune with out-of-scope files
   || fail "prune must not touch OpenCode's own files"
 
 # --- case 36: human_review_required と manifest_stale は skip (配置しない) ---
-# 36a: 未承認の plugin (plugin kind は risk が low でも human review 必須)
+# 36a: 未承認の plugin (plugin kind は risk が low でも承認が要る)
 printf 'export default { id: "personal-plug2", server: async () => ({}) };\n' > "$tmp/plrepo/shared/plugins/personal-plug2.js"
 write_asset_manifest "$tmp/plrepo/shared/plugins/personal-plug2.asset.yml" \
   personal-plug2 plugin personal shared/plugins/personal-plug2.js text opencode

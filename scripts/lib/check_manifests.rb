@@ -28,7 +28,8 @@ module CheckManifests
   SOURCE_FORMATS = %w[markdown yaml json toml text directory].freeze
   REQUIRED_FIELDS = %w[schema_version name kind visibility targets risk source].freeze
   OPTIONAL_FIELDS = %w[summary description review compatibility].freeze
-  # review は人間が宣言する human_review (+ approved_build_id) のみ。機械計測の結果は
+  # review は変更の作者が宣言する承認 (human_review + approved_build_id / approved_artifact_kind) のみ。
+  # 承認の根拠は docs/register-catalog.md の「承認の意味と根拠」。機械計測の結果は
   # catalog 側が真実 (docs/register-catalog.md)。旧 static_check / llm_review は消費者
   # 不在の informational だったため撤去 (#153。LLM review 層を作るときは #43 の設計で再導入)。
   REVIEW_VALUES = {

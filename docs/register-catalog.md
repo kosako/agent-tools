@@ -8,7 +8,7 @@ catalog に記録する step です。
 ## 目的
 
 - sync / connect / status / doctor が「どの asset を扱ってよいか」を catalog で判断できるようにする。
-- 自動 check の結果と human review の関係を機械可読にする。
+- 自動 check の結果と承認の関係を機械可読にする。
 - tracked manifest を自動書き換えしない。
 
 ## Catalog の形式と置き場所
@@ -75,7 +75,7 @@ registration は target-artifact 単位で決まります。
 | value | 意味 |
 | --- | --- |
 | `registered` | sync が配置してよい。 |
-| `human_review_required` | human review が未解決 (medium finding / medium・unknown の宣言 risk / script・plugin artifact)。sync は配置しない。 |
+| `human_review_required` | 承認が要るのに有効な承認が無い (medium finding / medium・unknown の宣言 risk / script・plugin artifact)。sync は配置しない。 |
 | `unsupported` | その target では artifact を build できない (artifact_kind 非対応 / instruction が directory format など)。sync は配置しない。 |
 
 ### ビルド可能性の証明 (registered != buildable を防ぐ)
@@ -114,7 +114,7 @@ register は gate の評価の途中で作った injection の finding と manif
   `manifest_digest` が一致し、generated の marker が entry と一致する instruction だけを配置する。
   それ以外は理由つきで skip する (初回配置で sync の gate を迂回させないため)。
 
-これにより「build は生成するが、human review 未解決のものは sync が止める」という
+これにより「build は生成するが、承認が要るのに有効な承認が無いものは sync が止める」という
 一貫した流れになる。
 
 ## Register の意味論
@@ -127,6 +127,32 @@ register は gate の評価の途中で作った injection の finding と manif
   build もその時点でそれ以上書かず、理由を出して exit 1 で止める。設定ミスで出力先が `generated/` の外を
   指したときの事故よけで、攻撃の防御としては扱わない (検査の後の差し替えは [sync-policy](sync-policy.md) の
   既知の限界と同じく対象外, #386)。
+
+## 承認の意味と根拠 (#1026)
+
+manifest の `review.human_review: approved` と、`approved_build_id`・`approved_artifact_kind` の組を、この文書では
+**承認** と呼ぶ。承認が要る理由は 2 つあり、何を根拠に承認してよいかが違う。両方に当たる asset には、両方の根拠が要る。
+
+| 承認が要る理由 | 承認の根拠 |
+| --- | --- |
+| script / plugin artifact に解決される | その内容を入れた PR が、運用 instruction の「個人 project の GitHub の操作と merge」の条件 (別の AI の review、必要な CI、merge 前の検査) を満たして merge されたこと。人が review して merge した PR も根拠になる。 |
+| medium finding がある、または宣言 risk が `medium` / `unknown` | 人の review (human review)。 |
+
+- 承認の値は、変更の作者 (agent か人) が最終版の source から計算し、同じ PR に入れる。書いた時点では、まだ根拠は
+  そろっていない。review の後に source を変えたら、計算し直して review を受け直す。
+- `approved_build_id` は承認した内容を、`approved_artifact_kind` は承認した配布形態を固定する。どちらも、誰が確認したかは
+  表さない。確認の記録は、PR の review の結果コメントと check に残る。
+- `human_review` と `human_review_required` は、承認の根拠が人の review だけだった頃に付けた名前で、manifest・catalog・
+  status の契約で使っているので変えない。script / plugin artifact では、人の review が済んだことを意味しない。
+- この節の根拠を変える PR は、人が merge する。配ってよい条件を agent が自分で広げないため。
+
+次のことは保証しない。
+
+- register が見るのは値の一致だけで、PR の review や merge が済んでいるかは見ない。
+- GitHub の ruleset が強制するのは、main への変更が PR を通ることと、必要な CI の成功まで ([repo-baseline](repo-baseline.md))。
+  別の AI の review と merge 前の検査は、手順で守る。
+- `setup.sh` は、配る元が merge 済みの commit かを照合しない。merge 前の branch でも、ID が一致すれば配れる。配備を
+  merge 後の main から行うことも、手順で守る。
 
 ## Medium finding と human review の解決
 
@@ -169,16 +195,18 @@ enforce する。static finding と宣言 risk の厳しい方が勝つ。
 - いずれかが `medium` / `unknown` → human review 必須として扱う
   (承認が有効 = `approved` かつ `approved_build_id` / `approved_artifact_kind` 一致なら
   `registered`、それ以外は `human_review_required`。上記「承認は内容と配布形態に紐づく」参照)。
-- 両方 `low` → finding がなければ `registered`。
+- 両方 `low` → 宣言 risk による承認は要らない。medium finding があるときと、script / plugin artifact に解決されるときは、
+  宣言 risk とは別に承認が要る (次の節)。どれにも当たらなければ `registered`。
 
-## script / plugin artifact は常に human review 必須
+## script / plugin artifact は risk によらず承認が要る
 
 いずれかの target が `artifact_kind: script` または `artifact_kind: plugin` に解決される asset は
 実行コードの配布で、static check が当てられるのは injection 文言 pattern のみ (コードの悪性は
 検査できない。[prompt-injection-check.md](prompt-injection-check.md) の honest-label 参照)。
 directory skill の `scripts/` を #43 まで fail-closed にしているのと対称に、宣言 risk / finding の
-有無によらず human review 必須として扱う (承認が有効 = `approved` かつ `approved_build_id` /
-`approved_artifact_kind` 一致なら `registered`、それ以外は `human_review_required`)。
+有無によらず承認を要求する (承認が有効 = `approved` かつ `approved_build_id` /
+`approved_artifact_kind` 一致なら `registered`、それ以外は `human_review_required`)。コードの安全性は別の AI か人の
+review で見る。この承認の根拠は、上の「承認の意味と根拠」のとおり。
 plugin は置いた時点で OpenCode の process の中で動く実行コードになる (trust gate が無く、
 `plugins/` に file があればそのまま読み込まれる) ので、risk が `low` でも例外にしない (#295)。
 判定は manifest の `kind` でなく **resolve 後の artifact_kind** で行う (配布形態の
@@ -209,14 +237,14 @@ checkout の `register` で一緒に更新されるので、この混在は想�
 理由:
 
 - tracked files を script が自動変更すると、PR ごとに機械的な diff churn が生まれる。
-- sidecar manifest は「人間が宣言する metadata」、catalog は「機械が計測した結果」
+- sidecar manifest は「変更の作者が PR で宣言する metadata」、catalog は「機械が計測した結果」
   という分離を保つ。
 - check 結果は manifest より頻繁に変わる。再生成可能な値は `generated/` に置く。
 
 これに伴い、manifest の `review` fields の役割を再定義する:
 
-- `human_review`: 人間が宣言する。register が medium finding の解決に参照する
-  唯一の input。
+- `human_review`: 変更の作者が PR で宣言する (上の「承認の意味と根拠」)。register は `approved_build_id`・
+  `approved_artifact_kind` と合わせて、承認が有効かを決める。
 - 旧 `static_check` / `llm_review` は informational で消費者がいなかったため撤去済み
   (#153)。自動 check の真実は catalog 側。
 

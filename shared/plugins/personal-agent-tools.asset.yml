@@ -7,7 +7,7 @@ targets:
 risk:
   prompt_injection: low
   privacy: low
-# plugin kind は OpenCode の process の中で動く実行コード配布のため常に human review 必須 (#295)。
+# plugin kind は OpenCode の process の中で動く実行コード配布のため、risk によらず承認が要る (#295)。
 # 本 plugin は #295 PR 1 で author≠reviewer レビューのうえ承認し、PR 2 (品質ループ) と PR 3a (目印)、
 # #343 (init の目印の行)、#467 (timeout の止め方) で再レビューする。承認は内容と配布形態に紐づく
 # (#148, #184)。source 変更時は再レビューして approved_build_id を、kind 変更時は approved_artifact_kind を

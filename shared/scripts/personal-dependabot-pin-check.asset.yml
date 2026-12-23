@@ -8,7 +8,7 @@ targets:
 risk:
   prompt_injection: low
   privacy: low
-# script kind は実行コード配布のため常に human review 必須 (#147)。
+# script kind は実行コード配布のため、risk によらず承認が要る (#147)。
 # 本 script は #553 の 2 番目の PR (Dependabot の PR のうち GitHub Actions の pin の bump を決まった処理で確かめる) で
 # author≠reviewer レビューのうえ承認する (#662 で check-runs の要素の名前の検査を足して再承認)。
 # 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして

@@ -63,9 +63,8 @@ NUL byte を含むファイルは pattern scan できないため、**fail-close
 
 **script / plugin asset の限界 (honest-label)**: static check が実行コードに当てられるのは上記の
 injection **文言** pattern のみで、コードの悪性 (外部送信・破壊的操作など) は検査できません。
-script / plugin artifact のコード安全性は author≠reviewer の PR レビューと、register の human review
-必須ゲート ([Register / Catalog](register-catalog.md)「script / plugin artifact は常に human review 必須」)
-に依存します。
+script / plugin artifact のコード安全性は author≠reviewer の PR レビューに依存します。register は、承認した内容と
+配布形態が一致しないものを止めます ([Register / Catalog](register-catalog.md)「承認の意味と根拠」)。
 
 directory skill の `evals/` (adversarial なテスト材料) は例外です。eval prompt は「skill が
 転記/実行しないこと」を検証するため、injection 文字列・fake な絶対パス・email を意図的に

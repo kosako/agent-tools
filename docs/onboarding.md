@@ -43,9 +43,9 @@ shared/<category>/personal-*        ← source asset + manifest (sidecar .asset.
 ```
 
 実行は手動。典型的には `setup.sh` で build → register → connect → sync を通す
-(dry-run で確認 → `setup.sh --apply`)。setup は register の exit 3 (human review 待ちの entry がある) を
-致命にせず先へ進む。個別に `build.sh && register.sh && sync.sh` と繋ぐと、review 待ちが 1 つでも
-あれば sync に進まない。個別に回して instruction を初めて配るときは sync の前に
+(dry-run で確認 → `setup.sh --apply`)。setup は register の exit 3 (`human_review_required` の entry がある。承認が要るのに
+有効な承認が無いもの) を致命にせず先へ進む。個別に `build.sh && register.sh && sync.sh` と繋ぐと、
+`human_review_required` の entry が 1 つでもあれば sync に進まない。個別に回して instruction を初めて配るときは sync の前に
 `connect.sh --apply` で所有を確立する(冪等・初回のみ)。connect は catalog に registered な
 instruction entry が無いと skip するので、register の後に回す。sync は register と connect の両方の後。
 図の順 (`setup.sh` と同じ build → register → connect → sync) は推奨ではなく必須の順。CI は PR ごとに
@@ -112,12 +112,12 @@ medium の扱いは段階で異なる:
 - **register** (`Register::Runner#run`): medium を `review.human_review` と
   突き合わせ、catalog に `registered` / `human_review_required` を記録する。
   script / plugin に解決される asset と、宣言 risk が `medium` / `unknown` の asset も、finding の
-  有無によらず human review 必須 (`Register::Runner#review_needed?`。[register-catalog](register-catalog.md)
-  「script / plugin artifact は常に human review 必須」「宣言 risk の enforce」)。
+  有無によらず承認が要る (`Register::Runner#review_needed?`。承認の根拠は [register-catalog](register-catalog.md)
+  の「承認の意味と根拠」)。
 - **sync** (`Sync::Runner#plan_for_entry`): catalog を読み、`registered` の artifact
   だけ配置する。`human_review_required` / catalog 不在は理由つきで skip。
 
-「build は生成する、human review 未解決のものは sync が止める」という一貫した流れ。
+「build は生成する、承認が要るのに有効な承認が無いものは sync が止める」という一貫した流れ。
 詳細は [register-catalog](register-catalog.md)。
 
 ### 4.2 prompt injection 検査の二層構造
@@ -168,7 +168,7 @@ medium の扱いは段階で異なる:
 | 配置済み plugin | `~/.config/opencode/plugins/personal-*.js` | — | sync (--apply) |
 | status JSON | stdout のみ | — | status |
 
-原則: **manifest = 人間が宣言する metadata、catalog = 機械が計測した結果**。
+原則: **manifest = 変更の作者が PR で宣言する metadata、catalog = 機械が計測した結果**。
 check 結果を manifest に書き戻さない (diff churn を避ける)。
 
 ## 6. ここまでの流れと現在地
@@ -194,7 +194,7 @@ self-test が対応して CI で回る (加えて配布 script asset の純ロ�
 
 `shared/` には実 asset が 52 個 (source kind は skill 13 / workflow 1 / instruction 1 / script 36 / plugin 1) 入っている
 (2026-12-19、[Assets.load_all](../scripts/lib/assets.rb) による manifest 集計)。
-directory 形式 skill・複数 target・script kind (safe-gh / hook など)・content-bound human review gate
+directory 形式 skill・複数 target・script kind (safe-gh / hook など)・内容に紐づく承認の gate
 を持つ medium asset (`personal-asset-miner` の runtime-state) まで、多様な asset 形状で
 pipeline を実証済み。skill 作成は skill-creator で `shared/skills/<name>/` に作り、
 check/build/register → PR → 相互レビュー → merge → sync の確立フローで回す。撤去も

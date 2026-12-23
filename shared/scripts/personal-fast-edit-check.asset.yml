@@ -8,7 +8,7 @@ targets:
 risk:
   prompt_injection: low
   privacy: low
-# script kind は実行コード配布のため常に human review 必須 (#147)。
+# script kind は実行コード配布のため、risk によらず承認が要る (#147)。
 # 本 script は #203 (Phase 2) の実装 PR で author≠reviewer レビューのうえ承認。
 # #239 の Codex adapter は Claude 独立レビューと native smoke 後、ユーザーの条件付き
 # 作業・マージ承認に基づき内容紐づけ承認を更新。AI review 単独による承認ではない。

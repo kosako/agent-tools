@@ -225,7 +225,7 @@ status=0
 grep -q "rejected asset" "$tmp/r10" || fail "missing rejected message"
 [ ! -e "$tmp/drej/generated/catalog.json" ] || fail "catalog must not be written on rejected"
 
-# --- case 12: script kind は実行コード配布のため human review 必須 (#147)。
+# --- case 12: script kind は実行コード配布のため承認が要る (#147)。
 #     宣言 risk low・finding なしでも approved が無ければ human_review_required (exit 3) ---
 mkdir -p "$tmp/script/shared/scripts"
 printf '#!/bin/sh\necho hi\n' > "$tmp/script/shared/scripts/personal-demo-script.sh"
@@ -326,7 +326,7 @@ rm -f "$tmp/repocopy/generated/catalog.json"
   || fail "repository register should pass: $(cat "$tmp/r8")"
 [ -f "$tmp/repocopy/generated/catalog.json" ] || fail "repository catalog missing"
 
-# --- case 13: plugin kind は OpenCode の process の中で動く実行コードなので human review 必須 (#295)。
+# --- case 13: plugin kind は OpenCode の process の中で動く実行コードなので承認が要る (#295)。
 #     宣言 risk low・finding なしでも approved が無ければ human_review_required (exit 3) ---
 mkdir -p "$tmp/plugin/shared/plugins"
 printf 'export default { id: "personal-demo-plugin", server: async () => ({}) };\n' \
