@@ -485,6 +485,82 @@ Build::Runner.class_eval do
   alias_method :run, :run_without_failure
 end
 
+# --- #1033: manifest の検証に失敗したら、作り直さない。生成の側も、出力先の外になる path を、消す前に拒む ---
+# 名前の `..` は、一時 directory (TMPDIR の下) の generated/codex/<kind の dir>/ から、fixture の victim を指す。
+victim = File.join(TMP, "victim")
+up = "../" * 5
+write(File.join(victim, "keep.txt"), "keep\n")
+write("#{victim}.js", "keep\n")
+write("#{victim}-script", "keep\n")
+outside = lambda do
+  [victim, *Dir.glob(File.join(victim, "**", "*"), File::FNM_DOTMATCH), "#{victim}.js", "#{victim}-script", *Dir.glob("#{TMP}/victim*")].uniq.sort.map do |path|
+    st = File.lstat(path)
+    [path, st.ino, st.mtime.to_r, st.file? ? File.binread(path) : nil]
+  end
+end
+broken = {
+  "skill" => ["shared/skills/personal-esc", "md", "markdown", %w[codex claude-code], "#{up}victim"],
+  "script" => ["shared/scripts/personal-esc", "rb", "text", %w[codex claude-code], "#{up}victim-script"],
+  "plugin" => ["shared/plugins/personal-esc", "js", "text", %w[opencode], "#{up}victim"],
+}
+plans_of = ->(homes) { Sync::Runner.new(REPO, homes).plan.select { |p| p.code == :up_to_date } }
+tool_homes = { "codex" => CODEX, "claude-code" => CLAUDE, "opencode" => OPENCODE }
+kept = outside.call
+broken.each do |kind, (base, ext, format, targets, name)|
+  src = "#{base}.#{ext}"
+  write(File.join(REPO, src), kind == "skill" ? skill_md("personal-esc", "body") : "// body\n")
+  manifest(File.join(REPO, "#{base}.asset.yml"), name, kind, src, format, targets, approved: kind == "skill" ? nil : kind)
+  # doctor: 検証の失敗を報告し、正しく配備した target は未検査にする。
+  out, rc = doctor("#1033 #{kind}")
+  check(rc == 1 && out.include?("fail: check: manifest_validation=fail"), "#1033 #{kind}: doctor reports the validation failure: #{rc} #{out}")
+  TARGETS.each { |tool, target| expect_unverified("#1033 #{kind}", out, tool, target, "manifest validation failed") }
+  check(outside.call == kept, "#1033 #{kind}: doctor must not touch files outside its temporary directory")
+  # 生成の側だけでも、victim を消さず、書かずに止まる (doctor の判定を外しても守る)。
+  results, leftover = BodyCheck.run(REPO, plans_of.call(tool_homes), avoid: [REPO, *tool_homes.values, AGENTS], fragment: nil,
+                                                                     env: { "TMPDIR" => TEMP })
+  check(results.size == TARGETS.size && results.map(&:to_a).uniq == [[:unverified, "could not rebuild (Build::OutputPathError)"]],
+        "#1033 #{kind}: the builder refuses the name: #{results.map(&:to_a).uniq.inspect}")
+  check(outside.call == kept && !leftover && Dir.children(TEMP).empty?, "#1033 #{kind}: the builder must not touch files outside its output root")
+  FileUtils.rm_f([File.join(REPO, src), File.join(REPO, "#{base}.asset.yml")])
+end
+out, rc = doctor("#1033 fixed")
+check(rc.zero?, "#1033: doctor passes again after the manifest is removed: #{out}")
+expect_all_match("#1033 fixed", out)
+# 名前の形ごと。どの kind でも、出力先を作る前に止まる (generated/ の中の別の場所を指す名前も)。
+bad_names = ["..", ".", "", "../x", "a/b", "a/../../../../x", "/x", "A", "a b", "a\n", "a\0", nil, 5, ["a"]]
+missed = %w[skill script plugin].product(bad_names).reject do |kind, name|
+  root = File.join(TEMP, "names")
+  FileUtils.mkdir_p(root)
+  tool_name = kind == "plugin" ? "opencode" : "codex"
+  asset = { name: name, kind: kind, targets: [tool_name], manifest_path: "x.asset.yml", compatibility: nil,
+            source: { "path" => "shared/scripts/personal-tool.rb", "format" => "text" } }
+  original = Assets.method(:load_all)
+  Assets.define_singleton_method(:load_all) { |_| [asset] }
+  begin
+    Build::Runner.new(REPO, out_root: root).run
+    false
+  rescue Build::OutputPathError
+    Dir.children(root).empty?
+  ensure
+    Assets.define_singleton_method(:load_all, original)
+    FileUtils.rm_rf(root)
+  end
+end
+check(missed.empty?, "#1033: every bad name is refused before anything is created: #{missed.inspect}")
+# 出力先の path そのものの検査 (register も使う)。
+root = File.join(TMP, "guard-root")
+refused = lambda do |path|
+  Build.guard_output_path!(root, path)
+  false
+rescue ArgumentError
+  true
+end
+paths = { "generated" => false, "generated/a" => false, "generated/a/b.js" => false, "generated/a..b" => false,
+          "generated/../x" => true, "generated/a/../../x" => true, "generated/a/.." => true, "generated/a/." => true,
+          "generated/" => true, "generated//a" => true, "other" => true, "generatedx" => true }
+wrong = paths.reject { |rel, want| refused.call("#{root}/#{rel}") == want }
+check(wrong.empty?, "#1033: guard_output_path! takes only normalized paths under generated/: #{wrong.inspect}")
+
 # --- D12 の続き: symlink の行き先を、辿らずに読んで比べる (木の読み取りの部品を実物の file system で見る) ---
 links = File.join(TMP, "links")
 %w[a b].each { |side| FileUtils.mkdir_p(File.join(links, side)) }

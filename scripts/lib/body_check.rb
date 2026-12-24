@@ -10,6 +10,7 @@
 #   実行 bit も比べない。
 # - 作り直した marker の build_id が配備先の marker と違う (配備の後に source が変わった) とき、作り直しや読み取りに
 #   失敗したときは、一致ともずれとも言わず未検査にする。
+# - 呼び出し側 (doctor) は、manifest の検証を通ったときだけ呼ぶ (#1033)。
 # - 書くのは、repo・tool home・agents home の外の一時 directory だけで、終わると消す。理由に例外の文言 (path を
 #   含みうる) は出さず、class の名前だけを出す。
 #

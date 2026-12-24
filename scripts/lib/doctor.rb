@@ -127,7 +127,9 @@ module Doctor
       level = generated["stale"].zero? ? "ok" : "warn"
       report(level, "generated", "#{generated['total']} artifact(s), #{generated['stale']} stale")
 
-      bodies = body_results
+      # manifest の検証に失敗したときは、作り直さない (#1033)。生成の側は、検証済みの manifest を前提に、名前から出力先の path を
+      # 組み立てて、消してから書く。
+      bodies = checks["manifest_validation"] == "pass" ? body_results : Hash.new(BodyCheck.unverified("manifest validation failed"))
       status["sync_targets"].each do |t|
         # deployed_but_inactive = 未登録 (gate 中) なのに target の path に何かが残っている = 掃除対象の
         # 可能性があるので warn (#186)。止まったとは読めないよう、status の注を同じ行に載せる (#723)。

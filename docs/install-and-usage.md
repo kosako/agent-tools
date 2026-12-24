@@ -197,6 +197,8 @@ status も doctor も見ません。
   含む名前は escape して 1 行に収めます。exit は 0 のままです。
 - `info: target: … managed (body not verified: <理由>)`: 一致ともずれとも言えないとき。例えば、配備の後に source が
   変わった (`source changed since the deployed build`)、作り直しや読み取りに失敗した、一時 directory の置き場が無い、です。
+  manifest の検証に失敗しているときは、作り直しを始めず、`managed` の target をすべて
+  `manifest validation failed` で未検査にします (#1033)。manifest を直してから、もう一度走らせます。
   理由に例外の文言は出さず、class の名前だけを出します。
 
 一時 directory は、`TMPDIR`、system の一時 directory、`/tmp` の順に、repo・tool home・agents home の外にあるものだけを
