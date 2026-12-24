@@ -663,10 +663,14 @@ held_collect = lambda do |point, &work|
   [lock_log, lock_go].each { |path| FileUtils.rm_f(path) }
   env = { "RUBYOPT" => "--disable-gems -r#{lock_hook}", "FAKE_LOCK_LOG" => lock_log, "FAKE_LOCK_GO" => lock_go, "FAKE_LOCK_POINT" => point }
   held = Thread.new { Open3.capture3(env, [ENTRY, ENTRY], "collect", "--repo", MAIN, "--issue", "7", chdir: MAIN) }
-  200.times { File.exist?(lock_log) && File.read(lock_log).include?(point) ? break : sleep(0.05) }
-  assert(held.alive? && File.read(lock_log).lines.last.start_with?(point), "the first collect waits #{point} the lock")
-  work.call
-  File.write(lock_go, "")
+  begin
+    200.times { File.exist?(lock_log) && File.read(lock_log).include?(point) ? break : sleep(0.05) }
+    assert(held.alive? && File.read(lock_log).lines.last.start_with?(point), "the first collect waits #{point} the lock")
+    work.call
+  ensure
+    File.write(lock_go, "")
+    held.join # 途中で失敗しても、待たせた collect を残さない
+  end
   JSON.parse(held.value.first)
 end
 # 1 つが lock を持つ間は、もう 1 つを断り、何も書かない。
@@ -741,14 +745,16 @@ tar_go = File.join(ROOT, "tar.go")
 File.write(clone_file, "changed before the kill\n")
 File.binwrite(untracked, "first untracked")
 finish(run, nonce, RESULT, 17)
-killed = Process.spawn({ "FAKE_TAR_READY" => tar_ready, "FAKE_TAR_GO" => tar_go }, [ENTRY, ENTRY], "collect", "--repo", MAIN, "--issue", "7",
-                       chdir: MAIN, out: File::NULL, err: File::NULL)
+# 途中で失敗したときに、残った tar ごと止められるよう、専用の process group で起動する。
+group = Process.spawn({ "FAKE_TAR_READY" => tar_ready, "FAKE_TAR_GO" => tar_go }, [ENTRY, ENTRY], "collect", "--repo", MAIN, "--issue", "7",
+                      chdir: MAIN, out: File::NULL, err: File::NULL, pgroup: true)
+reaped = over = false
 begin
   400.times { File.size?(tar_ready) ? break : sleep(0.05) }
   orphan = File.read(tar_ready).to_i
-  Process.kill("KILL", killed)
-  Process.wait(killed)
-  killed = nil
+  Process.kill("KILL", group)
+  Process.wait(group)
+  reaped = true
   assert(orphan > 1 && Process.kill(0, orphan) == 1, "tar outlives the killed collect")
   File.binwrite(untracked, "second untracked, longer than the first")
   failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
@@ -767,10 +773,13 @@ begin
   end
   assert(over && backups.call == recorded_backup, "a tar left by a killed collect does not write the recorded backup")
 ensure
-  File.write(tar_go, "")
-  if killed
-    Process.kill("KILL", killed)
-    Process.wait(killed)
+  unless over
+    begin
+      Process.kill("KILL", -group)
+    rescue Errno::ESRCH, Errno::EPERM
+      nil # group はもう無い
+    end
+    Process.wait(group) unless reaped
   end
 end
 # その間に packet の run が別の run に替わったら、今の run の lock を取り直して回収する。
