@@ -168,6 +168,7 @@ worker に packet と GitHub を開けない。run dir は worker の書込先�
 完了では `run` を `last_run` へ移す。停止では snapshot の照合後に変更を退避して記録を残す。
 照合・退避の失敗は packet を更新せず返す。file の契約と置換の規則は `docs/codex-worker-run.md` を参照する。
 停止を記録した run に `collect` を重ねない。重ねると `already-stopped` で断られ、記録も退避も変わらない (#1034)。
+同じ run の `collect` を同時に 2 つ動かさない。2 つ目は `collect-running` で断られるので、1 つ目の返却を待つ。
 再開が許可されたら、§3 の順で `launch` する。
 
 ## 9. 回収 (fetch) と trailer 検査と PR

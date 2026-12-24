@@ -587,6 +587,111 @@ assert(kept.call.size == numbered + 3 && BACKUPS.all? { |file| File.binread(File
 assert(Dir.children(third).sort == (BACKUPS - ["wip-untracked.tar"]).sort && File.read(File.join(third, "wip-unstaged.patch")).include?("+changed again"),
        "recollect: the parts of the failed backup are kept")
 assert(File.read(File.join(run, "wip-unstaged.patch")).include?("+changed a third time"), "recollect: the last backup is the present one")
+# 前の退避が在るかを確かめられないとき (ENOENT でない error) は、不在とみなさず、新しい退避を始めない。
+stat_fault = File.join(ROOT, "stat-fault.rb")
+File.write(stat_fault, <<~'CODE')
+  # 本物の I/O error と同じく、lstat は例外、存在を聞く method は false にする。
+  module StatFault
+    def lstat(path)
+      raise Errno::EIO if File.basename(path.to_s) == ENV["FAKE_STAT_FAIL"]
+      super
+    end
+    %w[exist? symlink?].each do |name|
+      define_method(name) { |path| File.basename(path.to_s) == ENV["FAKE_STAT_FAIL"] ? false : super(path) }
+    end
+  end
+  File.singleton_class.prepend(StatFault)
+CODE
+latest = backups.call
+before = [kept.call, latest]
+File.write(clone_file, "changed while a backup cannot be read\n")
+BACKUPS.each do |file|
+  finish(run, nonce, RESULT, 17)
+  result = failure("collect", "clone", "io", { "RUBYOPT" => "--disable-gems -r#{stat_fault}", "FAKE_STAT_FAIL" => file })
+  assert(result["backup_step"] == "previous" && [kept.call, backups.call] == before, "recollect: an unreadable #{file} is not taken as absent: #{result}")
+end
+# 番号の directory と同じ名前のものが在れば、形によらず次の番号を使う (先の無い symlink も数える)。
+taken = File.join(run, "wip-previous-#{kept.call.size + 1}")
+File.symlink(File.join(ROOT, "nowhere"), taken)
+failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+after_link = File.join(run, "wip-previous-#{kept.call.size}")
+assert(File.symlink?(taken) && after_link != taken && BACKUPS.all? { |file| File.binread(File.join(after_link, file)) == latest[file] },
+       "recollect: a taken number is skipped: #{kept.call}")
+File.unlink(taken)
+
+# 同じ run の collect は 1 つだけ進む。flock の前と後で止める注入で、2 つの collect の順序を決める。
+lock_hook = File.join(ROOT, "lock-hook.rb")
+File.write(lock_hook, <<~'CODE')
+  module LockHook
+    def flock(*)
+      hold("before")
+      super.tap { hold("after") }
+    end
+
+    def hold(point)
+      File.open(ENV.fetch("FAKE_LOCK_LOG"), "a") { |f| f.puts("#{point} #{path}") }
+      return unless ENV["FAKE_LOCK_POINT"] == point && !@held
+      @held = true
+      200.times { File.exist?(ENV.fetch("FAKE_LOCK_GO")) ? break : sleep(0.05) }
+    end
+  end
+  File.prepend(LockHook)
+CODE
+lock_log = File.join(ROOT, "lock.log")
+lock_go = File.join(ROOT, "lock.go")
+# point で止めた collect を裏で起動し、止まっている間に block を走らせてから進める。戻り値は、その collect の返却。
+held_collect = lambda do |point, &work|
+  [lock_log, lock_go].each { |path| FileUtils.rm_f(path) }
+  env = { "RUBYOPT" => "--disable-gems -r#{lock_hook}", "FAKE_LOCK_LOG" => lock_log, "FAKE_LOCK_GO" => lock_go, "FAKE_LOCK_POINT" => point }
+  held = Thread.new { Open3.capture3(env, [ENTRY, ENTRY], "collect", "--repo", MAIN, "--issue", "7", chdir: MAIN) }
+  200.times { File.exist?(lock_log) && File.read(lock_log).include?(point) ? break : sleep(0.05) }
+  assert(held.alive? && File.read(lock_log).lines.last.start_with?(point), "the first collect waits #{point} the lock")
+  work.call
+  File.write(lock_go, "")
+  JSON.parse(held.value.first)
+end
+# 1 つが lock を持つ間は、もう 1 つを断り、何も書かない。
+finish(run, nonce, RESULT, 17)
+result = held_collect.call("after") do
+  tree = run_tree(run)
+  File.write(ENV.fetch("FAKE_HERDR_LOG"), "")
+  refused = failure("collect", "launch-record", "collect-running")
+  assert(refused["run_dir"] == run && refused["phase"] == "records" && refused["packet"] == { "written" => false } && events.empty? && run_tree(run) == tree,
+         "a second collect is refused and writes nothing: #{refused}")
+end
+assert(result["reason_code"] == "executor-exit" && result["packet"]["state"] == "blocked", "the first collect goes on: #{result}")
+# packet を読んだ後、lock を取る前に、別の collect が停止を記録したら、読み直して断る。
+finish(run, nonce, RESULT, 17)
+tree = nil
+result = held_collect.call("before") do
+  File.write(clone_file, "changed before the other collect\n")
+  failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+  tree = run_tree(run)
+  File.write(clone_file, "cleaned after the stop\n")
+end
+assert(result["reason_code"] == "already-stopped" && result["packet"] == { "written" => false, "state" => "blocked", "record" => "run" } && run_tree(run) == tree,
+       "a collect that read the packet before the stop does not touch the backup: #{result}")
+# 同じ run のまま packet だけが変わったら (依頼の追記など)、読み直して回収を続ける。自分の lock とは競合しない。
+finish(run, nonce, RESULT, 17)
+result = held_collect.call("before") do
+  text = File.read(PACKET)
+  File.write(PACKET, text.sub("## 結果\n") { "追記した依頼\n\n## 結果\n" })
+end
+assert(result["reason_code"] == "executor-exit" && result["request"] == "changed" && result["packet"]["written"], "a changed packet is read again: #{result}")
+# run directory が無い記録は、今までどおり起動の記録が無いものとして断る。
+recorded(File.join(ROOT, "gone-run"))
+failure("collect", "launch-record", "no-launch-record")
+# その間に packet の run が別の run に替わったら、今の run の lock を取り直して回収する。
+finish(run, nonce, RESULT, 17)
+tree = run_tree(run)
+next_run = File.join(ROOT, "next-run")
+result = held_collect.call("before") do
+  FileUtils.cp_r(run, next_run)
+  finish(next_run, nonce, RESULT, 17)
+end
+assert(result["run_dir"] == next_run && result["reason_code"] == "executor-exit" && run_tree(run) == tree &&
+       File.read(lock_log).lines.map(&:chomp) == ["before #{run}", "after #{run}", "before #{next_run}", "after #{next_run}"],
+       "a replaced run is locked again before it is collected: #{result} #{File.read(lock_log)}")
 # 質問で止めた run も、停止を記録済みなので断る。
 finish(run, nonce, RESULT.sub(" なし。 ", "判断が必要です。"))
 failure("collect", "executor-result", "worker-question", {}, [], changed: true)
