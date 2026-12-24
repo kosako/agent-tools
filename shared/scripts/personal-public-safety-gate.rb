@@ -67,19 +67,26 @@ module PublicSafetyGate
   LOCAL_PATTERNS_PATH = File.join(ENV["HOME"].to_s, ".config", "agent-tools",
                                   "public-safety-patterns.local")
 
+  # token の前後の境界 (#1032)。どの形式も使える文字は ASCII だけなので、ASCII の英数字が続くかで見る。正規表現の `\b` は
+  # Unicode の文字も単語の文字とみなすので使わない。
+  # BEFORE は、長い英数字の列の途中に接頭辞と同じ並びがあるだけの行を外す。AFTER は、長さの決まった形式にだけ付け、
+  # 決まった長さより長い列を外す。長さの下限だけの形式は、下限に届けば検出するので、後ろの境界を持たない。
+  BEFORE = /(?<![A-Za-z0-9])/.freeze
+  AFTER = /(?![A-Za-z0-9])/.freeze
+
   # 既知の token 形。誤検知が実質出ない精度の高いものだけを definite に置く。
   # 汎用の「それっぽい代入」は SUSPICIOUS_PATTERN (警告どまり) 側。
   DEFINITE_PATTERNS = {
     # PGP の armor は `PRIVATE KEY BLOCK` (#430)。
     "private-key-block" => /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/,
-    "github-token" => /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|\bgithub_pat_[A-Za-z0-9_]{22,}\b/,
-    "aws-access-key" => /\bAKIA[0-9A-Z]{16}\b/,
-    "slack-token" => /\bxox[baprs]-[0-9A-Za-z-]{10,}\b/,
-    "anthropic-key" => /\bsk-ant-[A-Za-z0-9_-]{20,}\b/,
+    "github-token" => /#{BEFORE}(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}#{AFTER}|github_pat_[A-Za-z0-9_]{22,})/,
+    "aws-access-key" => /#{BEFORE}AKIA[0-9A-Z]{16}#{AFTER}/,
+    "slack-token" => /#{BEFORE}xox[baprs]-[0-9A-Za-z-]{10,}/,
+    "anthropic-key" => /#{BEFORE}sk-ant-[A-Za-z0-9_-]{20,}/,
     # OpenAI は project / service account / admin の接頭辞と、旧形式 (sk- + 英数字 48 文字) (#430)。
-    "openai-key" => /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}\b/,
-    "openai-key-legacy" => /\bsk-[A-Za-z0-9]{48}\b/,
-    "stripe-key" => /\bsk_(?:live|test)_[A-Za-z0-9]{16,}\b/,
+    "openai-key" => /#{BEFORE}sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/,
+    "openai-key-legacy" => /#{BEFORE}sk-[A-Za-z0-9]{48}#{AFTER}/,
+    "stripe-key" => /#{BEFORE}sk_(?:live|test)_[A-Za-z0-9]{16,}/,
   }.freeze
 
   # 「credential らしき代入」ヒューリスティック。過検出しうるので suspicious (警告のみ)。

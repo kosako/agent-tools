@@ -105,6 +105,35 @@ check("OpenAI の旧形式 (sk- + 48 文字) を検出",
       hits("k = " + "sk-" + "c" * 48).include?("openai-key-legacy"))
 check("sk- の短い値は検出しない",
       hits("k = " + "sk-" + "d" * 10).empty?)
+# #1032: 既知の形式の前後の境界。値は実行時に組み、そのままの形で file に残さない。
+# [検出名, 接頭辞, 続く文字, 長さ, 長さが決まっているか]
+forms = [
+  *%w[ghp gho ghu ghs ghr].map { |kind| ["github-token", "#{kind}_", "a1B2", 36, true] },
+  ["github-token", "github" + "_pat_", "a1_B", 22, false],
+  ["aws-access-key", "AK" + "IA", "A1B2", 16, true],
+  *%w[b a p r s].map { |kind| ["slack-token", "xox#{kind}-", "a1-B", 10, false] },
+  ["anthropic-key", "sk-" + "ant-", "a1_B", 20, false],
+  *%w[proj svcacct admin].map { |kind| ["openai-key", "sk-#{kind}-", "a1_B", 20, false] },
+  ["openai-key-legacy", "sk" + "-", "a1B2", 48, true],
+  *%w[live test].map { |kind| ["stripe-key", "sk_#{kind}_", "a1B2", 16, false] },
+]
+check("境界の表が、接頭辞のある形式をすべて持つ",
+      forms.map(&:first).uniq.sort == (PublicSafetyGate::DEFINITE_PATTERNS.keys - ["private-key-block"]).sort)
+around = ["", " ", "\t", "\"", "'", "=", "/", "-", "_", "。", "、", "「", "」", "(", ")", "あ", "ン", "ー", "漢", "é", "Ａ", "０"]
+forms.each do |name, prefix, chars, size, fixed|
+  value = ->(n) { prefix + (chars * n)[0, n] }
+  token = value.call(size)
+  missed = around.product(around).reject { |before, after| hits("#{before}#{token}#{after}").include?(name) }
+  check("#{prefix} の値を、前後の文字によらず検出 (#1032): #{missed.first(5)}", missed.empty?)
+  check("#{prefix} の値を、日本語の文の途中で検出 (#1032)", hits("設定に#{token}を書いた。").include?(name))
+  # 英数字の列の途中にある同じ並びと、短い値は検出しない。
+  %w[x Z 9].each { |c| check("#{prefix} の前に #{c} が続く列は検出しない (#1032)", !hits("#{c}#{token}").include?(name)) }
+  check("#{prefix} の短い値は検出しない (#1032)", around.none? { |c| hits("あ#{value.call(size - 1)}#{c == '-' || c == '_' ? '' : c}").include?(name) })
+  # 長さの決まった形式は長すぎる列を外し、下限だけの形式は長い値も検出する。
+  [1, 40].each do |extra|
+    check("#{prefix} の #{extra} 文字長い値 (#1032)", hits("あ#{value.call(size + extra)}い").include?(name) == !fixed)
+  end
+end
 check("regex source 自身は検出しない (self-hosting)",
       hits("/\\bAKIA[0-9A-Z]{16}\\b/").empty?)
 check("allow pragma で skip",
@@ -493,6 +522,30 @@ set -e
 echo "$out" | grep -q "stdin:2: \[github-token\]" || fail "stdin finding should carry stdin:line: $out"
 echo "$out" | grep -q "$gh_token" && fail "stdin mode must not echo the secret value"
 echo "$out" | grep -q "再実行" || fail "stdin mode hint should say re-run, not re-commit: $out"
+
+# #1032: 日本語の文の途中にある値を、入口ごとに止める (stdin / commit message / staged diff)
+set +e
+out=$(printf 'clean\n設定に%sを書いた。\n' "$gh_token" | (cd "$tmp/nogit" && as_human ruby "$pubsafe_src" --stdin 2>&1))
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "stdin mode: a token inside Japanese text should block (rc=$rc)"
+echo "$out" | grep -q "stdin:2: \[github-token\]" || fail "stdin mode: Japanese line should carry stdin:line: $out"
+echo "$out" | grep -q "$gh_token" && fail "stdin mode must not echo the secret value in Japanese text"
+printf '題名\n\n設定に%sを書いた。\n' "$gh_token" > "$tmp/ja-message"
+set +e
+(cd "$tmp/nogit" && as_human ruby "$pubsafe_src" --commit-msg "$tmp/ja-message" >/dev/null 2>&1)
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "commit-msg mode: a token inside Japanese text should block (rc=$rc)"
+printf '設定に%sを書いた。\n' "$gh_token" > "$repo/ja.txt"
+(cd "$repo" && git add ja.txt)
+set +e
+out=$(cd "$repo" && as_human ruby "$pubsafe_src" 2>&1)
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "pre-commit mode: a token inside Japanese text should block (rc=$rc)"
+echo "$out" | grep -q "ja.txt:1: \[github-token\]" || fail "pre-commit mode: Japanese line should name file:line: $out"
+(cd "$repo" && git rm -q --cached ja.txt && rm ja.txt)
 
 # #1009: stdin mode では allow pragma が効かない。印と token が同じ行なら止め、案内は印を勧めない
 set +e
