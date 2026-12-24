@@ -17,7 +17,7 @@ risk:
 # #1034 で停止を記録した run の再回収と、同じ run の同時の回収を断り、停止の記録の前に失敗した回収の退避を番号つきの directory に残す。
 review:
   human_review: approved
-  approved_build_id: sha256:5c806d94ae2e100ce4da467af113f94ecfadd20ac28cdefc2546fea4298d9446
+  approved_build_id: sha256:319e33ea4b04591b69d957f040d75681f750c6e96500f2475a0ea50166a0c5bb
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-codex-worker-run.rb

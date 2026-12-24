@@ -31,6 +31,17 @@ write_exec(File.join(BIN, "pgrep"), "#!#{FAKE_SHELL}\n" + <<~'FAKE')
   exit 1
 FAKE
 write_exec(File.join(BIN, "ps"), "#!/bin/sh\nprintf 'ruby\\n'\n")
+# 本物の tar を呼ぶ前に、失敗させるか、FAKE_TAR_GO が出来るまで待つ (30 秒まで)。
+ENV["FAKE_TAR_REAL"] = Open3.capture3("which", "tar").first.strip
+write_exec(File.join(BIN, "tar"), "#!#{FAKE_SHELL}\n" + <<~'FAKE')
+  [ -n "${FAKE_TAR_FAIL+set}" ] && exit 1
+  if [ -n "${FAKE_TAR_READY+set}" ]; then
+    echo $$ > "$FAKE_TAR_READY"
+    i=0
+    while [ ! -e "$FAKE_TAR_GO" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+  fi
+  exec "$FAKE_TAR_REAL" "$@"
+FAKE
 RESULT = <<~TEXT.gsub(" なし。\n", " なし。 \n")
   ### 到達点
   PRIVATE-RESULT
@@ -593,7 +604,7 @@ File.write(stat_fault, <<~'CODE')
   # 本物の I/O error と同じく、lstat は例外、存在を聞く method は false にする。
   module StatFault
     def lstat(path)
-      raise Errno::EIO if File.basename(path.to_s) == ENV["FAKE_STAT_FAIL"]
+      raise Errno.const_get(ENV.fetch("FAKE_STAT_ERROR", "EIO")) if File.basename(path.to_s) == ENV["FAKE_STAT_FAIL"]
       super
     end
     %w[exist? symlink?].each do |name|
@@ -618,6 +629,14 @@ after_link = File.join(run, "wip-previous-#{kept.call.size}")
 assert(File.symlink?(taken) && after_link != taken && BACKUPS.all? { |file| File.binread(File.join(after_link, file)) == latest[file] },
        "recollect: a taken number is skipped: #{kept.call}")
 File.unlink(taken)
+# 無いと確かめた後に退避の file が現れても、開いて上書きしない。lstat だけを ENOENT にして、その順序を作る。
+appeared = File.join(run, "wip-untracked.tar")
+appeared_bytes = File.binread(appeared)
+File.binwrite(untracked, "a new untracked file")
+finish(run, nonce, RESULT, 17)
+result = failure("collect", "clone", "io", { "RUBYOPT" => "--disable-gems -r#{stat_fault}", "FAKE_STAT_FAIL" => File.basename(appeared), "FAKE_STAT_ERROR" => "ENOENT" })
+assert(result["backup_step"] == "untracked" && File.binread(appeared) == appeared_bytes, "recollect: a backup that appears after the check is not overwritten: #{result}")
+File.unlink(untracked)
 
 # 同じ run の collect は 1 つだけ進む。flock の前と後で止める注入で、2 つの collect の順序を決める。
 lock_hook = File.join(ROOT, "lock-hook.rb")
@@ -690,10 +709,17 @@ fifo = File.join(ROOT, "fifo-run")
 File.mkfifo(fifo)
 recorded(fifo)
 writer = Process.spawn("/bin/sh", "-c", "sleep 20; : > \"$1\"", "sh", fifo, pgroup: true)
-failure("collect", "launch-record", "no-launch-record")
-assert(Process.wait(writer, Process::WNOHANG).nil?, "a run that is a FIFO is refused without waiting for a writer")
-Process.kill("KILL", -writer)
-Process.wait(writer)
+ended = nil
+begin
+  failure("collect", "launch-record", "no-launch-record")
+  ended = Process.wait(writer, Process::WNOHANG)
+  assert(ended.nil?, "a run that is a FIFO is refused without waiting for a writer")
+ensure
+  unless ended
+    Process.kill("KILL", -writer)
+    Process.wait(writer)
+  end
+end
 # lock のために開くときだけ run directory が無く、その後に現れても、lock を持たずに先へ進まない。
 open_fault = File.join(ROOT, "open-fault.rb")
 File.write(open_fault, <<~'CODE')
@@ -709,6 +735,44 @@ finish(run, nonce, RESULT, 17)
 tree = run_tree(run)
 failure("collect", "launch-record", "no-launch-record", { "RUBYOPT" => "--disable-gems -r#{open_fault}", "FAKE_OPEN_FAIL" => run })
 assert(run_tree(run) == tree, "a run that cannot be locked is not touched")
+# collect だけが kill されて tar が残り、次の collect が停止を記録した後に tar が動いても、記録済みの退避は変わらない。
+tar_ready = File.join(ROOT, "tar.ready")
+tar_go = File.join(ROOT, "tar.go")
+File.write(clone_file, "changed before the kill\n")
+File.binwrite(untracked, "first untracked")
+finish(run, nonce, RESULT, 17)
+killed = Process.spawn({ "FAKE_TAR_READY" => tar_ready, "FAKE_TAR_GO" => tar_go }, [ENTRY, ENTRY], "collect", "--repo", MAIN, "--issue", "7",
+                       chdir: MAIN, out: File::NULL, err: File::NULL)
+begin
+  400.times { File.size?(tar_ready) ? break : sleep(0.05) }
+  orphan = File.read(tar_ready).to_i
+  Process.kill("KILL", killed)
+  Process.wait(killed)
+  killed = nil
+  assert(orphan > 1 && Process.kill(0, orphan) == 1, "tar outlives the killed collect")
+  File.binwrite(untracked, "second untracked, longer than the first")
+  failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+  recorded_backup = backups.call
+  assert(recorded_backup["wip-untracked.tar"].include?("second untracked"), "the next collect records its own backup")
+  File.unlink(untracked)
+  File.write(tar_go, "")
+  over = 400.times.any? do
+    begin
+      Process.kill(0, orphan)
+      sleep 0.05
+      false
+    rescue Errno::ESRCH
+      true
+    end
+  end
+  assert(over && backups.call == recorded_backup, "a tar left by a killed collect does not write the recorded backup")
+ensure
+  File.write(tar_go, "")
+  if killed
+    Process.kill("KILL", killed)
+    Process.wait(killed)
+  end
+end
 # その間に packet の run が別の run に替わったら、今の run の lock を取り直して回収する。
 finish(run, nonce, RESULT, 17)
 tree = run_tree(run)
@@ -764,8 +828,7 @@ File.write(fault, <<~'CODE')
   module BackupFault
     def capture3(*args, **opts)
       argv = args.flatten
-      if (ENV["FAKE_BACKUP_FAIL"] == "unstaged" && argv.include?("diff") && !argv.include?("--cached")) ||
-         (ENV["FAKE_BACKUP_FAIL"] == "tar" && argv.first == "tar")
+      if argv.include?("diff") && !argv.include?("--cached")
         return ["PRIVATE-RESULT", "PRIVATE-GATE", Struct.new(:exitstatus).new(1)]
       end
       super
@@ -773,10 +836,21 @@ File.write(fault, <<~'CODE')
   end
   Open3.singleton_class.prepend(BackupFault)
 CODE
-%w[unstaged tar].each do |step|
+# tar を起動できない、または一覧を渡し切れない。
+popen_fault = File.join(ROOT, "popen-fault.rb")
+File.write(popen_fault, <<~'CODE')
+  module PopenFault
+    def popen(*)
+      raise Errno::EPIPE
+    end
+  end
+  IO.singleton_class.prepend(PopenFault)
+CODE
+[["unstaged", { "RUBYOPT" => "--disable-gems -r#{fault}" }], ["untracked", { "FAKE_TAR_FAIL" => "1" }],
+ ["untracked", { "RUBYOPT" => "--disable-gems -r#{popen_fault}" }]].each do |step, faults|
   finish(run, nonce, RESULT, 17)
-  result = failure("collect", "clone", "backup", { "RUBYOPT" => "--disable-gems -r#{fault}", "FAKE_BACKUP_FAIL" => step })
-  assert(result["backup_step"] == (step == "tar" ? "untracked" : step), "specific backup step")
+  result = failure("collect", "clone", "backup", faults)
+  assert(result["backup_step"] == step, "specific backup step")
 end
 
 # Empty first result leaves all bytes of the launch record and packet unchanged.

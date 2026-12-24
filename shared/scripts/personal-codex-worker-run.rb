@@ -838,12 +838,29 @@ module CodexWorkerRun
         "staged" => ["wip-staged.patch", %w[diff --cached --binary --no-textconv --no-ext-diff]],
         "unstaged" => ["wip-unstaged.patch", %w[diff --binary --no-textconv --no-ext-diff]] }.each do |step, (file, args)|
         @backup_step = step
-        File.binwrite(File.join(@run, file), command(git(@clone, *args), "backup"))
+        text = command(git(@clone, *args), "backup")
+        create_backup(file) { |out| out.write(text) }
       end
       @backup_step = "untracked"
       names = command(git(@clone, "ls-files", "--others", "--exclude-standard", "-z"), "backup")
-      command(["tar", "-C", @clone, "--null", "-T", "-", "-cf", File.join(@run, "wip-untracked.tar")], "backup", names)
+      create_backup("wip-untracked.tar") { |out| stop("backup") unless archive_untracked(names, out) }
       @backup_step = nil
+    end
+
+    # 退避の file は、lock を持つ collect が新しく作って開くだけにする。既にある file は開かない (EXCL) ので、どの順序でも、
+    # 前の退避に書かない (#1034)。
+    def create_backup(file, &block)
+      File.open(File.join(@run, file), File::WRONLY | File::CREAT | File::EXCL | File::BINARY, &block)
+    end
+
+    # names (NUL 区切り) の file を tar にして out に書く。tar には出力先の path を渡さず、開いた out だけを渡す。collect だけが
+    # 止められて tar が残っても、後の回収が作った file には書けない。戻り値は成功したか。
+    def archive_untracked(names, out)
+      argv = [%w[tar tar], "-C", @clone, "--null", "-T", "-", "-cf", "-", { out: out, err: File::NULL }]
+      IO.popen(argv, "wb") { |tar| tar.write(names) }
+      $?.success?
+    rescue SystemCallError
+      false
     end
 
     # 依頼が同じと確かめられたときだけ、次の入口を置き換える。違うときは、足した依頼の入口を残す (#719)。
@@ -919,7 +936,8 @@ module CodexWorkerRun
     end
 
     # 同じ run の collect を 1 つに限る (#1034)。2 つが open を読んだまま進むと、後の 1 つが、停止を記録した後の退避を
-    # 上書きする。run directory そのものに flock をかけるので、file は増えず、process が終われば外れる。
+    # 上書きする。run directory そのものに flock をかけるので、file は増えない。run の終わりに閉じ、途中で止められても、
+    # process が終われば外れる。
     # lock を取れたときだけ戻る。directory が無い・directory でないときも、ここで断る (後で現れても先へ進まない)。
     # NONBLOCK は、run が FIFO を指すときに、開く所で待ち続けないため。
     def lock_run
@@ -1303,6 +1321,8 @@ module CodexWorkerRun
       failure(e)
     rescue StandardError
       failure(Stop.new("io"))
+    ensure
+      @run_lock&.close
     end
 
     def failure(error)
