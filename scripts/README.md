@@ -34,12 +34,13 @@ test はその 1 本だけが止まり、失敗の行に理由が出ます。残
 
 - 上限の値は `run-all.rb` の `LIMITS` です。`--max-footprint-mb` と `--max-seconds` で変えられます。CI も手元も同じ値で走ります。
   `--dir` を渡したときは、どちらかの option を渡したときだけ包みます。
-- 上限は test 1 本の値です。同時に走るのは `--jobs` の本数に `LANE` の本数を足した数なので、全体の memory の最大は、その本数を
-  掛けた値になります。
+- 上限は test 1 本の値です。同時に走るのは `--jobs` の本数に `LANE` の本数を足した数なので、全体の memory の目安は、その本数を
+  掛けた値です。保証ではありません。`personal-safe-run` は 0.25 秒ごとに測るので、次に測るまでは上限を超えられます。包まない test と
+  `personal-safe-run` 自身の memory も数えません。
 - 外側から `run-all.rb` をまとめて `personal-safe-run` で包んでも、memory の上限は test に届きません。test は別の process group で
   走り、`personal-safe-run` は自分が起動した group だけを測るためです。
-- `safe-run-test.sh` は包みません (`UNGUARDED` の表)。`personal-safe-run` が壊れて常に成功を返しても、この test が失敗を出せるように
-  するためです。
+- `--dir` を渡さないとき、`safe-run-test.sh` は包みません (`UNGUARDED` の表)。`personal-safe-run` が壊れて常に成功を返しても、この test が失敗を出せるように
+  するためです。`--dir` を渡したときは表を使わないので、上限を渡せばすべての test を包みます。
 - INT か TERM で止めると、包んだ test の後始末は `personal-safe-run` が行います。TERM を無視する test があると、終わるまで数秒かかります。
   `run-all.rb` を SIGKILL で止めると後始末は走らず、test は自分の時間の上限まで残ります。
 - test が自分で別の process group に移した process には、上限も停止も届きません ([docs/safe-run.md](../docs/safe-run.md) の「限界」)。

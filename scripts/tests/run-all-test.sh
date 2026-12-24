@@ -963,7 +963,8 @@ File.write(ARGV[at + 1], ENV["GUARD_FAKE"]) unless ENV["GUARD_FAKE"].empty?
 exit ENV["GUARD_EXIT"].to_i
 FAKE
 good = { "version" => 1, "command_started" => true, "reason" => nil, "command_exit" => 0, "command_signal" => nil,
-         "peak_footprint_mib" => 5.0, "cleanup_complete" => true }
+         "exit_status" => 0, "peak_footprint_mib" => 5.0, "cleanup_complete" => true }
+odd = "the report of safe-run does not agree with exit 0"
 left = "warning: processes of L/a-test.sh may be left (safe-run did not finish its cleanup)"
 # [report (文字列はそのまま書く), safe-run の exit code, FAIL の行の中身 (nil は成功), 残りうるという行の有無]
 table = [
@@ -978,6 +979,13 @@ table = [
   [good.merge("command_exit" => nil, "command_signal" => 9), 0, "signal 9", false],
   [good.merge("command_started" => false), 0, "cannot start", false],
   [good, 3, "safe-run ended with exit 3", false],
+  # 値どうしが食い違う report と、項目の欠けた report は、safe-run が exit 0 でも成功にしない。
+  [good.merge("exit_status" => 137), 0, odd, false],
+  [good.merge("exit_status" => nil), 0, odd, false],
+  [good.merge("command_started" => nil), 0, odd, false],
+  [good.merge("command_started" => "true"), 0, odd, false],
+  *%w[command_started reason command_signal exit_status].map { |key| [good.reject { |k, _| k == key }, 0, odd, false] },
+  [good.reject { |k, _| k == "command_exit" }, 0, "exit nil", false],
   [good.merge("reason" => "footprint"), 0, "over the memory limit: 5.0 MiB, limit 4096 MiB", false],
   [good.merge("reason" => "time"), 0, "over the time limit: 120 s", false],
   [good.merge("reason" => "monitor"), 137, "stopped by safe-run: monitor", false],
@@ -1017,10 +1025,95 @@ sender.join
 check "guard: a safe-run that does not end is killed after its own grace, with a warning: #{code} #{waited} #{out.string}",
       code == 1 && waited >= 2.9 && waited < 15 && out.string.lines.map(&:chomp).include?(left) && gone.call(pid_in.call(ENV["GUARD_READY"]))
 %w[GUARD_READY GUARD_GO].each { |k| ENV.delete(k) }
+
+# safe-run が最初の TERM を取りこぼしても、送り直した TERM で test の group まで止まる。偽の safe-run は、safe-run と同じく別の
+# group で子を走らせ、最初の TERM を数えるだけにする。2 回目で子を止めて終わる。
+deaf = File.join(tmp, "guard-deaf.rb")
+File.write(deaf, <<'FAKE')
+count = 0
+trap("TERM") { count += 1 }
+child = Process.spawn("i=0; while [ -e \"$GUARD_GO\" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done", pgroup: true)
+File.write(ENV["GUARD_READY"], child.to_s)
+300.times { sleep 0.1 if count < 2 && File.exist?(ENV["GUARD_GO"]) }
+exit 1 if count < 2
+Process.kill("KILL", -child)
+Process.wait(child)
+exit 143
+FAKE
+ENV["GUARD_READY"] = File.join(tmp, "guard.deaf")
+ENV["GUARD_GO"] = go
+out = StringIO.new
+runner = RunAll.new(dir: dir, jobs: 1, label: "L", limits: wide, safe_run: deaf, guard_grace: 10, out: out)
+sender = Thread.new do
+  limit = Time.now + 20
+  sleep 0.05 until File.size?(ENV["GUARD_READY"]) || Time.now > limit
+  Process.kill("TERM", Process.pid)
+end
+code = runner.run
+sender.join
+check "guard: a safe-run that misses the first TERM gets another one, and its test is stopped: #{code} #{out.string}",
+      code == 1 && !out.string.include?("may be left") && pid_in.call(ENV["GUARD_READY"]) > 1 && gone.call(pid_in.call(ENV["GUARD_READY"]))
+%w[GUARD_READY GUARD_GO].each { |k| ENV.delete(k) }
+
+# 先に終わった test の group には、回収した後に signal を送らない (pid が使い回されると、無関係な group に届く)。すぐ終わる test と
+# 猶予を使い切る test を、包む形と包まない形で混ぜ、回収と signal の順を記録する。split は、leader だけが TERM で終わり、TERM を無視する
+# 子が残る test (group への KILL が要る)。
+module SignalOrder
+  EVENTS = []
+  def kill(signal, *pids)
+    pids.each { |pid| EVENTS << [:kill, signal, pid.abs] unless signal == 0 }
+    super
+  end
+
+  def wait(*args)
+    super.tap { |pid| EVENTS << [:reap, nil, pid] if pid }
+  end
+
+  def wait2(*args)
+    super.tap { |pid, _| EVENTS << [:reap, nil, pid] if pid }
+  end
+end
+Process.singleton_class.prepend(SignalOrder)
+mixed = File.join(tmp, "guard-mixed.rb")
+File.write(mixed, <<'FAKE')
+name = File.basename(ARGV.last, ".sh")
+trap("TERM", name.start_with?("slow") ? "IGNORE" : "DEFAULT")
+File.write(File.join(ENV["GUARD_READY"], name), Process.pid.to_s)
+300.times { sleep 0.1 if File.exist?(ENV["GUARD_GO"]) }
+FAKE
+dir = mkdir.call
+ready = mkdir.call
+names = %w[fast-guarded slow-guarded fast-bare slow-bare split-bare]
+(names - %w[split-bare]).each do |name|
+  mk.call(dir, "#{name}.sh", "#{"trap '' TERM; " if name.start_with?('slow')}echo $$ > '#{ready}/#{name}'; #{hold}")
+end
+mk.call(dir, "split-bare.sh", "( trap '' TERM; #{hold} ) & echo $$ > '#{ready}/split-bare'; #{hold}")
+ENV["GUARD_READY"] = ready
+ENV["GUARD_GO"] = go
+out = StringIO.new
+runner = RunAll.new(dir: dir, jobs: 5, label: "L", limits: wide, safe_run: mixed, guard_grace: 4, out: out,
+                    unguarded: { "fast-bare.sh" => "why", "slow-bare.sh" => "why", "split-bare.sh" => "why" })
+sender = Thread.new do
+  limit = Time.now + 20
+  sleep 0.05 until names.all? { |name| File.size?(File.join(ready, name)) } || Time.now > limit
+  Process.kill("TERM", Process.pid)
+end
+SignalOrder::EVENTS.clear
+code = runner.run
+sender.join
+%w[GUARD_READY GUARD_GO].each { |k| ENV.delete(k) }
+events = SignalOrder::EVENTS.dup
+orders = names.map { |name| [name, events.select { |e| e[2] == pid_in.call("#{ready}/#{name}") }.map { |e| e[1] || e[0] }] }.to_h
+check "guard: a group gets no signal after its leader is reaped: #{code} #{orders.inspect} #{out.string}",
+      code == 1 && orders == { "fast-guarded" => ["TERM", :reap], "slow-guarded" => ["TERM"] * orders["slow-guarded"].count("TERM") + ["KILL", :reap],
+                               "fast-bare" => ["TERM", :reap], "slow-bare" => ["TERM", "KILL", :reap], "split-bare" => ["TERM", "KILL", :reap] } &&
+      orders["slow-guarded"].count("TERM") >= 2
 # safe-run の後始末の最長 (4 段と、診断) より長く待つ。safe-run の値が変わったら、ここで落ちる。
 # (safe-run は macOS の外でも読めるので、定数だけを使う。)
 load RunAll::SAFE_RUN
 longest = SafeRun::GRACE_SECONDS * 4 + SafeRun::DIAG_TOTAL_SECONDS
+# TERM を取りこぼしたときは、送り直すまでの分も待つ。
+longest += RunAll::RESEND
 check "guard: the wait is longer than the cleanup of safe-run: #{RunAll::GUARD_GRACE} > #{longest}", RunAll::GUARD_GRACE > longest
 
 # 包まない test は、safe-run を通らない (偽の safe-run は test を起動しないので、通れば b の出力が無い)。

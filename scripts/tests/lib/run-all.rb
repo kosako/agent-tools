@@ -102,6 +102,11 @@ class RunAll
   # test の group が残る。safe-run が test の group を止め切って report を書くまでの最長 (後始末の 4 段が 2 秒ずつと、診断の
   # 1 秒) より長くする。
   GUARD_GRACE = 15
+  # 残っている safe-run に TERM を送り直す間隔の秒。safe-run は、起動してすぐ handler を置く前に、TERM を一瞬だけ無視する。その間に
+  # 届いた TERM は失われ、safe-run が後から test を起動する。送り直しても、safe-run の後始末は 1 回だけ走る。
+  RESEND = 1
+  # 正常に終わった test の report の値。1 つでも違うか欠けていれば、成功にしない。
+  CLEAN = { "command_started" => true, "reason" => nil, "command_exit" => 0, "command_signal" => nil, "exit_status" => 0 }.freeze
   # 止めるときに、test の group が消えたかを見る間隔の秒。KILL までに待つ長さは GRACE が決める。
   POLL = 0.01
 
@@ -255,10 +260,11 @@ class RunAll
 
     case report["reason"]
     when nil
-      if !report["command_started"] then "cannot start"
+      if report["command_started"] == false then "cannot start"
       elsif report["command_signal"] then "signal #{report['command_signal']}"
       elsif report["command_exit"] != 0 then "exit #{report['command_exit'].inspect}"
       elsif ended then "safe-run ended with #{ended}"
+      elsif CLEAN.any? { |key, value| !report.key?(key) || report[key] != value } then "the report of safe-run does not agree with exit 0"
       end
     when "footprint" then "over the memory limit: #{report['peak_footprint_mib']} MiB, limit #{@limits.fetch(:footprint_mb)} MiB"
     when "time" then "over the time limit: #{@limits.fetch(:seconds)} s"
@@ -334,6 +340,8 @@ class RunAll
   end
 
   # 走っている test の group を止め、それまでの出力を出す (止まっていた test を調べられるように)。戻り値は false。
+  # leader (直接の子) は、最後の signal を送るまで回収しない。先に回収すると、ほかの test を待つ間に pid が使い回され、
+  # 無関係な group に signal が届きうる。
   def stop
     @stopped = true
     tests = @running.values
@@ -341,10 +349,10 @@ class RunAll
     guarded, bare = tests.partition(&:report)
     started = now
     tests.each { |t| signal_group("TERM", t.pid) }
-    wait_groups(tests, started + GRACE)
-    bare.each { |t| signal_group("KILL", t.pid) }
-    unfinished = wait_groups(guarded, started + @guard_grace)
-    guarded.each { |t| signal_group("KILL", t.pid) }
+    left = wait_groups(tests, started + GRACE)
+    (left & bare).each { |t| signal_group("KILL", t.pid) }
+    unfinished = wait_groups(left & guarded, started + @guard_grace)
+    unfinished.each { |t| signal_group("KILL", t.pid) }
     tests.each do |t|
       begin
         Process.wait(t.pid)
@@ -360,12 +368,19 @@ class RunAll
     false
   end
 
-  # tests の group が全部消えるか、deadline を過ぎるまで待つ。戻り値は、まだ残っている test。
+  # tests の group が全部消えるか、deadline を過ぎるまで待つ。戻り値は、まだ残っている test。待つ間、包んだ test には TERM を
+  # 送り直す。包まない test には送り直さない (test の trap が、後始末の途中でもう一度走らないように)。
   def wait_groups(tests, deadline)
+    left = tests
+    again = now + RESEND
     loop do
-      left = tests.select { |t| group_alive?(t.pid) }
+      left = left.select { |t| group_alive?(t.pid) }
       return left if left.empty? || now >= deadline
 
+      if now >= again
+        left.each { |t| signal_group("TERM", t.pid) if t.report }
+        again = now + RESEND
+      end
       sleep POLL
     end
   end
@@ -376,13 +391,8 @@ class RunAll
     nil
   end
 
-  # leader を回収しながら、group に生きている process が残っているかを見る (EPERM は zombie だけの group)。
+  # leader を回収せずに、group に生きている process が残っているかを見る (macOS では、zombie だけの group への kill は EPERM)。
   def group_alive?(pid)
-    begin
-      Process.wait(pid, Process::WNOHANG)
-    rescue Errno::ECHILD
-      nil
-    end
     Process.kill(0, -pid)
     true
   rescue Errno::ESRCH, Errno::EPERM
