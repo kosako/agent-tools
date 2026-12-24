@@ -67,6 +67,7 @@ herdr の失敗を含め、書いた起動記録と作成済みの file は削�
 停止を記録済みの run は、`records` の初めに断ります (#1034)。
 同じ run の `collect` は 1 つだけ進みます。2 つ目は、1 つ目が動いている間は `collect-running` で断ります。
 1 つ目が終わった直後に進んだ 2 つ目は、packet を読み直してから、断るか回収するかを決めます。
+この排他は run directory そのものへの lock です。`collect` が動いている間は、run directory を移動も差し替えもしません。
 初回の空の結果では `completion` で止まります。
 異常終了などの停止経路は `snapshot`、`backup`、`transcription` の順に進みます。
 その後、`completion` で停止理由を返します。
@@ -533,7 +534,8 @@ state と記録、回復の順は「停止後の state と回復 (正本)」に�
 run directory を読み書きする前に止まるので、最初の退避は、後で clone を片付けても残ります。
 退避の後、停止を記録する前に失敗した run は `open` のままなので、原因を直して回収し直せます。
 そのとき、残っている退避は消さずに `wip-previous-<番号>/` へ移し、今の clone の変更を新しく退避します。
-番号は 1 から順に付け、`wip-previous-1/` がいちばん古い退避です。packet の entry には新しい退避の file 名だけを書きます。
+番号は 1 から順に試し、使用中の番号は飛ばします。途中の番号を消していなければ、番号の小さい方が古い退避です。
+packet の entry には新しい退避の file 名だけを書きます。
 前の退避があるかを確かめられないときと、移せないときは、`io` (`backup_step` は `previous`) で止まり、新しい退避を始めません。
 移す途中で止まると、空の `wip-previous-<番号>/` が残るか、1 回分の退避が 2 つに分かれます。移せた file はその directory に、残りは
 run directory にあり、残りは次の回収で次の番号へ移ります。`previous` で止まった run の退避を復元するときは、続く番号の directory も見ます。

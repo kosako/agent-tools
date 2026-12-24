@@ -920,15 +920,18 @@ module CodexWorkerRun
 
     # 同じ run の collect を 1 つに限る (#1034)。2 つが open を読んだまま進むと、後の 1 つが、停止を記録した後の退避を
     # 上書きする。run directory そのものに flock をかけるので、file は増えず、process が終われば外れる。
+    # lock を取れたときだけ戻る。directory が無い・directory でないときも、ここで断る (後で現れても先へ進まない)。
+    # NONBLOCK は、run が FIFO を指すときに、開く所で待ち続けないため。
     def lock_run
       @run_lock&.close
       @run_lock = nil
-      return unless @row["run"]
+      stop("no-launch-record") unless @row["run"]
 
-      @run_lock = File.open(@row["run"], File::RDONLY)
+      @run_lock = File.open(@row["run"], File::RDONLY | File::NONBLOCK)
+      stop("no-launch-record") unless @run_lock.stat.directory?
       stop("collect-running") unless @run_lock.flock(File::LOCK_EX | File::LOCK_NB)
-    rescue Errno::ENOENT
-      nil # run directory が無い。read_launch_record が断る。
+    rescue Errno::ENOENT, Errno::ENOTDIR
+      stop("no-launch-record")
     end
 
     def collect

@@ -678,9 +678,37 @@ result = held_collect.call("before") do
   File.write(PACKET, text.sub("## 結果\n") { "追記した依頼\n\n## 結果\n" })
 end
 assert(result["reason_code"] == "executor-exit" && result["request"] == "changed" && result["packet"]["written"], "a changed packet is read again: #{result}")
-# run directory が無い記録は、今までどおり起動の記録が無いものとして断る。
-recorded(File.join(ROOT, "gone-run"))
+# run directory が無い、directory でない、途中が file の記録は、起動の記録が無いものとして断る。
+plain = File.join(ROOT, "plain-run")
+File.write(plain, "")
+[File.join(ROOT, "gone-run"), plain, File.join(plain, "run")].each do |path|
+  recorded(path)
+  failure("collect", "launch-record", "no-launch-record")
+end
+# run が FIFO を指していても、書き手を待たない。待つ版では、20 秒後の書き手が先に終わる。
+fifo = File.join(ROOT, "fifo-run")
+File.mkfifo(fifo)
+recorded(fifo)
+writer = Process.spawn("/bin/sh", "-c", "sleep 20; : > \"$1\"", "sh", fifo, pgroup: true)
 failure("collect", "launch-record", "no-launch-record")
+assert(Process.wait(writer, Process::WNOHANG).nil?, "a run that is a FIFO is refused without waiting for a writer")
+Process.kill("KILL", -writer)
+Process.wait(writer)
+# lock のために開くときだけ run directory が無く、その後に現れても、lock を持たずに先へ進まない。
+open_fault = File.join(ROOT, "open-fault.rb")
+File.write(open_fault, <<~'CODE')
+  module OpenFault
+    def open(path, *args, &block)
+      raise Errno::ENOENT if path == ENV["FAKE_OPEN_FAIL"]
+      super
+    end
+  end
+  File.singleton_class.prepend(OpenFault)
+CODE
+finish(run, nonce, RESULT, 17)
+tree = run_tree(run)
+failure("collect", "launch-record", "no-launch-record", { "RUBYOPT" => "--disable-gems -r#{open_fault}", "FAKE_OPEN_FAIL" => run })
+assert(run_tree(run) == tree, "a run that cannot be locked is not touched")
 # その間に packet の run が別の run に替わったら、今の run の lock を取り直して回収する。
 finish(run, nonce, RESULT, 17)
 tree = run_tree(run)
