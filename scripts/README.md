@@ -19,7 +19,8 @@ self-tests は `tests/lib/run-all.rb` が 3 本ずつ並べて走らせます (#
 そのときは、CI と同じく Node.js 18.1 以上が `PATH` に要ります。版は `node --version` で確かめます (下限の正本は
 `.github/workflows/test.yml` の step の `Assert runner Node meets the test floor`)。`safe-run-test.sh`・`opencode-plugin-test.sh`・
 `probe-opencode-plugin-test.sh` は node を使い、無ければ落ちます。全部を走らせる command は
-`ruby scripts/tests/lib/run-all.rb --jobs 4` で、memory と時間の上限は `personal-safe-run` で付けます。
+`ruby scripts/tests/lib/run-all.rb --jobs 4` です。memory と時間の上限は `run-all.rb` が test ごとに付けるので、外側を
+`personal-safe-run` で包む必要はありません (下の「test ごとの上限」)。
 test は自分の一時 dir の中だけを書き換えます。repo の作業ツリー、HOME、決まった path、決まった port は、並んで走るほかの
 test と共有です。実時間の上限に厳しく、並べると揺れる test は、`run-all.rb` の表 (`ALONE`) に理由と一緒に入れます。
 `ALONE` の test は、ほかの test (下の `LANE` を含む) が全部終わった後に走らせ、ほかの test とは重ねません。`ALONE` の
@@ -27,6 +28,21 @@ test どうしは 2 本 (`ALONE_JOBS`) まで並べます。`--jobs` が 1 な�
 待つ時間が大半で CPU をほとんど使わない test (今は `ci-runner-test.sh`) は、表 (`LANE`) に理由と一緒に入れます。
 並べる数に数えずに、最初から走らせます。ほかの test は、表 (`ORDER`) の長い test を先に起動し、残りを名前の順に
 起動します (#910)。`ORDER` の秒は CI の目安で、古くなっても結果は変わらず、詰め方が悪くなるだけです。
+
+test ごとの上限 (#1030): `run-all.rb` は、test を 1 本ずつ repo の `shared/scripts/personal-safe-run.rb` で包みます。上限を超えた
+test はその 1 本だけが止まり、失敗の行に理由が出ます。残りの test は最後まで走ります。
+
+- 上限の値は `run-all.rb` の `LIMITS` です。`--max-footprint-mb` と `--max-seconds` で変えられます。CI も手元も同じ値で走ります。
+  `--dir` を渡したときは、どちらかの option を渡したときだけ包みます。
+- 上限は test 1 本の値です。同時に走るのは `--jobs` の本数に `LANE` の本数を足した数なので、全体の memory の最大は、その本数を
+  掛けた値になります。
+- 外側から `run-all.rb` をまとめて `personal-safe-run` で包んでも、memory の上限は test に届きません。test は別の process group で
+  走り、`personal-safe-run` は自分が起動した group だけを測るためです。
+- `safe-run-test.sh` は包みません (`UNGUARDED` の表)。`personal-safe-run` が壊れて常に成功を返しても、この test が失敗を出せるように
+  するためです。
+- INT か TERM で止めると、包んだ test の後始末は `personal-safe-run` が行います。TERM を無視する test があると、終わるまで数秒かかります。
+  `run-all.rb` を SIGKILL で止めると後始末は走らず、test は自分の時間の上限まで残ります。
+- test が自分で別の process group に移した process には、上限も停止も届きません ([docs/safe-run.md](../docs/safe-run.md) の「限界」)。
 
 `run-all.rb` は、test に `RUBYOPT` の `--disable-gems` を足して渡します (先に設定された値は前に残す。#910)。
 test は Ruby を何度も起動し、起動ごとの RubyGems の読み込みが CI の時間を延ばしていました。test と、test が起動する

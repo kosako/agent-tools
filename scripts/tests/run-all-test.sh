@@ -15,6 +15,9 @@
 #   数を守る、ALONE は LANE の終わりを待つ、数える、止める、表の検査。#910)。数を守ることと、ALONE が待つことは、
 #   題材の印に加えて、runner 自身の行の順 (start: と --- L/) でも見る。
 # - T9: 先に起動する test の表 (ORDER。表の順に先に起動し、残りは名前の順、表の検査。#910)。
+# - T10: test ごとの上限 (#1030)。本物の personal-safe-run と組み合わせ、memory と時間の上限を超えた test だけが止まって失敗に
+#   なること、中断で test の process が残らないこと、safe-run の結果の読み方 (偽の safe-run で、report と exit code の組)、
+#   包まない test の表 (UNGUARDED)、引数ごとの上限を見る。
 # 3 つの表は --dir では使わない。使えば、表の名前が --dir の dir に無いので exit 2 になり、T1 が落ちる。
 # 題材の test は、この test の一時 dir の中に作る。repo の test は走らせない。
 set -eu
@@ -843,5 +846,228 @@ check "order: every entry of the table is a pool test of this repository, with s
       RunAll::ORDER.values.all? { |s| s.is_a?(Integer) && s > 0 } && RunAll::ORDER.values.each_cons(2).all? { |x, y| x >= y }
 exit(@failed.zero? ? 0 : 1)
 RUBY
+
+# --- T10: test ごとの上限 (#1030) ------------------------------------------------------------------------
+# 本物の personal-safe-run と組み合わせて見る。題材の loop は、印の file (go) が無くなるか、300 回 (30 秒あまり) 待つと
+# 自分で終わる (runner が止めなくても、残らない)。
+ruby -r"$script_dir/lib/check_helper" - "$runner" "$tmp" "$script_dir" <<'RUBY'
+require "json"
+require "stringio"
+require "timeout"
+require ARGV[0]
+tmp = ARGV[1]
+go = File.join(tmp, "guard.go")
+File.write(go, "")
+at_exit { File.delete(go) if File.exist?(go) }
+mkdir = -> { Dir.mktmpdir("guard-", tmp) }
+mk = lambda do |dir, name, body|
+  File.write(File.join(dir, name), "#!/bin/sh\n#{body}\n")
+  File.chmod(0o755, File.join(dir, name))
+end
+# 広い上限 (止めない case 用)。
+wide = { footprint_mb: 4096, seconds: 120 }
+run = lambda do |dir, limits, **rest|
+  out = StringIO.new
+  code = RunAll.new(dir: dir, jobs: 2, label: "L", limits: limits, out: out, **rest).run
+  [code, out.string]
+end
+# pid の process が消えるまで、3 秒まで待つ。
+gone = lambda do |pid|
+  limit = Time.now + 3
+  begin
+    loop do
+      Process.kill(0, pid)
+      return false if Time.now > limit
+
+      sleep 0.05
+    end
+  rescue Errno::ESRCH
+    true
+  end
+end
+pid_in = ->(path) { File.file?(path) ? File.read(path).to_i : 0 }
+hold = "i=0; while [ -e '#{go}' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done"
+
+# memory: test の子が上限を超えたら、その test だけが止まり、失敗として出る。横の test と、後の test は成功する。
+dir = mkdir.call
+grow = "ruby --disable-gems -e 'File.write(ARGV[0], Process.pid.to_s); s = \"x\" * (400 * 1024 * 1024); 300.times { sleep 0.1 if File.exist?(ARGV[1]) && s }' '#{tmp}/guard.grow' '#{go}'"
+mk.call(dir, "a-test.sh", "echo 'a started'; #{grow} & wait")
+mk.call(dir, "b-test.sh", "echo b")
+mk.call(dir, "c-test.sh", "echo c")
+code, text = run.call(dir, wide.merge(footprint_mb: 200))
+grown = pid_in.call("#{tmp}/guard.grow")
+peak = text[/^FAIL: L\/a-test\.sh \(over the memory limit: ([0-9.]+) MiB, limit 200 MiB\)$/, 1]
+check "guard: a test over the memory limit is stopped and reported, and the others pass: #{code} #{text}",
+      code == 1 && peak.to_f > 200 && text.include?("a started") && text.include?("failed: 1 (L/a-test.sh)") &&
+      text.scan(/^FAIL: /).length == 1 && text.include?("over 3 tests") && !text.include?("may be left")
+check "guard: the process over the memory limit is gone: #{grown}", grown > 1 && gone.call(grown)
+
+# 時間: 上限を過ぎた test が、TERM を無視しても止まり、失敗として出る。
+dir = mkdir.call
+mk.call(dir, "a-test.sh", "trap '' TERM; echo $$ > '#{tmp}/guard.slow'; #{hold}")
+mk.call(dir, "b-test.sh", "echo b")
+code, text = run.call(dir, wide.merge(seconds: 1))
+check "guard: a test over the time limit is stopped and reported: #{code} #{text}",
+      code == 1 && text.include?("FAIL: L/a-test.sh (over the time limit: 1 s)\n") && text.scan(/^FAIL: /).length == 1
+check "guard: the process over the time limit is gone", pid_in.call("#{tmp}/guard.slow") > 1 && gone.call(pid_in.call("#{tmp}/guard.slow"))
+
+# 上限に当たらない test の終わり方は、包まないときと同じ行になる (T2 の ENDINGS と同じ種類)。
+dir = mkdir.call
+endings = { "pass" => ["echo hello", nil], "fail1" => ["echo why >&2; exit 1", "exit 1"], "fail2" => ["exit 2", "exit 2"],
+            "e137" => ["exit 137", "exit 137"], "term" => ["kill -TERM $$", "signal 15"], "kill" => ["kill -KILL $$", "signal 9"],
+            "noexec" => ["exit 0", "cannot start"] }
+endings.each { |name, (body, _)| mk.call(dir, "#{name}.sh", body) }
+File.chmod(0o644, File.join(dir, "noexec.sh"))
+code, text = run.call(dir, wide)
+want = endings.map { |name, (_, failure)| failure && "FAIL: L/#{name}.sh (#{failure})" }.compact
+check "guard: the endings of a guarded test are reported as those of a bare test: #{code} #{text}",
+      code == 1 && text.scan(/^FAIL: .*$/).sort == want.sort && text.include?("--- L/pass.sh\nhello\n") && text.include?("why\n")
+
+# 中断: TERM を無視する test と、その子まで止まってから、runner が終わる (runner が終わった時点で見る)。
+%w[TERM INT].each do |sig|
+  dir = mkdir.call
+  marks = %w[leader child other].map { |n| [n, File.join(tmp, "guard.#{sig}.#{n}")] }.to_h
+  mk.call(dir, "a-test.sh", "trap '' TERM INT; ( #{hold} ) & echo $! > '#{marks['child']}'; echo 'a started'; echo $$ > '#{marks['leader']}'; #{hold}")
+  mk.call(dir, "b-test.sh", "echo $$ > '#{marks['other']}'; #{hold}")
+  mk.call(dir, "c-test.sh", "echo never")
+  out = StringIO.new
+  runner = RunAll.new(dir: dir, jobs: 2, label: "L", limits: wide, out: out)
+  sender = Thread.new do
+    limit = Time.now + 20
+    sleep 0.05 until marks.values.all? { |m| File.size?(m) } || Time.now > limit
+    Process.kill(sig, Process.pid)
+  end
+  code = runner.run
+  sender.join
+  pids = marks.values.map { |m| pid_in.call(m) }
+  left = pids.select do |pid|
+    begin
+      Process.kill(0, pid)
+      true
+    rescue Errno::ESRCH
+      false
+    end
+  end
+  text = out.string
+  check "guard: #{sig} stops the guarded tests and their children before the runner ends: #{code} pids=#{pids.inspect} left=#{left.inspect} #{text}",
+        code == 1 && pids.all? { |pid| pid > 1 } && left.empty? && text.include?("interrupted; running: L/a-test.sh, L/b-test.sh") &&
+        text.include?("a started") && !text.include?("start: L/c-test.sh") && !text.include?("total ") && !text.include?("may be left")
+end
+
+# safe-run の結果を、exit code だけで成功にしない。偽の safe-run が書く report と exit code の組で見る。
+# 偽の safe-run は test を起動しない。GUARD_FAKE の JSON を report に書き (空なら書かない)、GUARD_EXIT で終わる。
+fake = File.join(tmp, "guard-fake.rb")
+File.write(fake, <<'FAKE')
+at = ARGV.index("--report")
+File.write(ARGV[at + 1], ENV["GUARD_FAKE"]) unless ENV["GUARD_FAKE"].empty?
+exit ENV["GUARD_EXIT"].to_i
+FAKE
+good = { "version" => 1, "command_started" => true, "reason" => nil, "command_exit" => 0, "command_signal" => nil,
+         "peak_footprint_mib" => 5.0, "cleanup_complete" => true }
+left = "warning: processes of L/a-test.sh may be left (safe-run did not finish its cleanup)"
+# [report (文字列はそのまま書く), safe-run の exit code, FAIL の行の中身 (nil は成功), 残りうるという行の有無]
+table = [
+  [good, 0, nil, false],
+  ["", 0, "no result from safe-run (exit 0)", false],
+  ["", 2, "no result from safe-run (exit 2)", false],
+  ["{", 0, "no result from safe-run (exit 0)", false],
+  ["[1]", 0, "no result from safe-run (exit 0)", false],
+  [good.merge("version" => 2), 0, "no result from safe-run (exit 0)", false],
+  [good.merge("command_exit" => 1), 0, "exit 1", false],
+  [good.merge("command_exit" => nil), 0, "exit nil", false],
+  [good.merge("command_exit" => nil, "command_signal" => 9), 0, "signal 9", false],
+  [good.merge("command_started" => false), 0, "cannot start", false],
+  [good, 3, "safe-run ended with exit 3", false],
+  [good.merge("reason" => "footprint"), 0, "over the memory limit: 5.0 MiB, limit 4096 MiB", false],
+  [good.merge("reason" => "time"), 0, "over the time limit: 120 s", false],
+  [good.merge("reason" => "monitor"), 137, "stopped by safe-run: monitor", false],
+  [good.merge("reason" => "interrupted"), 143, "stopped by safe-run: interrupted", false],
+  [good.merge("reason" => "time", "cleanup_complete" => false), 137, "over the time limit: 120 s", true],
+  [good.merge("cleanup_complete" => false), 0, nil, true],
+]
+dir = mkdir.call
+mk.call(dir, "a-test.sh", "exit 0")
+wrong = table.reject do |report, status, failure, warned|
+  ENV["GUARD_FAKE"] = report.is_a?(String) ? report : JSON.generate(report)
+  ENV["GUARD_EXIT"] = status.to_s
+  code, text = run.call(dir, wide, safe_run: fake)
+  code == (failure ? 1 : 0) && text.scan(/^FAIL: .*$/) == (failure ? ["FAIL: L/a-test.sh (#{failure})"] : []) &&
+    text.lines.map(&:chomp).include?(left) == warned
+end
+check "guard: only a report of a clean end is a pass (#{table.length}): #{wrong.first.inspect}", wrong.empty?
+%w[GUARD_FAKE GUARD_EXIT].each { |k| ENV.delete(k) }
+
+# 中断で safe-run が終わらないときは、待つ上限の後に KILL し、残りうることを書く。上限の間は待つ。
+stuck = File.join(tmp, "guard-stuck.rb")
+File.write(stuck, "trap('TERM', 'IGNORE'); File.write(ENV['GUARD_READY'], Process.pid.to_s); 300.times { sleep 0.1 if File.exist?(ENV['GUARD_GO']) }\n")
+ENV["GUARD_READY"] = File.join(tmp, "guard.stuck")
+ENV["GUARD_GO"] = go
+out = StringIO.new
+runner = RunAll.new(dir: dir, jobs: 1, label: "L", limits: wide, safe_run: stuck, guard_grace: 3, out: out)
+sent = nil
+sender = Thread.new do
+  limit = Time.now + 20
+  sleep 0.05 until File.size?(ENV["GUARD_READY"]) || Time.now > limit
+  sent = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  Process.kill("TERM", Process.pid)
+end
+code = runner.run
+waited = Process.clock_gettime(Process::CLOCK_MONOTONIC) - sent
+sender.join
+check "guard: a safe-run that does not end is killed after its own grace, with a warning: #{code} #{waited} #{out.string}",
+      code == 1 && waited >= 2.9 && waited < 15 && out.string.lines.map(&:chomp).include?(left) && gone.call(pid_in.call(ENV["GUARD_READY"]))
+%w[GUARD_READY GUARD_GO].each { |k| ENV.delete(k) }
+# safe-run の後始末の最長 (4 段と、診断) より長く待つ。safe-run の値が変わったら、ここで落ちる。
+# (safe-run は macOS の外でも読めるので、定数だけを使う。)
+load RunAll::SAFE_RUN
+longest = SafeRun::GRACE_SECONDS * 4 + SafeRun::DIAG_TOTAL_SECONDS
+check "guard: the wait is longer than the cleanup of safe-run: #{RunAll::GUARD_GRACE} > #{longest}", RunAll::GUARD_GRACE > longest
+
+# 包まない test は、safe-run を通らない (偽の safe-run は test を起動しないので、通れば b の出力が無い)。
+dir = mkdir.call
+%w[a b].each { |n| mk.call(dir, "#{n}-test.sh", "echo ran-#{n}") }
+ENV["GUARD_FAKE"] = JSON.generate(good)
+ENV["GUARD_EXIT"] = "0"
+code, text = run.call(dir, wide, safe_run: fake, unguarded: { "b-test.sh" => "why" })
+check "guard: a test of the UNGUARDED table does not go through safe-run: #{code} #{text}", code == 0 && text.include?("ran-b") && !text.include?("ran-a")
+%w[GUARD_FAKE GUARD_EXIT].each { |k| ENV.delete(k) }
+message = begin
+  run.call(dir, wide, unguarded: { "gone-test.sh" => "why" })
+  nil
+rescue RunAll::Usage => e
+  e.message
+end
+check "guard: a name of the UNGUARDED table that does not exist is a usage error: #{message.inspect}", message.to_s.include?("UNGUARDED names a test that does not exist: gone-test.sh")
+check "guard: the test of safe-run is not guarded, and every entry has a reason: #{RunAll::UNGUARDED.inspect}",
+      RunAll::UNGUARDED.key?("safe-run-test.sh") && (RunAll::UNGUARDED.keys - RunAll.names(ARGV[2])).empty? &&
+      RunAll::UNGUARDED.values.all? { |why| why.to_s.length >= 10 }
+
+# 入口: 引数ごとに、runner に渡る上限と表。repo の test では既定で包み、--dir では option を渡したときだけ包む。
+seen = nil
+RunAll.define_singleton_method(:new) do |**kw|
+  seen = kw
+  Struct.new(:run).new(0)
+end
+both = RunAll::LIMITS
+cases = {
+  [] => [both, RunAll::UNGUARDED],
+  ["--jobs", "4"] => [both, RunAll::UNGUARDED],
+  ["--max-footprint-mb", "300"] => [both.merge(footprint_mb: 300), RunAll::UNGUARDED],
+  ["--max-seconds", "7"] => [both.merge(seconds: 7), RunAll::UNGUARDED],
+  ["--dir", dir] => [nil, {}],
+  ["--dir", dir, "--max-seconds", "7"] => [both.merge(seconds: 7), {}],
+  ["--max-footprint-mb", "300", "--max-seconds", "7", "--dir", dir] => [{ footprint_mb: 300, seconds: 7 }, {}],
+}
+wrong = cases.reject { |argv, want| RunAll.main(argv) == 0 && seen.values_at(:limits, :unguarded) == want }
+check "guard: the limits and the table that each command line gives: #{wrong.inspect}", wrong.empty?
+check "guard: the default limits are in the range of safe-run: #{both.inspect}",
+      SafeRun::FOOTPRINT_RANGE.cover?(both[:footprint_mb]) && SafeRun::SECONDS_RANGE.cover?(both[:seconds]) &&
+      RunAll::LIMIT_RANGES == { footprint_mb: SafeRun::FOOTPRINT_RANGE, seconds: SafeRun::SECONDS_RANGE }
+exit(@failed.zero? ? 0 : 1)
+RUBY
+for bad in 0 -1 1.5 x '' 1048577 99999999; do run 2 --dir "$tmp/pick" --max-footprint-mb "$bad"; done
+for bad in 0 -1 1.5 x '' 86401; do run 2 --dir "$tmp/pick" --max-seconds "$bad"; done
+run 2 --dir "$tmp/pick" --max-seconds
+run 0 --dir "$tmp/pick" --max-footprint-mb 1048576 --max-seconds 86400
 
 echo "run-all-test: ok"

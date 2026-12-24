@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 # scripts/tests/*.sh を、決めた数ずつ並べて走らせる (#726)。CI の「Run self-tests」が呼ぶ。手元でも使える。
-# 使い方: ruby scripts/tests/lib/run-all.rb [--jobs N] [--dir DIR]
+# 使い方: ruby scripts/tests/lib/run-all.rb [--jobs N] [--dir DIR] [--max-footprint-mb N] [--max-seconds N]
 # tests/lib/ に置くのは、この file 自身が test として拾われないようにするため (拾うのは dir の直下の *.sh だけ)。
 #
 # 並べてよい前提: test は自分の一時 dir の中だけを書き換える。repo の作業ツリー、HOME、決まった path、決まった port は、
@@ -18,7 +18,15 @@
 #   - 出力は test ごとに file に取り、終わってからまとめて出す (並べても混ざらない)。止まった test が分かるように、
 #     始まりの行 (start:) だけは先に出す。
 #   - test の数は、この file が数える。走らせた数と見つけた数が違えば、失敗にする。
-#   - test の時間の上限は付けない (job の上限と、手元では personal-safe-run が持つ)。
+#
+# test ごとの上限 (#1030): test を 1 本ずつ personal-safe-run (repo の shared/scripts/ にあるもの) で包み、memory と時間の
+# 上限を付ける。safe-run は自分が起動した group だけを測るので、runner 全体を外から 1 回包む形では、別の group で走る test に
+# 上限が届かない。値は LIMITS で、--max-footprint-mb と --max-seconds で変えられる。--dir を渡したときは、どちらかの option を
+# 渡したときだけ包む。
+#   - 包む test の成否は、safe-run の exit code だけで決めず、report も読む (上限で止めた 137 と、test 自身の SIGKILL を
+#     区別するため)。report が無いか読めなければ、失敗にする。
+#   - UNGUARDED の test は包まない。
+#   - test が自分で別の group に移した process は、測定にも停止にも入らない (docs/safe-run.md の「限界」)。
 #
 # RubyGems の起動を省く (#910): test には RUBYOPT に --disable-gems を足して渡す (先に設定された値は前に残す)。
 # test は Ruby を何度も起動し、起動ごとの RubyGems の読み込みが CI の時間を延ばしていた。test と、test が起動する
@@ -33,6 +41,8 @@
 # exit: 0 全部が通った、1 失敗した test がある (INT と TERM で止められたときも)、2 使い方の誤り・test が無い。
 
 require "fileutils"
+require "json"
+require "rbconfig"
 require "tmpdir"
 
 class RunAll
@@ -75,21 +85,43 @@ class RunAll
     "sync-test.sh" => 32,
     "merge-preflight-test.sh" => 31,
   }.freeze
+  # test を包む safe-run と、test 1 本の上限 (#1030)。129 本を手元 (system の Ruby 2.6、4 本ずつ) で測った最大は、memory が 216 MiB、
+  # 時間が 289 秒だった (2026-12-24)。どちらにも約 4 倍の余裕を取っている。
+  SAFE_RUN = File.expand_path("../../../shared/scripts/personal-safe-run.rb", __dir__)
+  LIMITS = { footprint_mb: 1024, seconds: 1200 }.freeze
+  # 上限の値の範囲 (safe-run の引数の範囲と同じ)。
+  LIMIT_RANGES = { footprint_mb: 1..1_048_576, seconds: 1..86_400 }.freeze
+  # safe-run で包まない test と、その理由。
+  UNGUARDED = {
+    "safe-run-test.sh" => "包む側の safe-run を検査する test。safe-run が壊れて常に成功を返すと、包んだ test はどれも成功に見えるので、" \
+                          "この test の成否だけは safe-run を通さずに読む",
+  }.freeze
   # 止めるときに、TERM から KILL までに待つ秒。
   GRACE = 2
+  # 包んだ test を止めるときに、TERM から KILL までに待つ秒。TERM と KILL が届くのは safe-run だけで、safe-run を KILL すると
+  # test の group が残る。safe-run が test の group を止め切って report を書くまでの最長 (後始末の 4 段が 2 秒ずつと、診断の
+  # 1 秒) より長くする。
+  GUARD_GRACE = 15
   # 止めるときに、test の group が消えたかを見る間隔の秒。KILL までに待つ長さは GRACE が決める。
   POLL = 0.01
 
-  Test = Struct.new(:name, :label, :log, :pid, :started, :seconds, :failure, keyword_init: true)
+  # report は、safe-run に渡した report の path (包まない test では nil)。
+  Test = Struct.new(:name, :label, :log, :report, :pid, :started, :seconds, :failure, keyword_init: true)
 
-  # out は出力先。alone、lane、order は ALONE、LANE、ORDER の表 (--dir を渡したときは、どれも空)。
-  def initialize(dir:, jobs:, label:, alone: {}, lane: {}, order: {}, out: $stdout)
+  # out は出力先。alone、lane、order は ALONE、LANE、ORDER の表 (--dir を渡したときは、どれも空)。limits は test 1 本の上限
+  # (LIMITS の形。nil なら包まない)。unguarded は UNGUARDED の表。safe_run と guard_grace は、test が差し替える。
+  def initialize(dir:, jobs:, label:, alone: {}, lane: {}, order: {}, limits: nil, unguarded: {}, safe_run: SAFE_RUN,
+                 guard_grace: GUARD_GRACE, out: $stdout)
     @dir = dir
     @jobs = jobs
     @label = label
     @alone = alone
     @lane = lane
     @order = order
+    @limits = limits
+    @unguarded = unguarded
+    @safe_run = safe_run
+    @guard_grace = guard_grace
     @out = out
     @running = {}
     @done = []
@@ -108,7 +140,7 @@ class RunAll
     raise Usage, "no tests (*.sh) in the directory" if names.empty?
 
     tables = { "ALONE" => @alone, "LANE" => @lane, "ORDER" => @order }
-    tables.each do |table, entries|
+    tables.merge("UNGUARDED" => @unguarded).each do |table, entries|
       unknown = entries.keys - names
       raise Usage, "#{table} names a test that does not exist: #{unknown.join(', ')}" unless unknown.empty?
     end
@@ -183,13 +215,22 @@ class RunAll
   def start(name)
     test = Test.new(name: name, label: "#{@label}/#{name}", log: File.join(@logs, "#{name}.log"), started: now)
     say "start: #{test.label}"
-    # 名前を shell に解釈させない ([path, argv0] の形)。group を分けるのは、止めるときに test の子まで届かせるため。
-    path = File.join(@dir, name)
-    test.pid = Process.spawn(child_env, [path, path], in: File::NULL, out: [test.log, "w"], err: %i[child out], pgroup: true)
+    test.report = File.join(@logs, "#{name}.report.json") if @limits && !@unguarded.key?(name)
+    # group を分けるのは、止めるときに test の子まで届かせるため (包む test では、safe-run が test の group を別に作って止める)。
+    test.pid = Process.spawn(child_env, *command(test), in: File::NULL, out: [test.log, "w"], err: %i[child out], pgroup: true)
     @running[test.pid] = test
   rescue SystemCallError => e
     File.write(test.log, "#{e.class.name.split('::').last}\n")
     complete(test, "cannot start")
+  end
+
+  # 起動する argv。名前を shell に解釈させない (包まないときは [path, argv0] の形)。
+  def command(test)
+    path = File.join(@dir, test.name)
+    return [[path, path]] unless test.report
+
+    [RbConfig.ruby, @safe_run, "--max-footprint-mb", @limits.fetch(:footprint_mb).to_s, "--max-seconds", @limits.fetch(:seconds).to_s,
+     "--report", test.report, "--", path]
   end
 
   # 子の RUBYOPT (頭の注記)。起動のたびに今の ENV から作る。
@@ -198,10 +239,43 @@ class RunAll
   end
 
   def finish(test, status)
-    failure = if status.signaled? then "signal #{status.termsig}"
-              elsif !status.success? then "exit #{status.exitstatus}"
-              end
-    complete(test, failure)
+    ended = if status.signaled? then "signal #{status.termsig}"
+            elsif !status.success? then "exit #{status.exitstatus}"
+            end
+    return complete(test, ended) unless test.report
+
+    report = read_report(test)
+    complete(test, guarded_failure(report, ended))
+    warn_leftover(test) if report && report["cleanup_complete"] != true
+  end
+
+  # 包んだ test の失敗の理由 (成功なら nil)。ended は safe-run 自身の終わり方 (exit 0 なら nil)。
+  def guarded_failure(report, ended)
+    return "no result from safe-run (#{ended || 'exit 0'})" unless report
+
+    case report["reason"]
+    when nil
+      if !report["command_started"] then "cannot start"
+      elsif report["command_signal"] then "signal #{report['command_signal']}"
+      elsif report["command_exit"] != 0 then "exit #{report['command_exit'].inspect}"
+      elsif ended then "safe-run ended with #{ended}"
+      end
+    when "footprint" then "over the memory limit: #{report['peak_footprint_mib']} MiB, limit #{@limits.fetch(:footprint_mb)} MiB"
+    when "time" then "over the time limit: #{@limits.fetch(:seconds)} s"
+    else "stopped by safe-run: #{report['reason']}"
+    end
+  end
+
+  # safe-run の report。無いか、読めないか、知らない版なら nil。
+  def read_report(test)
+    report = JSON.parse(File.read(test.report, encoding: "UTF-8"))
+    report if report.is_a?(Hash) && report["version"] == 1
+  rescue SystemCallError, JSON::ParserError
+    nil
+  end
+
+  def warn_leftover(test)
+    say "warning: processes of #{test.label} may be left (safe-run did not finish its cleanup)"
   end
 
   def complete(test, failure)
@@ -264,10 +338,13 @@ class RunAll
     @stopped = true
     tests = @running.values
     say "interrupted; running: #{tests.map(&:label).join(', ')}"
+    guarded, bare = tests.partition(&:report)
+    started = now
     tests.each { |t| signal_group("TERM", t.pid) }
-    deadline = now + GRACE
-    sleep POLL while now < deadline && tests.any? { |t| group_alive?(t.pid) }
-    tests.each { |t| signal_group("KILL", t.pid) }
+    wait_groups(tests, started + GRACE)
+    bare.each { |t| signal_group("KILL", t.pid) }
+    unfinished = wait_groups(guarded, started + @guard_grace)
+    guarded.each { |t| signal_group("KILL", t.pid) }
     tests.each do |t|
       begin
         Process.wait(t.pid)
@@ -275,9 +352,22 @@ class RunAll
         nil
       end
       print_log(t)
+      # report が無いのは、safe-run が test を起動する前に TERM で終わったとき (残る process は無い) か、KILL したとき。
+      report = t.report && read_report(t)
+      warn_leftover(t) if unfinished.include?(t) || (report && report["cleanup_complete"] != true)
     end
     @running.clear
     false
+  end
+
+  # tests の group が全部消えるか、deadline を過ぎるまで待つ。戻り値は、まだ残っている test。
+  def wait_groups(tests, deadline)
+    loop do
+      left = tests.select { |t| group_alive?(t.pid) }
+      return left if left.empty? || now >= deadline
+
+      sleep POLL
+    end
   end
 
   def signal_group(signal, pid)
@@ -300,7 +390,8 @@ class RunAll
   end
 
   # --- 入口 -------------------------------------------------------------------------------
-  USAGE = "usage: run-all.rb [--jobs N] [--dir DIR]"
+  USAGE = "usage: run-all.rb [--jobs N] [--dir DIR] [--max-footprint-mb N] [--max-seconds N]"
+  LIMIT_OPTIONS = { "--max-footprint-mb" => :footprint_mb, "--max-seconds" => :seconds }.freeze
 
   public
 
@@ -313,6 +404,12 @@ class RunAll
         raise Usage, "--jobs must be an integer from #{JOBS.min} to #{JOBS.max}" unless value.match?(/\A[0-9]{1,2}\z/) && JOBS.cover?(value.to_i)
 
         opts[:jobs] = value.to_i
+      when *LIMIT_OPTIONS.keys
+        value = argv.shift.to_s
+        range = LIMIT_RANGES.fetch(LIMIT_OPTIONS.fetch(key))
+        raise Usage, "#{key} must be an integer from #{range.min} to #{range.max}" unless value.match?(/\A[0-9]{1,7}\z/) && range.cover?(value.to_i)
+
+        (opts[:limits] ||= LIMITS.dup)[LIMIT_OPTIONS.fetch(key)] = value.to_i
       when "--dir"
         opts[:dir] = argv.shift
         raise Usage, "--dir must be a directory" unless opts[:dir] && File.directory?(opts[:dir])
@@ -335,7 +432,8 @@ class RunAll
     opts = parse(argv.dup)
     given = opts[:dir]
     new(dir: given ? File.expand_path(given) : TESTS_DIR, jobs: opts[:jobs], label: given ? given.chomp("/") : "scripts/tests",
-        alone: given ? {} : ALONE, lane: given ? {} : LANE, order: given ? {} : ORDER).run
+        alone: given ? {} : ALONE, lane: given ? {} : LANE, order: given ? {} : ORDER,
+        limits: opts[:limits] || (given ? nil : LIMITS), unguarded: given ? {} : UNGUARDED).run
   rescue Usage => e
     warn "error: #{e.message}"
     warn USAGE
