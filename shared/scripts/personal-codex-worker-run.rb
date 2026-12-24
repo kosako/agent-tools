@@ -29,6 +29,7 @@ module CodexWorkerRun
   REASONS = {
     "no-launch-record" => "run または launch.json がありません",
     "invalid-launch-record" => "launch.json の内容を確かめられません",
+    "already-stopped" => "停止を記録済みの run です。packet の停止の記録と run directory の退避を確かめ、再開が許可されたら launch してください",
     "not-retryable" => "1 回目の空の結果ではありません",
     "nonce-mismatch" => "完了記録の nonce が一致しません",
     "done-invalid" => "完了記録を読み取れません",
@@ -90,6 +91,8 @@ module CodexWorkerRun
   COLLECTED_FILE = "collected-head"
   # personal-packet の WORKER_INPUT_LIMIT と一致させる。test で両方の値を照合する。
   WORKER_INPUT_LIMIT = 64 * 1024
+  # 停止のときに run directory へ退避する file (#1034 で、前の退避を移すときにも使う)。
+  BACKUP_FILES = %w[wip-status.txt wip-staged.patch wip-unstaged.patch wip-untracked.tar].freeze
   # 依頼が起動のときと同じと確かめられない結果に付ける注記 (#719)。
   REQUEST_NOTES = {
     "changed" => "(orchestrator 注: 起動の後に依頼が変わった。この結果は起動のときの依頼の分で、次の入口は更新していない)",
@@ -795,7 +798,22 @@ module CodexWorkerRun
       [text, sections, redacted]
     end
 
+    # 前の回収が、退避の後、停止を記録する前に失敗した run では、退避が残っている。clone が変わっていれば、上書きで前の
+    # 変更を失うので、消さずに番号つきの directory へ移してから退避する (#1034)。
+    def keep_previous_backup
+      @backup_step = "previous"
+      left = BACKUP_FILES.map { |file| File.join(@run, file) }.select { |path| File.exist?(path) || File.symlink?(path) }
+      return if left.empty?
+
+      number = 1
+      number += 1 while File.exist?(File.join(@run, "wip-previous-#{number}"))
+      kept = File.join(@run, "wip-previous-#{number}")
+      Dir.mkdir(kept)
+      left.each { |path| File.rename(path, File.join(kept, File.basename(path))) }
+    end
+
     def backup_changes
+      keep_previous_backup
       { "status" => ["wip-status.txt", %w[status --porcelain=v1 --untracked-files=all]],
         "staged" => ["wip-staged.patch", %w[diff --cached --binary --no-textconv --no-ext-diff]],
         "unstaged" => ["wip-unstaged.patch", %w[diff --binary --no-textconv --no-ext-diff]] }.each do |step, (file, args)|
@@ -872,7 +890,15 @@ module CodexWorkerRun
     end
 
     def collect
-      stage("records", "launch-record") { read_launch_record }
+      stage("records", "launch-record") do
+        # 停止を記録した run は、run directory に何も書かずに断る。もう一度退避すると、片付けた後の clone で最初の退避を
+        # 上書きする。packet の `stop` も `result` も open にしか書けないので、続けても記録は進まない (#1034)。
+        if @row["state"] == "blocked" && @row["run"]
+          @stopped_packet = true
+          stop("already-stopped")
+        end
+        read_launch_record
+      end
       @request_status = request_status(@run, @request)
       done = stage("wait", "executor-exit") { wait_completion }
       return stop_executor(done["error"], done["exit"]) if done["error"]

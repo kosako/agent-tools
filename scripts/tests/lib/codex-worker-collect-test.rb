@@ -527,6 +527,73 @@ File.binwrite(File.join(CLONE, "untracked ' file"), "raw\0bytes")
   run_cmd("tar", "-C", restored, "-xf", File.join(run, "wip-untracked.tar"))
   assert(File.binread(File.join(restored, "untracked ' file")) == "raw\0bytes", "untracked restored byte for byte")
 end
+# 停止を記録した run への collect は、run directory を変えずに断る (#1034)。
+BACKUPS = %w[wip-status.txt wip-staged.patch wip-unstaged.patch wip-untracked.tar].freeze
+def run_tree(run)
+  Dir.glob(File.join(run, "**", "*"), File::FNM_DOTMATCH).sort.map do |path|
+    st = File.lstat(path)
+    [path, st.ino, st.mtime.to_r, st.file? ? File.binread(path) : nil]
+  end
+end
+
+def refuse_stopped(run, label, extra_env = {})
+  before = run_tree(run)
+  File.write(ENV.fetch("FAKE_HERDR_LOG"), "")
+  result = failure("collect", "launch-record", "already-stopped", extra_env)
+  assert(result["packet"] == { "written" => false, "state" => "blocked", "record" => "run" } && result["run_dir"] == run &&
+         result["phase"] == "records" && result["reason"].include?("停止を記録済み") && result["reason"].include?("launch"),
+         "#{label}: the refusal says it is stopped and what to do: #{result}")
+  assert(run_tree(run) == before, "#{label}: the run directory does not change")
+  assert(events.empty?, "#{label}: no pane is read")
+end
+untracked = File.join(CLONE, "untracked ' file")
+clone_file = File.join(CLONE, "base.txt")
+backups = -> { BACKUPS.map { |file| [file, File.binread(File.join(run, file))] }.to_h }
+first_backup = backups.call
+# clone を片付けた後の誤った再回収でも、最初の退避が byte 単位で残る。
+File.write(clone_file, "changed after the stop\n")
+File.unlink(untracked)
+refuse_stopped(run, "stopped run")
+assert(backups.call == first_backup, "stopped run: the first backup is kept byte for byte")
+# 起動の記録や完了の記録が読めなくなっていても、停止済みとして断る。
+%w[launch.json done.txt].each do |file|
+  path = File.join(run, file)
+  File.rename(path, "#{path}.away")
+  refuse_stopped(run, "stopped run without #{file}")
+  File.rename("#{path}.away", path)
+end
+# open のままの run (停止の記録の前に失敗した形) は回収し直せる。前の退避は番号つきの directory に残る。
+kept = -> { Dir.children(run).grep(/\Awip-previous-/).sort_by { |name| name[/\d+\z/].to_i } }
+numbered = kept.call.size
+finish(run, nonce, RESULT, 17)
+failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+assert(kept.call.size == numbered + 1, "recollect: the previous backup moves to one directory: #{kept.call}")
+moved = File.join(run, kept.call.last)
+assert(kept.call.last == "wip-previous-#{numbered + 1}" && Dir.children(moved).sort == BACKUPS.sort &&
+       BACKUPS.all? { |file| File.binread(File.join(moved, file)) == first_backup[file] }, "recollect: the previous backup is kept byte for byte")
+assert(File.read(File.join(run, "wip-unstaged.patch")).include?("+changed after the stop") && !File.read(File.join(run, "wip-status.txt")).include?("untracked"),
+       "recollect: the new backup has the present changes")
+# 退避の途中で失敗した分も、次の回収で失わない (ls-files で失敗すると、tar の無い 3 つが残る)。
+File.write(clone_file, "changed again\n")
+second_backup = backups.call
+finish(run, nonce, RESULT, 17)
+partial = failure("collect", "clone", "backup", { "FAKE_GIT_FAIL" => "ls-files", "FAKE_GIT_FAIL_ROOT" => CLONE })
+assert(partial["backup_step"] == "untracked" && File.read(File.join(run, "wip-unstaged.patch")).include?("+changed again"), "recollect: a failed backup leaves its parts")
+File.write(clone_file, "changed a third time\n")
+failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+second, third = kept.call.last(2).map { |name| File.join(run, name) }
+assert(kept.call.size == numbered + 3 && BACKUPS.all? { |file| File.binread(File.join(second, file)) == second_backup[file] },
+       "recollect: the backup before the failed one is kept")
+assert(Dir.children(third).sort == (BACKUPS - ["wip-untracked.tar"]).sort && File.read(File.join(third, "wip-unstaged.patch")).include?("+changed again"),
+       "recollect: the parts of the failed backup are kept")
+assert(File.read(File.join(run, "wip-unstaged.patch")).include?("+changed a third time"), "recollect: the last backup is the present one")
+# 質問で止めた run も、停止を記録済みなので断る。
+finish(run, nonce, RESULT.sub(" なし。 ", "判断が必要です。"))
+failure("collect", "executor-result", "worker-question", {}, [], changed: true)
+refuse_stopped(run, "question")
+File.write(clone_file, "unstaged\n")
+File.binwrite(untracked, "raw\0bytes")
+
 finish(run, nonce, RESULT)
 File.write(File.join(run, "codex.log"), "ERROR: You've hit your usage limit\n")
 assert(invoke("collect")["status"] == "DONE", "exit zero is not limit")

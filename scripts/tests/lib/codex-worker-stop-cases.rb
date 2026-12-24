@@ -76,7 +76,7 @@ module CodexWorkerStopCases
       "check_other_records" => %w[assign:launch-path stop:worker-running stop:run-unconfirmed],
       "resolve_branch" => %w[stop:branch assign:launch-record update_packet:branch],
       "stop_executor" => %w[stage:snapshot stage:backup stage:transcription update_packet:stop assign:completion stop:*],
-      "collect" => %w[stage:records stage:wait stop_executor:* stop_executor:* stop_executor:empty-result
+      "collect" => %w[stage:records stop:already-stopped stage:wait stop_executor:* stop_executor:* stop_executor:empty-result
                       assign:completion,executor-result stop:empty-result stage:pane-log command:pane-log stop:pane-log
                       stage:snapshot stage:commits stage:transcription
                       stop_executor:result-too-large update_packet:stop assign:executor-result stop:worker-question
@@ -174,7 +174,7 @@ module CodexWorkerStopCases
             next
           end
         elsif method == "collect"
-          at = { "empty-result" => "executor-result", "pane-log" => "transcription", "clone-command" => "clone",
+          at = { "already-stopped" => "launch-record", "empty-result" => "executor-result", "pane-log" => "transcription", "clone-command" => "clone",
                  "worker-question" => "executor-result", "run-record" => "transcription" }.fetch(code)
           routes = [["collect", at]]
         end

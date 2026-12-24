@@ -14,9 +14,10 @@ risk:
 # #870 で nonce 不一致の転記を止め、異常終了の結果に未確認の注記を付ける。
 # #947 で check の文体の検査と、worker への brief の commit message の検査に --title-line を付ける。
 # #990 で brief の docs の文体検査の比較元を launch が解決し、#1001 で停止の経路の転記にも 64 KiB の上限を当てる。
+# #1034 で停止を記録した run の再回収を断り、停止の記録の前に失敗した回収の退避を番号つきの directory に残す。
 review:
   human_review: approved
-  approved_build_id: sha256:8ab1e9eea882e258763a2c20d99ae4fa47e4a52a5c57c33a68de7b59b3de9a71
+  approved_build_id: sha256:8879e1d225912224f613c068e4b397e73621adc8e02110227fd350c5a05e9966
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-codex-worker-run.rb
