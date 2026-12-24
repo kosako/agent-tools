@@ -125,12 +125,16 @@ local pattern file のみ。diff は `--text --no-textconv` で取る (#414): bi
 | definite | private key block (`-----BEGIN ... PRIVATE KEY-----` と PGP の `PRIVATE KEY BLOCK`) / 既知 token 形 (GitHub `ghp_` `gho_` `ghu_` `ghs_` `ghr_` `github_pat_`、AWS `AKIA`、Slack `xox[baprs]-`、Anthropic `sk-ant-`、OpenAI `sk-proj-` `sk-svcacct-` `sk-admin-` と旧形式の `sk-` + 英数字 48 文字、Stripe `sk_live_` `sk_test_`) / 実 `$HOME` path の literal / `*.local` `*.local.md` `.agent-packets/` `.agent-session-progress/` 配下の staged 追加または `--paths` の入力 / local pattern 一致 | exit 1 で block |
 | suspicious | 汎用 credential 代入ヒューリスティック | 警告のみ (block しない) |
 
+- 既知 token 形の前後の境界は、ASCII の英数字が続くかで見る (#1032)。日本語の文字、句読点、括弧、`_` に接した値も検出する。
+  直前に英数字が続く列は、長い列の途中とみなして検出しない。長さの決まった形式 (GitHub の `github_pat_` 以外、AWS、OpenAI の
+  旧形式) は、決まった長さより長い列も検出しない。長さの下限だけの形式は、下限に届けば検出する。
 - **escape (明示確認)**: レビュー済みの誤検知は該当行に `public-safety: allow` を書く。効くのは pre-commit mode と
   commit-msg mode だけで、下の stdin mode では効かせない (#1009)。
 - **local pattern file**: `~/.config/agent-tools/public-safety-patterns.local`
   (1 行 1 Ruby regex、`#` コメント可・untracked のユーザー正本)。planning tool の
   domain 等、**public repo に書けないパターンはここに置く** (tracked な gate 本体には
-  持たない)。不在 (lstat が ENOENT) は追加パターンなし。在るのに使えない (stat できない・symlink の
+  持たない)。日本語の文に接した値も止めたいパターンでは、前後の境界に `\b` を使わず `(?<![A-Za-z0-9])` と `(?![A-Za-z0-9])` を
+  使う (`\b` は日本語の文字も単語の文字とみなす。#1032)。不在 (lstat が ENOENT) は追加パターンなし。在るのに使えない (stat できない・symlink の
   先が無い・regular file でない・読めない) と、regex が壊れているときは exit 2 で止める
   (私物パターンが黙って外れた状態で通さない。#430)。
 - diff は `--no-color --no-ext-diff` を付けて取る。parser は行頭の `+` と hunk header を読むので、
