@@ -219,7 +219,7 @@ end
 
 def base_map
   pull = { "number" => 12, "title" => CANARY, "body" => CANARY, "state" => "open", "merged" => false, "comments" => 3,
-           "mergeable_state" => "clean", "head" => { "sha" => HEAD, "ref" => "issue-1" },
+           "mergeable_state" => "clean", "labels" => [], "head" => { "sha" => HEAD, "ref" => "issue-1" },
            "base" => { "sha" => PR_BASE, "ref" => "main" } }
   comments = [comment(1, "me", "## 🔍 レビュー依頼（→ Codex）\n\n#{CANARY}"), comment(2, "me", result_body),
               comment(3, "someone", result_body(verdict: "REJECT", must: 1))]
@@ -288,6 +288,7 @@ check "ok exits 0 (#{s}: #{o}#{e})", s == 0
 expected = <<~OUT
   owner: ok
   target: base main #{TIP} / head #{HEAD}
+  hold: none
   routing: ok (author=claude, reviewer=codex)
   review: ok (APPROVE by Codex、comment 2)
   ci self-tests (3.4): success
@@ -317,6 +318,50 @@ o, _e, s, = run_case { |m| set_pull(m, "state", "closed") }
 check "closed PR is not ok", s == 1 && o.include?("pr: not-open")
 o, _e, s, = run_case { |m| set_pull(m, "merged", true) }
 check "merged PR is not ok", s == 1 && o.include?("pr: not-open")
+
+# 2b. 仮決めの規則で止めた PR の label (#1031)。付いていれば、ほかの条件をすべて満たしても not ok。形が外れるとき、検査の
+# 途中で付け外しされたときは判定できない。ほかの label の名前は出力に出さない。
+lab = ->(name) { { "id" => 1, "name" => name, "color" => "d93f0b" } }
+check "the hold label is the documented one", MP::HOLD_LABEL == "merge-hold"
+{
+  "the hold label" => [lab.call("merge-hold")],
+  "the hold label among others" => [lab.call("bug"), lab.call("merge-hold"), lab.call(CANARY)],
+  "the hold label in another case" => [lab.call("Merge-HOLD")],
+}.each do |label, labels|
+  o, e, s, = run_case { |m| set_pull(m, "labels", labels) }
+  check "#{label} is not ok (#{s}: #{o})", s == 1 && o.include?("hold: labeled (label merge-hold ") && o.end_with?("merge-preflight: not ok\n")
+  check "#{label}: the hold is the only reason", o.include?("review: ok") && o.include?("merge-state: clean") && !o.include?("\nhead: ")
+  no_canary(label, o, e)
+end
+{
+  "other labels" => [lab.call("bug"), lab.call(CANARY)],
+  "a longer name" => [lab.call("merge-hold-2"), lab.call("no-merge-hold"), lab.call("merge-hold\nx")],
+  "a similar name" => [lab.call("merge hold"), lab.call("merge_hold"), lab.call("")],
+}.each do |label, labels|
+  o, e, s, = run_case { |m| set_pull(m, "labels", labels) }
+  check "#{label} keep the merge ok (#{s}: #{o})", s == 0 && o == expected
+  no_canary(label, o, e)
+end
+{
+  "null labels" => nil,
+  "labels that are not an array" => { "name" => "merge-hold" },
+  "an empty object as labels" => {},
+  "a label that is not an object" => ["merge-hold"],
+  "a label without a name" => [lab.call("bug"), { "id" => 2 }],
+  "a label whose name is not a string" => [{ "name" => 1 }],
+  "a broken label after the hold label" => [lab.call("merge-hold"), nil],
+}.each do |label, labels|
+  o, _e, s, = run_case { |m| set_pull(m, "labels", labels) }
+  check "#{label} cannot be judged", s == 2 && o.empty?
+end
+o, _e, s, = run_case { |m| m["exact"]["api repos/#{REPO}/pulls/#{PR}"]["body"].delete("labels") }
+check "a PR without the labels key cannot be judged", s == 2 && o.empty?
+o, _e, s, = run_case { |m| set_pull(m, "labels", [lab.call("merge-hold")], only_second: true) }
+check "the hold label added during the check cannot be judged", s == 2 && o.empty?
+o, _e, s, = run_case { |m| set_pull(m, "labels", [lab.call("merge-hold")]); set_pull(m, "labels", [], only_second: true) }
+check "the hold label removed during the check cannot be judged", s == 2 && o.empty?
+o, _e, s, = run_case { |m| set_pull(m, "labels", [lab.call("bug")], only_second: true) }
+check "another label added during the check keeps the merge ok", s == 0
 
 # 3. routing
 o, _e, s, = run_case(routing_out: "", routing_rc: 1)
@@ -584,5 +629,7 @@ RUBY
 rules="$repo_root/shared/instructions/personal-operating-rules.md"
 grep -qF "\`personal-merge-preflight <PR番号> --repo <owner/repo>\`" "$rules" || fail "the merge rules should call personal-merge-preflight"
 grep -qF "\`--match-head-commit\` には出力の \`head:\` の OID を渡し" "$rules" || fail "the merge rules should pass the checked head to --match-head-commit"
+# 人の確認を待つ PR の label (#1031)。docs の command が付ける label は、script が見る label と同じ。
+grep -qF "gh pr edit \"\$pr\" --repo \"\$repo\" --add-label merge-hold" "$repo_root/docs/merge-preflight.md" || fail "the docs should add the merge-hold label"
 
 echo "ok: merge-preflight-test"

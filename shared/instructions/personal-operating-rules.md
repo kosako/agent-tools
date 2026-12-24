@@ -107,7 +107,8 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
     ほかの session が読むものでないと分かるときを除いて、配備になる repo とする。agent-tools は `setup.sh` で当たる。
     これらの file を読めないときと、当たるかを決めきれないときも、配備になる repo として扱う。
   - 上の 2 つで review で止めた PR は、仮決めが効き終わった後も、人が見て merge するか、merge してよいと伝えるまで
-    merge しない。
+    merge しない。個人 project では、止めると決めた時点で PR に label `merge-hold` を付け、repo に label が無ければ作る
+    (#1031)。付けられないときは人に伝える。label を外すのは、人がその PR を merge してよいと伝えた後だけにする。
   - 仮決めが効き終わった後の最初の返答には、上の一通り終わったと伝える返答の 4 つを添え、仮決めの一覧を判断待ちと
     分けて書く。仮決めと判断待ちが合わせて 4 件以上なら、上の判断待ちの規則と同じく一覧を page にする。仮決めの各件には、
     選んだ案、ほかの案、覆すときの手間を書く。
@@ -147,7 +148,7 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   (`repos/<owner>/<repo>` の `owner.type` が `User` で、`owner.login` が `user` の `login` と一致する)。判定できないとき、
   organization や他人の repo では、今までどおり確認する。
 - 確認なしでしてよい操作の例。公開する text は、どれも下の public-safety の gate に通す。
-  - Issue の起票・コメント・label、自分の Issue の close
+  - Issue の起票・コメント・label、自分の Issue の close。label `merge-hold` の付け外しは、上の仮決めの項に従う
   - PR の作成・本文の更新・コメント、CI の再実行
   - feature branch への push。rebase した branch の `--force-with-lease` は、agent が作った PR の branch だけ
   - merge 済みの自分の branch を消す。消してよいのは、tip が merge した PR の head と一致し、失う commit が無いときだけ。
@@ -175,6 +176,7 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   script が無い・動かないときも、手で確かめた結果で代えて merge せず、人に伝える。
 - 上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を満たしても merge しない。仮決めが
   効き終わった後も、PR の本文に仮決めの節が無くても、人が見て merge するか、merge してよいと伝えるまで同じ (#940)。
+  preflight は、label `merge-hold` の付いた PR を止める (#1031)。label が無いことは、止めなくてよい根拠にしない。
 - この節、上の review コメントの standing rule、各 skill の write gate を変える PR は、人が merge する。許可の
   規則を agent が自分で広げないため。
 - merge 後の配備 (agent-tools の `setup.sh` の dry-run → `--apply` → 再 dry-run → doctor) も agent が行い、結果を報告
