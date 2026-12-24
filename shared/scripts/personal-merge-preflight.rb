@@ -6,7 +6,8 @@
 #
 # 1. 対象: repo の owner の type が User で、その login が gh で認証している user の login と一致する。外れたら、ほかの
 #    条件は見ない (agent が merge してよい repo ではない)。
-# 2. PR の状態: open で、merge されていない。
+# 2. PR の状態: open で、merge されていない。label `merge-hold` が付いていない (仮決めの規則で人の確認を待つ PR の目印。
+#    #1031)。
 # 3. routing: 同じ directory の personal-review-routing-preflight を、PR の今の base / head に固定して起動し
 #    (`--expect-base` / `--expect-head`)、exit 0 (author を単一の AI か表の bot と判定した) と reviewer を読む。
 # 4. review の結果: gh で認証している user のコメントのうち、最後の結果コメントの候補 (決まった 3 行のどれかに近い行を持つ
@@ -23,7 +24,8 @@
 #    各 check が completed かつ success (file か key が無ければ not ok。file が不正なら判定できない。読み方は
 #    personal-repo-baseline と personal-dependabot-pin-check と同じで、test で一致を固定する)。
 # 6. merge state: 最後に読んだ `pulls/<n>` の mergeable_state が clean。unknown (GitHub がまだ計算していない) は判定できない。
-# 7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数が動いていないこと。
+# 7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の有無が
+#    動いていないこと。
 #
 # 結果コメントは agent が gh で認証した user として投稿したものだけを読み、本文は出力に載せない (コメントの id・閉じた表の
 # label・規則の形に合う check の名前と OID だけを出す)。他の author のコメントは、同じ形でも読まない (運用 instruction の
@@ -99,6 +101,10 @@ module MergePreflight
   # routing の reviewer と、結果の見出しの reviewer の対応。bot(dependabot) の PR では pin-check の結果も使える (#553 の C)。
   HEADING_FOR = { "codex" => %w[Codex], "claude" => %w[Claude] }.freeze
   BOT_EXTRA_HEADINGS = { "bot(dependabot)" => %w[personal-dependabot-pin-check] }.freeze
+
+  # 仮決めの規則で review で止めた PR に付ける label (運用 instruction の「待ちと判断の伝え方」。#1031)。外すのは、人が
+  # merge してよいと伝えた後だけ。GitHub の label の名前は大文字と小文字を区別しないので、比べるときもそろえる。
+  HOLD_LABEL = "merge-hold"
 
   # GitHub の mergeable_state の閉じた表 (clean 以外は merge しない)。表に無い値は other と出す。
   MERGE_STATES = %w[clean unknown blocked behind dirty draft unstable has_hooks].freeze
@@ -245,6 +251,7 @@ module MergePreflight
       report.add(false, "pr: not-open")
       return report
     end
+    report.add(!pull[:held], pull[:held] ? "hold: labeled (label #{HOLD_LABEL} が付いている。人が merge するか、merge してよいと伝えるまで待つ)" : "hold: none")
 
     routing = run_routing(dir, repo, pr_number, pull)
     report.add(routing[:ok], routing[:text])
@@ -314,11 +321,20 @@ module MergePreflight
     raise RunError, "PR の mergeable_state を読めません" unless state.is_a?(String)
 
     { head_sha: head_sha, base_sha: base_sha, base_ref: base_ref, state: pull["state"], merged: pull["merged"],
-      comments: pull["comments"], mergeable_state: state }
+      comments: pull["comments"], mergeable_state: state, held: held?(pull["labels"]) }
+  end
+
+  # PR の labels に HOLD_LABEL があるか。形が外れるときは「付いていない」とせず、判定できないとする。
+  def held?(labels)
+    unless labels.is_a?(Array) && labels.all? { |l| l.is_a?(Hash) && l["name"].is_a?(String) && l["name"].valid_encoding? }
+      raise RunError, "PR の label を読めません"
+    end
+
+    labels.any? { |l| l["name"].casecmp?(HOLD_LABEL) }
   end
 
   def snapshot(pull)
-    pull.values_at(:head_sha, :base_sha, :base_ref, :state, :merged, :comments)
+    pull.values_at(:head_sha, :base_sha, :base_ref, :state, :merged, :comments, :held)
   end
 
   # 出力に載せる base の branch の名前 (規則の形の外なら名前を出さない)。

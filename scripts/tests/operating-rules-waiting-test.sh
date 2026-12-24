@@ -9,7 +9,8 @@
 #   渡す句、一通り終わったと伝える返答に添える 4 つの句がある。判断待ちの句には、page のときに返答へ書く判断待ちの範囲と、壁打ちの round の例外がある (#937)。
 # - 「待ちと判断の伝え方」に、仮決めを許す条件・効く期間・範囲・範囲外の扱い・対象外・重い run の待ち・merge と配備になる
 #   repo の判定・終わった後の返答・PR の本文の句があり、「個人 project の GitHub の操作と merge」に仮決めで止める PR を
-#   merge しない句がある (#940)。
+#   merge しない句がある (#940)。止めた PR に label `merge-hold` を付ける時点、外してよい条件、label の操作の許可の例外、
+#   label が無いことを根拠にしない句がある (#1031)。
 # - 「セッションとドキュメント」に、別の repo に及ぶ作業は Issue を立てるところまでにし、人の明示を例外とし、起票は書き込みの
 #   規則と brief の範囲に従い、任せた作業の現在地は Issue を読んでから話す句がある (#937)。
 # - 「test と長時間の command」に、sandbox の中で process の一覧を読めないときは繰り返さずに報告し、起動した側が確かめる句がある。
@@ -143,7 +144,9 @@ unit_check.call("子の項目", child_units, "配備になる repo の句", "mer
                  "このどれかが repo の外へ反映するなら、反映先がほかの session が読むものでないと分かるときを除いて、配備になる repo とする。" \
                  "agent-tools は `setup.sh` で当たる。" \
                  "これらの file を読めないときと、当たるかを決めきれないときも、配備になる repo として扱う"])
-unit_check.call("子の項目", child_units, "止めた PR を終わった後も止める句", "上の 2 つで review で止めた PR は、仮決めが効き終わった後も、人が見て merge するか、merge してよいと伝えるまで merge しない。", 1, [])
+unit_check.call("子の項目", child_units, "止めた PR を終わった後も止める句", "上の 2 つで review で止めた PR は、仮決めが効き終わった後も、人が見て merge するか、merge してよいと伝えるまで merge しない。", 4,
+                ["merge しない。個人 project では、止めると決めた時点で PR に label `merge-hold` を付け、repo に label が無ければ作る (#1031)。" \
+                 "付けられないときは人に伝える。label を外すのは、人がその PR を merge してよいと伝えた後だけにする。"])
 unit_check.call("子の項目", child_units, "仮決めの後の返答の句", "仮決めが効き終わった後の最初の返答には、上の一通り終わったと伝える返答の 4 つを添え、仮決めの一覧を判断待ちと分けて書く", 3,
                 ["仮決めと判断待ちが合わせて 4 件以上なら、上の判断待ちの規則と同じく一覧を page にする",
                  "仮決めの各件には、選んだ案、ほかの案、覆すときの手間を書く"])
@@ -151,8 +154,12 @@ unit_check.call("子の項目", child_units, "仮決めを含む PR の本文の
 # merge の節の側にも、仮決めで止める PR を、効き終わった後も人が見るまで merge しない句がある (merge の可否は、その節の
 # 条件だけで決めるため)。
 run_check.call(rules, "## 個人 project の GitHub の操作と merge", "仮決めで止める PR の merge の句",
-               "上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を満たしても merge しない。", 2,
-               ["仮決めが効き終わった後も、PR の本文に仮決めの節が無くても、人が見て merge するか、merge してよいと伝えるまで同じ (#940)。"])
+               "上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を満たしても merge しない。", 4,
+               ["仮決めが効き終わった後も、PR の本文に仮決めの節が無くても、人が見て merge するか、merge してよいと伝えるまで同じ (#940)。" \
+                "preflight は、label `merge-hold` の付いた PR を止める (#1031)。label が無いことは、止めなくてよい根拠にしない。"])
+# label の操作は確認なしでしてよいが、`merge-hold` の付け外しだけは仮決めの項に従う (#1031)。
+check.call(rules, "## 個人 project の GitHub の操作と merge", "label の操作の許可の例外の句", :bullets,
+           "Issue の起票・コメント・label、自分の Issue の close。label `merge-hold` の付け外しは、上の仮決めの項に従う")
 # 止める対象を前置きで狭めた変更 (「本文に仮決めの節がある PR のうち、」など) を通さないため、項目はこの文で始まる。
 merge_key = "上の「待ちと判断の伝え方」の仮決めの項が review で止める PR は、上の条件と preflight を満たしても merge しない。"
 merge_body = section.call(rules, "## 個人 project の GitHub の操作と merge")

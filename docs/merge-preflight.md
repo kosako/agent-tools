@@ -52,7 +52,9 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
 
 1. 対象: `repos/<owner>/<repo>` の `owner.type` が `User` で、`owner.login` が `user` の `login` と一致する。外れたら
    `owner: not-personal` で not ok にし、PR は読みません (agent が merge してよい repo ではない。merge は人に確認する)。
-2. PR の状態: `state` が `open` で、merge されていない (`pr: not-open`)。
+2. PR の状態: `state` が `open` で、merge されていない (`pr: not-open`)。label `merge-hold` が付いていれば `hold: labeled` で
+   not ok、付いていなければ `hold: none` です (下の「人の確認を待つ PR の label」)。`labels` が無い、または形が外れるときは
+   判定できない (exit 2) とします。
 3. routing: `personal-review-routing-preflight` を、`pulls/<n>` で読んだ base と head に固定して起動します
    (`--expect-base` / `--expect-head`)。exit 0 なら最後の行から author と reviewer を読みます。author と reviewer の組が
    `personal-review-request` の表に無いとき、commit が 0 のときは判定できない (exit 2) とします。exit 1 は
@@ -91,14 +93,36 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
 6. merge state: 最後に読んだ `pulls/<n>` の `mergeable_state` が `clean`。`unknown` は GitHub がまだ計算していない状態
    なので判定できない (exit 2。数秒おいてやり直す)。ほかの値 (`blocked`・`behind`・`dirty`・`draft`・`unstable`・
    `has_hooks`) は not ok で、表に無い値は `other` と出します。
-7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数などが変わっていれば
-   判定できない (exit 2。やり直す)。
+7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の
+   有無などが変わっていれば判定できない (exit 2。やり直す)。
 
 PR の `base.sha` (GitHub の API の `baseRefOid` も同じ) は、PR を作ったときか最後に更新したときの base で、今の base の
 branch の先端より古いことがあります。そのため 4 と 5 は、base の branch の先端を `git/ref/heads/<ref>` で読み直して
 使います。routing preflight には、`pulls/<n>` の値をそのまま渡します (preflight も同じ値と照合するため)。branch の名前は
 git の規則のまま受け付け (空・制御文字・不正な UTF-8 だけを判定できないとする)、URL には `/` で分けた部分ごとに
 percent-encode して埋めます。
+
+## 人の確認を待つ PR の label
+
+「仮で進めて」と頼まれた作業では、review で止めて、人が見るまで merge しない PR があります (運用 instruction の「待ちと
+判断の伝え方」。#940)。止めた PR には、止めると決めた時点で label `merge-hold` を付けます (#1031)。前の会話を知らない
+session がこの script を走らせても、review と CI の結果にかかわらず not ok になります。
+
+```sh
+# repo に label が無いときだけ作る
+gh label create merge-hold --repo "$repo" --description '人が merge してよいと伝えるまで merge しない PR' --color fbca04
+gh pr edit "$pr" --repo "$repo" --add-label merge-hold
+```
+
+- label を外すのは、人がその PR を merge してよいと伝えた後だけです。外してから、この script を最初から走らせます。
+  人が自分で merge したときは、外さなくてかまいません。
+- 止めた理由と依存先は、label に載せません。公開してよい内容だけを、PR 本文にある仮決めの節に書きます。
+- 名前の比較では、GitHub と同じく大文字と小文字を区別しません。出力には、この label の有無だけを出し、ほかの label の
+  名前は出しません。
+- 対象は、仮決めの規則で止めた PR だけです。ほかの理由で人が merge する PR (許可の規則を変える PR など) には、この label を
+  使いません。
+- これは強制ではありません。同じ資格情報を持つ agent は label を外せます。label の付け忘れと、label そのものを repo から
+  消したことも、この script では見つかりません。label が無いことを、止めなくてよい根拠にしません。
 
 ## 出力と信頼境界
 
