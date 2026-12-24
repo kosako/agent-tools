@@ -106,7 +106,8 @@ class RunAll
   # 届いた TERM は失われ、safe-run が後から test を起動する。送り直しても、safe-run の後始末は 1 回だけ走る。
   RESEND = 1
   # 正常に終わった test の report の値。1 つでも違うか欠けていれば、成功にしない。
-  CLEAN = { "command_started" => true, "reason" => nil, "command_exit" => 0, "command_signal" => nil, "exit_status" => 0 }.freeze
+  CLEAN = { "command_started" => true, "reason" => nil, "signal" => nil, "command_exit" => 0, "command_signal" => nil,
+            "exit_status" => 0 }.freeze
   # 止めるときに、test の group が消えたかを見る間隔の秒。KILL までに待つ長さは GRACE が決める。
   POLL = 0.01
 

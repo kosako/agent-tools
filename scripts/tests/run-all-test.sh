@@ -902,13 +902,13 @@ check "guard: a test over the memory limit is stopped and reported, and the othe
       text.scan(/^FAIL: /).length == 1 && text.include?("over 3 tests") && !text.include?("may be left")
 check "guard: the process over the memory limit is gone: #{grown}", grown > 1 && gone.call(grown)
 
-# 時間: 上限を過ぎた test が、TERM を無視しても止まり、失敗として出る。
+# 時間: 上限を過ぎた test が、TERM を無視しても止まり、失敗として出る。上限は、machine が混んでいても、すぐ終わる b が届かない長さにする。
 dir = mkdir.call
 mk.call(dir, "a-test.sh", "trap '' TERM; echo $$ > '#{tmp}/guard.slow'; #{hold}")
 mk.call(dir, "b-test.sh", "echo b")
-code, text = run.call(dir, wide.merge(seconds: 1))
+code, text = run.call(dir, wide.merge(seconds: 6))
 check "guard: a test over the time limit is stopped and reported: #{code} #{text}",
-      code == 1 && text.include?("FAIL: L/a-test.sh (over the time limit: 1 s)\n") && text.scan(/^FAIL: /).length == 1
+      code == 1 && text.include?("FAIL: L/a-test.sh (over the time limit: 6 s)\n") && text.scan(/^FAIL: /).length == 1
 check "guard: the process over the time limit is gone", pid_in.call("#{tmp}/guard.slow") > 1 && gone.call(pid_in.call("#{tmp}/guard.slow"))
 
 # 上限に当たらない test の終わり方は、包まないときと同じ行になる (T2 の ENDINGS と同じ種類)。
@@ -962,7 +962,7 @@ at = ARGV.index("--report")
 File.write(ARGV[at + 1], ENV["GUARD_FAKE"]) unless ENV["GUARD_FAKE"].empty?
 exit ENV["GUARD_EXIT"].to_i
 FAKE
-good = { "version" => 1, "command_started" => true, "reason" => nil, "command_exit" => 0, "command_signal" => nil,
+good = { "version" => 1, "command_started" => true, "reason" => nil, "signal" => nil, "command_exit" => 0, "command_signal" => nil,
          "exit_status" => 0, "peak_footprint_mib" => 5.0, "cleanup_complete" => true }
 odd = "the report of safe-run does not agree with exit 0"
 left = "warning: processes of L/a-test.sh may be left (safe-run did not finish its cleanup)"
@@ -984,12 +984,13 @@ table = [
   [good.merge("exit_status" => nil), 0, odd, false],
   [good.merge("command_started" => nil), 0, odd, false],
   [good.merge("command_started" => "true"), 0, odd, false],
-  *%w[command_started reason command_signal exit_status].map { |key| [good.reject { |k, _| k == key }, 0, odd, false] },
+  [good.merge("signal" => "TERM"), 0, odd, false],
+  *%w[command_started reason signal command_signal exit_status].map { |key| [good.reject { |k, _| k == key }, 0, odd, false] },
   [good.reject { |k, _| k == "command_exit" }, 0, "exit nil", false],
   [good.merge("reason" => "footprint"), 0, "over the memory limit: 5.0 MiB, limit 4096 MiB", false],
   [good.merge("reason" => "time"), 0, "over the time limit: 120 s", false],
   [good.merge("reason" => "monitor"), 137, "stopped by safe-run: monitor", false],
-  [good.merge("reason" => "interrupted"), 143, "stopped by safe-run: interrupted", false],
+  [good.merge("reason" => "interrupted", "signal" => "TERM"), 143, "stopped by safe-run: interrupted", false],
   [good.merge("reason" => "time", "cleanup_complete" => false), 137, "over the time limit: 120 s", true],
   [good.merge("cleanup_complete" => false), 0, nil, true],
 ]
@@ -1084,10 +1085,12 @@ FAKE
 dir = mkdir.call
 ready = mkdir.call
 names = %w[fast-guarded slow-guarded fast-bare slow-bare split-bare]
+# split の子は、trap を置いてから自分の準備を記録する。親の記録だけを待つと、trap の前に TERM が届いて、子も終わりうる。
+waits = names + %w[split-child]
 (names - %w[split-bare]).each do |name|
   mk.call(dir, "#{name}.sh", "#{"trap '' TERM; " if name.start_with?('slow')}echo $$ > '#{ready}/#{name}'; #{hold}")
 end
-mk.call(dir, "split-bare.sh", "( trap '' TERM; #{hold} ) & echo $$ > '#{ready}/split-bare'; #{hold}")
+mk.call(dir, "split-bare.sh", "( trap '' TERM; echo ready > '#{ready}/split-child'; #{hold} ) & echo $$ > '#{ready}/split-bare'; #{hold}")
 ENV["GUARD_READY"] = ready
 ENV["GUARD_GO"] = go
 out = StringIO.new
@@ -1095,7 +1098,7 @@ runner = RunAll.new(dir: dir, jobs: 5, label: "L", limits: wide, safe_run: mixed
                     unguarded: { "fast-bare.sh" => "why", "slow-bare.sh" => "why", "split-bare.sh" => "why" })
 sender = Thread.new do
   limit = Time.now + 20
-  sleep 0.05 until names.all? { |name| File.size?(File.join(ready, name)) } || Time.now > limit
+  sleep 0.05 until waits.all? { |name| File.size?(File.join(ready, name)) } || Time.now > limit
   Process.kill("TERM", Process.pid)
 end
 SignalOrder::EVENTS.clear
