@@ -35,10 +35,11 @@ module Build
   # (docs/sync-policy.md の TOCTOU と同じ立場)。root より上の要素は調べない (repo が
   # /var → /private/var のような symlink の下にあってもよい)。途中の要素がまだ無ければ、
   # その先も無いので検査を終える (作るのは呼び出し側の mkdir_p)。
+  # `..` などを含む path は、先頭が generated/ でも外を指しうるので、正規の形でなければ受けない (#1033)。
   def self.guard_output_path!(root, path)
     root = File.expand_path(root)
     base = File.join(root, "generated")
-    unless path == base || path.start_with?("#{base}/")
+    unless path == File.expand_path(path) && (path == base || path.start_with?("#{base}/"))
       raise ArgumentError, "output path is not under generated/: #{path}"
     end
 
@@ -97,6 +98,7 @@ module Build
                         "#{artifact_kind.inspect} for #{tool}"
             next
           end
+          check_name(asset) unless artifact_kind == "instruction"
           case artifact_kind
           when "skill"
             build_skill(tool, asset)
@@ -116,6 +118,15 @@ module Build
     end
 
     private
+
+    # 名前は出力先の path の 1 要素になる。check-manifests を通った manifest ではいつも正しいが、検証を通さずに呼ばれても
+    # generated/ の別の場所や外を消したり書いたりしないように、消す前に見る (#1033)。instruction の出力先は名前を使わない。
+    def check_name(asset)
+      name = asset[:name]
+      return if name.is_a?(String) && ArtifactTargets::NAME_PATTERN.match?(name)
+
+      raise OutputPathError, "#{asset[:manifest_path]}: the asset name cannot be used as an output path: #{name.inspect}"
+    end
 
     def build_skill(tool, asset)
       name = asset[:name]
