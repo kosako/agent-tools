@@ -64,6 +64,10 @@ herdr の失敗を含め、書いた起動記録と作成済みの file は削�
 `run-start` の書き込みは `run-record` の段で行い、`herdr` の段はその後です。
 
 `collect` は `records`、`wait` の順に進み、完了記録と結果から経路を選びます。
+停止を記録済みの run は、`records` の初めに断ります (#1034)。
+同じ run の `collect` は 1 つだけ進みます。2 つ目は、1 つ目が動いている間は `collect-running` で断ります。
+1 つ目が終わった直後に進んだ 2 つ目は、packet を読み直してから、断るか回収するかを決めます。
+この排他は run directory そのものへの lock です。`collect` が動いている間は、run directory を移動も差し替えもしません。
 初回の空の結果では `completion` で止まります。
 異常終了などの停止経路は `snapshot`、`backup`、`transcription` の順に進みます。
 その後、`completion` で停止理由を返します。
@@ -131,6 +135,8 @@ packet の検査前に止まる場合は、state や記録の有無自体を確�
 | `collect` | `BLOCKED` | `executor-result` | `io` | 初回の空の結果では元の状態 / run。stop 後なら blocked / run。書込は再読込で確認 | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
 | `collect` | `BLOCKED` | `executor-result` | `result-too-large` | blocked / run と tab を保持。短い固定 entry を stop で書込済み。retryable は false | 指揮役が run dir の result.md を確認 | 最終 message を短く書き直す修正 round を worker-update round で記録し、launch。run-start が open に戻す |
 | `collect` | `BLOCKED` | `executor-result` | `worker-question` | blocked / run を保持。stop を書込済み | 人が停止理由と変更を確認して再開を判断 | 人が回答を決め、許可された worker-update round で依頼に追記。launch の run-start が open に戻す |
+| `collect` | `BLOCKED` | `launch-record` | `already-stopped` | 停止を記録済みの blocked / run を保持。書込なし。run directory にも書かない | 指揮役が packet の停止の記録と退避を確認 | collect を重ねない。再開が許可されたら launch。修正依頼を足す場合は先に worker-update round |
+| `collect` | `BLOCKED` | `launch-record` | `collect-running` | 状態・run / last_run を保持。書込なし。run directory にも書かない | 指揮役が、先に起動した collect の返却を確認 | 先の collect の返却を待ち、その結果に従う。返却を受け取れなかったら、process が終わった後に collect |
 | `collect` | `BLOCKED` | `launch-record` | `invalid-launch-record` | 状態・run / last_run を保持。書込なし | 人が対象 run の由来と生存を確認 | 回収可能なら collect。復旧できない記録は人が破棄を決めた後に「記録の破棄」の順で stop、launch。other_issue があれば先にその Issue を解決 |
 | `collect` | `BLOCKED` | `launch-record` | `io` | 状態・run / last_run を保持。書込なし | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
 | `collect` | `BLOCKED` | `launch-record` | `no-launch-record` | 状態・run / last_run を保持。書込なし | 人が対象 run の由来と生存を確認 | last_run へ転記済みなら受け入れ後 check。記録無しなら許可後 launch。run があるが破損している場合は人が破棄を決めた後に stop、launch |
@@ -524,6 +530,16 @@ state と記録、回復の順は「停止後の state と回復 (正本)」に�
 
 停止の退避は `wip-status.txt`、`wip-staged.patch`、`wip-unstaged.patch`、`wip-untracked.tar` に分けます。
 各 command の成功を確認し、失敗した段で止めます。
+停止を記録した run (`blocked` で `run` が残る packet) への `collect` は、`already-stopped` で断ります (#1034)。
+run directory を読み書きする前に止まるので、最初の退避は、後で clone を片付けても残ります。
+退避の後、停止を記録する前に失敗した run は `open` のままなので、原因を直して回収し直せます。
+そのとき、残っている退避は消さずに `wip-previous-<番号>/` へ移し、今の clone の変更を新しく退避します。
+番号は 1 から順に試し、使用中の番号は飛ばします。途中の番号を消していなければ、番号の小さい方が古い退避です。
+退避の file は毎回新しく作り、既にある file には書きません。`collect` だけが強制終了されて `tar` が残っても、後の退避は変わりません。
+packet の entry には新しい退避の file 名だけを書きます。
+前の退避があるかを確かめられないときと、移せないときは、`io` (`backup_step` は `previous`) で止まり、新しい退避を始めません。
+移す途中で止まると、空の `wip-previous-<番号>/` が残るか、1 回分の退避が 2 つに分かれます。移せた file はその directory に、残りは
+run directory にあり、残りは次の回収で次の番号へ移ります。`previous` で止まった run の退避を復元するときは、続く番号の directory も見ます。
 snapshot の stderr は `snapshot-verify.txt` に保存します。
 最終 message が書式と gate を通れば worker/codex の entry を使います。
 通らなければ orchestrator/claude の固定文で、区分、exit、退避 file 名だけを記録します。

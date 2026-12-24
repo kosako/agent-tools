@@ -31,6 +31,17 @@ write_exec(File.join(BIN, "pgrep"), "#!#{FAKE_SHELL}\n" + <<~'FAKE')
   exit 1
 FAKE
 write_exec(File.join(BIN, "ps"), "#!/bin/sh\nprintf 'ruby\\n'\n")
+# 本物の tar を呼ぶ前に、失敗させるか、FAKE_TAR_GO が出来るまで待つ (30 秒まで)。
+ENV["FAKE_TAR_REAL"] = Open3.capture3("which", "tar").first.strip
+write_exec(File.join(BIN, "tar"), "#!#{FAKE_SHELL}\n" + <<~'FAKE')
+  [ -n "${FAKE_TAR_FAIL+set}" ] && exit 1
+  if [ -n "${FAKE_TAR_READY+set}" ]; then
+    echo $$ > "$FAKE_TAR_READY"
+    i=0
+    while [ ! -e "$FAKE_TAR_GO" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i + 1)); done
+  fi
+  exec "$FAKE_TAR_REAL" "$@"
+FAKE
 RESULT = <<~TEXT.gsub(" なし。\n", " なし。 \n")
   ### 到達点
   PRIVATE-RESULT
@@ -527,6 +538,268 @@ File.binwrite(File.join(CLONE, "untracked ' file"), "raw\0bytes")
   run_cmd("tar", "-C", restored, "-xf", File.join(run, "wip-untracked.tar"))
   assert(File.binread(File.join(restored, "untracked ' file")) == "raw\0bytes", "untracked restored byte for byte")
 end
+# 停止を記録した run への collect は、run directory を変えずに断る (#1034)。
+BACKUPS = %w[wip-status.txt wip-staged.patch wip-unstaged.patch wip-untracked.tar].freeze
+def run_tree(run)
+  Dir.glob(File.join(run, "**", "*"), File::FNM_DOTMATCH).sort.map do |path|
+    st = File.lstat(path)
+    [path, st.ino, st.mtime.to_r, st.file? ? File.binread(path) : nil]
+  end
+end
+
+def refuse_stopped(run, label, extra_env = {})
+  before = run_tree(run)
+  File.write(ENV.fetch("FAKE_HERDR_LOG"), "")
+  result = failure("collect", "launch-record", "already-stopped", extra_env)
+  assert(result["packet"] == { "written" => false, "state" => "blocked", "record" => "run" } && result["run_dir"] == run &&
+         result["phase"] == "records" && result["reason"].include?("停止を記録済み") && result["reason"].include?("launch"),
+         "#{label}: the refusal says it is stopped and what to do: #{result}")
+  assert(run_tree(run) == before, "#{label}: the run directory does not change")
+  assert(events.empty?, "#{label}: no pane is read")
+end
+untracked = File.join(CLONE, "untracked ' file")
+clone_file = File.join(CLONE, "base.txt")
+backups = -> { BACKUPS.map { |file| [file, File.binread(File.join(run, file))] }.to_h }
+first_backup = backups.call
+# clone を片付けた後の誤った再回収でも、最初の退避が byte 単位で残る。
+File.write(clone_file, "changed after the stop\n")
+File.unlink(untracked)
+refuse_stopped(run, "stopped run")
+assert(backups.call == first_backup, "stopped run: the first backup is kept byte for byte")
+# 起動の記録や完了の記録が読めなくなっていても、停止済みとして断る。
+%w[launch.json done.txt].each do |file|
+  path = File.join(run, file)
+  File.rename(path, "#{path}.away")
+  refuse_stopped(run, "stopped run without #{file}")
+  File.rename("#{path}.away", path)
+end
+# open のままの run (停止の記録の前に失敗した形) は回収し直せる。前の退避は番号つきの directory に残る。
+kept = -> { Dir.children(run).grep(/\Awip-previous-/).sort_by { |name| name[/\d+\z/].to_i } }
+numbered = kept.call.size
+finish(run, nonce, RESULT, 17)
+failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+assert(kept.call.size == numbered + 1, "recollect: the previous backup moves to one directory: #{kept.call}")
+moved = File.join(run, kept.call.last)
+assert(kept.call.last == "wip-previous-#{numbered + 1}" && Dir.children(moved).sort == BACKUPS.sort &&
+       BACKUPS.all? { |file| File.binread(File.join(moved, file)) == first_backup[file] }, "recollect: the previous backup is kept byte for byte")
+assert(File.read(File.join(run, "wip-unstaged.patch")).include?("+changed after the stop") && !File.read(File.join(run, "wip-status.txt")).include?("untracked"),
+       "recollect: the new backup has the present changes")
+# 退避の途中で失敗した分も、次の回収で失わない (ls-files で失敗すると、tar の無い 3 つが残る)。
+File.write(clone_file, "changed again\n")
+second_backup = backups.call
+finish(run, nonce, RESULT, 17)
+partial = failure("collect", "clone", "backup", { "FAKE_GIT_FAIL" => "ls-files", "FAKE_GIT_FAIL_ROOT" => CLONE })
+assert(partial["backup_step"] == "untracked" && File.read(File.join(run, "wip-unstaged.patch")).include?("+changed again"), "recollect: a failed backup leaves its parts")
+File.write(clone_file, "changed a third time\n")
+failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+second, third = kept.call.last(2).map { |name| File.join(run, name) }
+assert(kept.call.size == numbered + 3 && BACKUPS.all? { |file| File.binread(File.join(second, file)) == second_backup[file] },
+       "recollect: the backup before the failed one is kept")
+assert(Dir.children(third).sort == (BACKUPS - ["wip-untracked.tar"]).sort && File.read(File.join(third, "wip-unstaged.patch")).include?("+changed again"),
+       "recollect: the parts of the failed backup are kept")
+assert(File.read(File.join(run, "wip-unstaged.patch")).include?("+changed a third time"), "recollect: the last backup is the present one")
+# 前の退避が在るかを確かめられないとき (ENOENT でない error) は、不在とみなさず、新しい退避を始めない。
+stat_fault = File.join(ROOT, "stat-fault.rb")
+File.write(stat_fault, <<~'CODE')
+  # 本物の I/O error と同じく、lstat は例外、存在を聞く method は false にする。
+  module StatFault
+    def lstat(path)
+      raise Errno.const_get(ENV.fetch("FAKE_STAT_ERROR", "EIO")) if File.basename(path.to_s) == ENV["FAKE_STAT_FAIL"]
+      super
+    end
+    %w[exist? symlink?].each do |name|
+      define_method(name) { |path| File.basename(path.to_s) == ENV["FAKE_STAT_FAIL"] ? false : super(path) }
+    end
+  end
+  File.singleton_class.prepend(StatFault)
+CODE
+latest = backups.call
+before = [kept.call, latest]
+File.write(clone_file, "changed while a backup cannot be read\n")
+BACKUPS.each do |file|
+  finish(run, nonce, RESULT, 17)
+  result = failure("collect", "clone", "io", { "RUBYOPT" => "--disable-gems -r#{stat_fault}", "FAKE_STAT_FAIL" => file })
+  assert(result["backup_step"] == "previous" && [kept.call, backups.call] == before, "recollect: an unreadable #{file} is not taken as absent: #{result}")
+end
+# 番号の directory と同じ名前のものが在れば、形によらず次の番号を使う (先の無い symlink も数える)。
+taken = File.join(run, "wip-previous-#{kept.call.size + 1}")
+File.symlink(File.join(ROOT, "nowhere"), taken)
+failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+after_link = File.join(run, "wip-previous-#{kept.call.size}")
+assert(File.symlink?(taken) && after_link != taken && BACKUPS.all? { |file| File.binread(File.join(after_link, file)) == latest[file] },
+       "recollect: a taken number is skipped: #{kept.call}")
+File.unlink(taken)
+# 無いと確かめた後に退避の file が現れても、開いて上書きしない。lstat だけを ENOENT にして、その順序を作る。
+appeared = File.join(run, "wip-untracked.tar")
+appeared_bytes = File.binread(appeared)
+File.binwrite(untracked, "a new untracked file")
+finish(run, nonce, RESULT, 17)
+result = failure("collect", "clone", "io", { "RUBYOPT" => "--disable-gems -r#{stat_fault}", "FAKE_STAT_FAIL" => File.basename(appeared), "FAKE_STAT_ERROR" => "ENOENT" })
+assert(result["backup_step"] == "untracked" && File.binread(appeared) == appeared_bytes, "recollect: a backup that appears after the check is not overwritten: #{result}")
+File.unlink(untracked)
+
+# 同じ run の collect は 1 つだけ進む。flock の前と後で止める注入で、2 つの collect の順序を決める。
+lock_hook = File.join(ROOT, "lock-hook.rb")
+File.write(lock_hook, <<~'CODE')
+  module LockHook
+    def flock(*)
+      hold("before")
+      super.tap { hold("after") }
+    end
+
+    def hold(point)
+      File.open(ENV.fetch("FAKE_LOCK_LOG"), "a") { |f| f.puts("#{point} #{path}") }
+      return unless ENV["FAKE_LOCK_POINT"] == point && !@held
+      @held = true
+      200.times { File.exist?(ENV.fetch("FAKE_LOCK_GO")) ? break : sleep(0.05) }
+    end
+  end
+  File.prepend(LockHook)
+CODE
+lock_log = File.join(ROOT, "lock.log")
+lock_go = File.join(ROOT, "lock.go")
+# point で止めた collect を裏で起動し、止まっている間に block を走らせてから進める。戻り値は、その collect の返却。
+held_collect = lambda do |point, &work|
+  [lock_log, lock_go].each { |path| FileUtils.rm_f(path) }
+  env = { "RUBYOPT" => "--disable-gems -r#{lock_hook}", "FAKE_LOCK_LOG" => lock_log, "FAKE_LOCK_GO" => lock_go, "FAKE_LOCK_POINT" => point }
+  held = Thread.new { Open3.capture3(env, [ENTRY, ENTRY], "collect", "--repo", MAIN, "--issue", "7", chdir: MAIN) }
+  begin
+    200.times { File.exist?(lock_log) && File.read(lock_log).include?(point) ? break : sleep(0.05) }
+    assert(held.alive? && File.read(lock_log).lines.last.start_with?(point), "the first collect waits #{point} the lock")
+    work.call
+  ensure
+    File.write(lock_go, "")
+    held.join # 途中で失敗しても、待たせた collect を残さない
+  end
+  JSON.parse(held.value.first)
+end
+# 1 つが lock を持つ間は、もう 1 つを断り、何も書かない。
+finish(run, nonce, RESULT, 17)
+result = held_collect.call("after") do
+  tree = run_tree(run)
+  File.write(ENV.fetch("FAKE_HERDR_LOG"), "")
+  refused = failure("collect", "launch-record", "collect-running")
+  assert(refused["run_dir"] == run && refused["phase"] == "records" && refused["packet"] == { "written" => false } && events.empty? && run_tree(run) == tree,
+         "a second collect is refused and writes nothing: #{refused}")
+end
+assert(result["reason_code"] == "executor-exit" && result["packet"]["state"] == "blocked", "the first collect goes on: #{result}")
+# packet を読んだ後、lock を取る前に、別の collect が停止を記録したら、読み直して断る。
+finish(run, nonce, RESULT, 17)
+tree = nil
+result = held_collect.call("before") do
+  File.write(clone_file, "changed before the other collect\n")
+  failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+  tree = run_tree(run)
+  File.write(clone_file, "cleaned after the stop\n")
+end
+assert(result["reason_code"] == "already-stopped" && result["packet"] == { "written" => false, "state" => "blocked", "record" => "run" } && run_tree(run) == tree,
+       "a collect that read the packet before the stop does not touch the backup: #{result}")
+# 同じ run のまま packet だけが変わったら (依頼の追記など)、読み直して回収を続ける。自分の lock とは競合しない。
+finish(run, nonce, RESULT, 17)
+result = held_collect.call("before") do
+  text = File.read(PACKET)
+  File.write(PACKET, text.sub("## 結果\n") { "追記した依頼\n\n## 結果\n" })
+end
+assert(result["reason_code"] == "executor-exit" && result["request"] == "changed" && result["packet"]["written"], "a changed packet is read again: #{result}")
+# run directory が無い、directory でない、途中が file の記録は、起動の記録が無いものとして断る。
+plain = File.join(ROOT, "plain-run")
+File.write(plain, "")
+[File.join(ROOT, "gone-run"), plain, File.join(plain, "run")].each do |path|
+  recorded(path)
+  failure("collect", "launch-record", "no-launch-record")
+end
+# run が FIFO を指していても、書き手を待たない。待つ版では、20 秒後の書き手が先に終わる。
+fifo = File.join(ROOT, "fifo-run")
+File.mkfifo(fifo)
+recorded(fifo)
+writer = Process.spawn("/bin/sh", "-c", "sleep 20; : > \"$1\"", "sh", fifo, pgroup: true)
+ended = nil
+begin
+  failure("collect", "launch-record", "no-launch-record")
+  ended = Process.wait(writer, Process::WNOHANG)
+  assert(ended.nil?, "a run that is a FIFO is refused without waiting for a writer")
+ensure
+  unless ended
+    Process.kill("KILL", -writer)
+    Process.wait(writer)
+  end
+end
+# lock のために開くときだけ run directory が無く、その後に現れても、lock を持たずに先へ進まない。
+open_fault = File.join(ROOT, "open-fault.rb")
+File.write(open_fault, <<~'CODE')
+  module OpenFault
+    def open(path, *args, &block)
+      raise Errno::ENOENT if path == ENV["FAKE_OPEN_FAIL"]
+      super
+    end
+  end
+  File.singleton_class.prepend(OpenFault)
+CODE
+finish(run, nonce, RESULT, 17)
+tree = run_tree(run)
+failure("collect", "launch-record", "no-launch-record", { "RUBYOPT" => "--disable-gems -r#{open_fault}", "FAKE_OPEN_FAIL" => run })
+assert(run_tree(run) == tree, "a run that cannot be locked is not touched")
+# collect だけが kill されて tar が残り、次の collect が停止を記録した後に tar が動いても、記録済みの退避は変わらない。
+tar_ready = File.join(ROOT, "tar.ready")
+tar_go = File.join(ROOT, "tar.go")
+File.write(clone_file, "changed before the kill\n")
+File.binwrite(untracked, "first untracked")
+finish(run, nonce, RESULT, 17)
+# 途中で失敗したときに、残った tar ごと止められるよう、専用の process group で起動する。
+group = Process.spawn({ "FAKE_TAR_READY" => tar_ready, "FAKE_TAR_GO" => tar_go }, [ENTRY, ENTRY], "collect", "--repo", MAIN, "--issue", "7",
+                      chdir: MAIN, out: File::NULL, err: File::NULL, pgroup: true)
+reaped = over = false
+begin
+  400.times { File.size?(tar_ready) ? break : sleep(0.05) }
+  orphan = File.read(tar_ready).to_i
+  Process.kill("KILL", group)
+  Process.wait(group)
+  reaped = true
+  assert(orphan > 1 && Process.kill(0, orphan) == 1, "tar outlives the killed collect")
+  File.binwrite(untracked, "second untracked, longer than the first")
+  failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
+  recorded_backup = backups.call
+  assert(recorded_backup["wip-untracked.tar"].include?("second untracked"), "the next collect records its own backup")
+  File.unlink(untracked)
+  File.write(tar_go, "")
+  over = 400.times.any? do
+    begin
+      Process.kill(0, orphan)
+      sleep 0.05
+      false
+    rescue Errno::ESRCH
+      true
+    end
+  end
+  assert(over && backups.call == recorded_backup, "a tar left by a killed collect does not write the recorded backup")
+ensure
+  unless over
+    begin
+      Process.kill("KILL", -group)
+    rescue Errno::ESRCH, Errno::EPERM
+      nil # group はもう無い
+    end
+    Process.wait(group) unless reaped
+  end
+end
+# その間に packet の run が別の run に替わったら、今の run の lock を取り直して回収する。
+finish(run, nonce, RESULT, 17)
+tree = run_tree(run)
+next_run = File.join(ROOT, "next-run")
+result = held_collect.call("before") do
+  FileUtils.cp_r(run, next_run)
+  finish(next_run, nonce, RESULT, 17)
+end
+assert(result["run_dir"] == next_run && result["reason_code"] == "executor-exit" && run_tree(run) == tree &&
+       File.read(lock_log).lines.map(&:chomp) == ["before #{run}", "after #{run}", "before #{next_run}", "after #{next_run}"],
+       "a replaced run is locked again before it is collected: #{result} #{File.read(lock_log)}")
+# 質問で止めた run も、停止を記録済みなので断る。
+finish(run, nonce, RESULT.sub(" なし。 ", "判断が必要です。"))
+failure("collect", "executor-result", "worker-question", {}, [], changed: true)
+refuse_stopped(run, "question")
+File.write(clone_file, "unstaged\n")
+File.binwrite(untracked, "raw\0bytes")
+
 finish(run, nonce, RESULT)
 File.write(File.join(run, "codex.log"), "ERROR: You've hit your usage limit\n")
 assert(invoke("collect")["status"] == "DONE", "exit zero is not limit")
@@ -564,8 +837,7 @@ File.write(fault, <<~'CODE')
   module BackupFault
     def capture3(*args, **opts)
       argv = args.flatten
-      if (ENV["FAKE_BACKUP_FAIL"] == "unstaged" && argv.include?("diff") && !argv.include?("--cached")) ||
-         (ENV["FAKE_BACKUP_FAIL"] == "tar" && argv.first == "tar")
+      if argv.include?("diff") && !argv.include?("--cached")
         return ["PRIVATE-RESULT", "PRIVATE-GATE", Struct.new(:exitstatus).new(1)]
       end
       super
@@ -573,10 +845,21 @@ File.write(fault, <<~'CODE')
   end
   Open3.singleton_class.prepend(BackupFault)
 CODE
-%w[unstaged tar].each do |step|
+# tar を起動できない、または一覧を渡し切れない。
+popen_fault = File.join(ROOT, "popen-fault.rb")
+File.write(popen_fault, <<~'CODE')
+  module PopenFault
+    def popen(*)
+      raise Errno::EPIPE
+    end
+  end
+  IO.singleton_class.prepend(PopenFault)
+CODE
+[["unstaged", { "RUBYOPT" => "--disable-gems -r#{fault}" }], ["untracked", { "FAKE_TAR_FAIL" => "1" }],
+ ["untracked", { "RUBYOPT" => "--disable-gems -r#{popen_fault}" }]].each do |step, faults|
   finish(run, nonce, RESULT, 17)
-  result = failure("collect", "clone", "backup", { "RUBYOPT" => "--disable-gems -r#{fault}", "FAKE_BACKUP_FAIL" => step })
-  assert(result["backup_step"] == (step == "tar" ? "untracked" : step), "specific backup step")
+  result = failure("collect", "clone", "backup", faults)
+  assert(result["backup_step"] == step, "specific backup step")
 end
 
 # Empty first result leaves all bytes of the launch record and packet unchanged.

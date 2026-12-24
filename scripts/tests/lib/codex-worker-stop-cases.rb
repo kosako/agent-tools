@@ -76,7 +76,7 @@ module CodexWorkerStopCases
       "check_other_records" => %w[assign:launch-path stop:worker-running stop:run-unconfirmed],
       "resolve_branch" => %w[stop:branch assign:launch-record update_packet:branch],
       "stop_executor" => %w[stage:snapshot stage:backup stage:transcription update_packet:stop assign:completion stop:*],
-      "collect" => %w[stage:records stage:wait stop_executor:* stop_executor:* stop_executor:empty-result
+      "collect" => %w[stage:records stage:packet stage:records stage:wait stop_executor:* stop_executor:* stop_executor:empty-result
                       assign:completion,executor-result stop:empty-result stage:pane-log command:pane-log stop:pane-log
                       stage:snapshot stage:commits stage:transcription
                       stop_executor:result-too-large update_packet:stop assign:executor-result stop:worker-question
@@ -138,6 +138,7 @@ module CodexWorkerStopCases
     add.call("prepare_clone ref_exists?", ["launch"], "clone")
     add.call("hooks commit_prerequisites", start, "clone")
     add.call("preflight", start, "preflight")
+    add.call("refuse_stopped lock_run", ["collect"], "launch-record")
     add.call("read_launch_record", ["collect"], "launch-record") # retry は not-retryable に変換。
     add.call("prepare_retry", ["retry-empty"], "launch-record")
     add.call("verify_snapshot", read, "clone")

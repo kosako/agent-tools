@@ -29,6 +29,8 @@ module CodexWorkerRun
   REASONS = {
     "no-launch-record" => "run または launch.json がありません",
     "invalid-launch-record" => "launch.json の内容を確かめられません",
+    "already-stopped" => "停止を記録済みの run です。packet の停止の記録と run directory の退避を確かめ、再開が許可されたら launch してください",
+    "collect-running" => "同じ run の collect がまだ動いています。その collect の返却を待ってください",
     "not-retryable" => "1 回目の空の結果ではありません",
     "nonce-mismatch" => "完了記録の nonce が一致しません",
     "done-invalid" => "完了記録を読み取れません",
@@ -90,6 +92,8 @@ module CodexWorkerRun
   COLLECTED_FILE = "collected-head"
   # personal-packet の WORKER_INPUT_LIMIT と一致させる。test で両方の値を照合する。
   WORKER_INPUT_LIMIT = 64 * 1024
+  # 停止のときに run directory へ退避する file (#1034 で、前の退避を移すときにも使う)。
+  BACKUP_FILES = %w[wip-status.txt wip-staged.patch wip-unstaged.patch wip-untracked.tar].freeze
   # 依頼が起動のときと同じと確かめられない結果に付ける注記 (#719)。
   REQUEST_NOTES = {
     "changed" => "(orchestrator 注: 起動の後に依頼が変わった。この結果は起動のときの依頼の分で、次の入口は更新していない)",
@@ -795,17 +799,68 @@ module CodexWorkerRun
       [text, sections, redacted]
     end
 
+    # 前の回収が、退避の後、停止を記録する前に失敗した run では、退避が残っている。clone が変わっていれば、上書きで前の
+    # 変更を失うので、消さずに番号つきの directory へ移してから退避する (#1034)。在るかを確かめられない file が 1 つでも
+    # あれば、例外のまま止まり、新しい退避を始めない。
+    def keep_previous_backup
+      @backup_step = "previous"
+      left = BACKUP_FILES.map { |file| File.join(@run, file) }.select { |path| entry?(path) }
+      return if left.empty?
+
+      kept = make_previous_directory
+      left.each { |path| File.rename(path, File.join(kept, File.basename(path))) }
+    end
+
+    # path に何かが在るか (先の無い symlink を含む)。無いと言えるのは ENOENT だけで、ほかの error は不在にしない。
+    def entry?(path)
+      File.lstat(path)
+      true
+    rescue Errno::ENOENT
+      false
+    end
+
+    # 使われていない最も小さい番号で作る。
+    def make_previous_directory
+      number = 1
+      begin
+        path = File.join(@run, "wip-previous-#{number}")
+        Dir.mkdir(path)
+        path
+      rescue Errno::EEXIST
+        number += 1
+        retry
+      end
+    end
+
     def backup_changes
+      keep_previous_backup
       { "status" => ["wip-status.txt", %w[status --porcelain=v1 --untracked-files=all]],
         "staged" => ["wip-staged.patch", %w[diff --cached --binary --no-textconv --no-ext-diff]],
         "unstaged" => ["wip-unstaged.patch", %w[diff --binary --no-textconv --no-ext-diff]] }.each do |step, (file, args)|
         @backup_step = step
-        File.binwrite(File.join(@run, file), command(git(@clone, *args), "backup"))
+        text = command(git(@clone, *args), "backup")
+        create_backup(file) { |out| out.write(text) }
       end
       @backup_step = "untracked"
       names = command(git(@clone, "ls-files", "--others", "--exclude-standard", "-z"), "backup")
-      command(["tar", "-C", @clone, "--null", "-T", "-", "-cf", File.join(@run, "wip-untracked.tar")], "backup", names)
+      create_backup("wip-untracked.tar") { |out| stop("backup") unless archive_untracked(names, out) }
       @backup_step = nil
+    end
+
+    # 退避の file は、lock を持つ collect が新しく作って開くだけにする。既にある file は開かない (EXCL) ので、どの順序でも、
+    # 前の退避に書かない (#1034)。
+    def create_backup(file, &block)
+      File.open(File.join(@run, file), File::WRONLY | File::CREAT | File::EXCL | File::BINARY, &block)
+    end
+
+    # names (NUL 区切り) の file を tar にして out に書く。tar には出力先の path を渡さず、開いた out だけを渡す。collect だけが
+    # 止められて tar が残っても、後の回収が作った file には書けない。戻り値は成功したか。
+    def archive_untracked(names, out)
+      argv = [%w[tar tar], "-C", @clone, "--null", "-T", "-", "-cf", "-", { out: out, err: File::NULL }]
+      IO.popen(argv, "wb") { |tar| tar.write(names) }
+      $?.success?
+    rescue SystemCallError
+      false
     end
 
     # 依頼が同じと確かめられたときだけ、次の入口を置き換える。違うときは、足した依頼の入口を残す (#719)。
@@ -871,7 +926,43 @@ module CodexWorkerRun
       stop(code)
     end
 
+    # 停止を記録した run は、run directory に何も書かずに断る。もう一度退避すると、片付けた後の clone で最初の退避を
+    # 上書きする。packet の `stop` も `result` も open にしか書けないので、続けても記録は進まない (#1034)。
+    def refuse_stopped
+      return unless @row["state"] == "blocked" && @row["run"]
+
+      @stopped_packet = true
+      stop("already-stopped")
+    end
+
+    # 同じ run の collect を 1 つに限る (#1034)。2 つが open を読んだまま進むと、後の 1 つが、停止を記録した後の退避を
+    # 上書きする。run directory そのものに flock をかけるので、file は増えない。run の終わりに閉じ、途中で止められても、
+    # process が終われば外れる。
+    # lock を取れたときだけ戻る。directory が無い・directory でないときも、ここで断る (後で現れても先へ進まない)。
+    # NONBLOCK は、run が FIFO を指すときに、開く所で待ち続けないため。
+    def lock_run
+      @run_lock&.close
+      @run_lock = nil
+      stop("no-launch-record") unless @row["run"]
+
+      @run_lock = File.open(@row["run"], File::RDONLY | File::NONBLOCK)
+      stop("no-launch-record") unless @run_lock.stat.directory?
+      stop("collect-running") unless @run_lock.flock(File::LOCK_EX | File::LOCK_NB)
+    rescue Errno::ENOENT, Errno::ENOTDIR
+      stop("no-launch-record")
+    end
+
     def collect
+      # packet を読んでから lock を取るまでに、別の collect が記録を進めていれば、読み直して初めからやり直す。
+      loop do
+        stage("records", "launch-record") do
+          refuse_stopped
+          lock_run
+        end
+        break if Digest::SHA256.file(@packet_path).hexdigest == @digest
+
+        stage("packet", "launch-record") { read_packet }
+      end
       stage("records", "launch-record") { read_launch_record }
       @request_status = request_status(@run, @request)
       done = stage("wait", "executor-exit") { wait_completion }
@@ -1230,6 +1321,8 @@ module CodexWorkerRun
       failure(e)
     rescue StandardError
       failure(Stop.new("io"))
+    ensure
+      @run_lock&.close
     end
 
     def failure(error)
