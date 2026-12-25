@@ -132,8 +132,11 @@ local な file に置く。sync が、両方の tool の所有ファイルの末
   strict な検査は URL を high にするので、URL の読み方の好みのような用途が通らないため。LLM review にも送らない。
   かけるのは形の検査だけで、regular file で symlink でない (開いた fd で確かめる)、UTF-8 として読める、8 KiB 以下、の
   3 つ。満たさないときは両方の tool の instruction の plan を conflict にし、所有ファイルを変えない (断片を外した内容を、
-  知らせずに置かない)。8 KiB は、Codex が instruction の file を合計で読む上限 (`project_doc_max_bytes`、既定 32 KiB)
-  の中に、今の global な `AGENTS.md` (約 20 KB) と合わせて収まる大きさ。
+  知らせずに置かない)。8 KiB は、Codex の `project_doc_max_bytes` (既定 32 KiB) に global な `AGENTS.md` と合わせて
+  収まるように決めた値。実際には、この上限は repo 側の file にだけ効き、断片の入る global な `AGENTS.md` には効かない。
+  今は、常に読まれる内容を大きくしすぎないための上限として残す。実測は codex-cli 0.177.4 で、41 KB の `AGENTS.md` を
+  一時の `CODEX_HOME` に置き、`codex debug prompt-input` で prompt を見た。global は最後まで入り、上限を 200 byte に
+  下げても、切れたのは repo 側だけだった (#1040)。
 - doctor は状態だけを 1 行で出す: `absent` / `present` / `present but empty` / `invalid: <理由>` (invalid は fail)。
   中身・大きさ・path は出さない。
 - 反映: 断片を直したら `scripts/setup.sh --apply` (または `sync.sh --apply`) で配り直す。効くのは新しい session から
