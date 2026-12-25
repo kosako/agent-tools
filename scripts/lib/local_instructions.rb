@@ -14,8 +14,8 @@
 #   instruction の plan を conflict にする)。
 module LocalInstructions
   BASENAME = "instructions.local.md"
-  # Codex は instruction の file を合計で project_doc_max_bytes (既定 32 KiB) まで読む。global な AGENTS.md
-  # (約 20 KB) に足しても収まる大きさにする。
+  # 常に読まれる内容を大きくしすぎないための上限。Codex の project_doc_max_bytes は repo 側の file にだけ効き、
+  # 断片の入る global な AGENTS.md には効かない (codex-cli 0.177.4 で実測。docs/instruction-artifact-kind.md)。
   MAX_BYTES = 8 * 1024
   # 足す節の見出し (1 行)。repo の外の local な file から足した節だと分かる文言にする。
   HEADING = "# この machine の local の指示 (repo の外の local な file から、agent-tools の sync が足した節)"

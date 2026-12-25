@@ -117,7 +117,7 @@ forms = [
   ["openai-key-legacy", "sk" + "-", "a1B2", 48, true],
   *%w[live test].map { |kind| ["stripe-key", "sk_#{kind}_", "a1B2", 16, false] },
 ]
-check("境界の表が、接頭辞のある形式をすべて持つ",
+check("境界の表が、接頭辞のある検出名をすべて持つ",
       forms.map(&:first).uniq.sort == (PublicSafetyGate::DEFINITE_PATTERNS.keys - ["private-key-block"]).sort)
 around = ["", " ", "\t", "\"", "'", "=", "/", "-", "_", "。", "、", "「", "」", "(", ")", "あ", "ン", "ー", "漢", "é", "Ａ", "０"]
 forms.each do |name, prefix, chars, size, fixed|

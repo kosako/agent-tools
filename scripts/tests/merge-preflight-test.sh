@@ -630,6 +630,6 @@ rules="$repo_root/shared/instructions/personal-operating-rules.md"
 grep -qF "\`personal-merge-preflight <PR番号> --repo <owner/repo>\`" "$rules" || fail "the merge rules should call personal-merge-preflight"
 grep -qF "\`--match-head-commit\` には出力の \`head:\` の OID を渡し" "$rules" || fail "the merge rules should pass the checked head to --match-head-commit"
 # 人の確認を待つ PR の label (#1031)。docs の command が付ける label は、script が見る label と同じ。
-grep -qF "gh pr edit \"\$pr\" --repo \"\$repo\" --add-label merge-hold" "$repo_root/docs/merge-preflight.md" || fail "the docs should add the merge-hold label"
+grep -qxF "gh pr edit \"\$pr\" --repo \"\$repo\" --add-label merge-hold" "$repo_root/docs/merge-preflight.md" || fail "the docs should add the merge-hold label"
 
 echo "ok: merge-preflight-test"
