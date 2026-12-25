@@ -118,17 +118,17 @@ round、停止からの再開)、status の確認、継続の作業では割当�
 
 | 役割・作業 | 担当 | model / effort |
 | --- | --- | --- |
-| 設計・docs 系、判断の要る実装、調査 | Claude | Opus 5.5 (既定) |
-| 単純な作業 (下の 3 条件をすべて満たすもの) | Claude | Sonnet 5.5 |
+| 設計・docs 系、判断の要る実装、調査 | Claude | Opus 5.6 (既定) |
+| 単純な作業 (下の 3 条件をすべて満たすもの) | Claude | Sonnet 5.6 |
 | 困ったときの深掘り (再修正しても直らない / 根本原因が分からない / 複数案が拮抗) | Claude | Fable 5.2 |
-| cross-review | author でない方 | Codex は review 用の profile の effort (重め)。Claude は Opus 5.5 |
+| cross-review | author でない方 | Codex は review 用の profile の effort (重め)。Claude は Opus 5.6 |
 | Codex の worker (規則 2・3 で Codex になったとき) | Codex | worker 用の profile の effort (中程度) |
-| 実機検証 (acceptance probe、配備後の smoke) | 人 + Claude | Opus 5.5 |
+| 実機検証 (acceptance probe、配備後の smoke) | 人 + Claude | Opus 5.6 |
 
 - 単純な作業の 3 条件は、(1) 設計の判断が要らない (既存の規約・既存の形をなぞるだけ)、(2) 変更が狭い
   (数 file 程度、または大量でも同じ形の置き換え)、(3) 既存の test や検査で正しさを確かめられること。例は
   typo・文言の直し、既存の pattern に沿った case の追加、依存の bump、決まった手順の実行。行数の少なさだけ
-  では判断しない (数行の security の修正は単純な作業ではない)。迷ったら Opus 5.5 のまま。
+  では判断しない (数行の security の修正は単純な作業ではない)。迷ったら Opus 5.6 のまま。
 - Claude Code の model は人が `/model` で切り替え、skill は model を固定しない。例外は
   Claude が subagent に作業を切り出すときで、下の subagent の表に従って Claude が model と effort を指定する。
   Fable 5.2 へは、運用 instruction の reasoning escalation (深掘り型) の提案を受けて人が切り替える。
@@ -141,7 +141,7 @@ round、停止からの再開)、status の確認、継続の作業では割当�
   選ばれたプロバイダの設定 (`model_provider` と aws の `profile` / `region`) も同じ重ね方で引き継ぎ、それ以外の key は
   読まない (provider の手順の正本は `personal-codex-review` の `LAUNCH.md` と worker の preflight。#543)。profile の
   中身は dotfiles が持ち、この workflow には値を書かない (machine ごとに変えられるため)。
-- model の名前は 2026-11 時点のもの。新しい model が出たら、#313 と #671 の材料をもとにこの表を見直す。
+- model の名前は 2026-12 時点のもの。新しい model が出たら、#313 と #671 の材料をもとにこの表を見直す。
 
 **Claude の subagent の model と effort** (#671 の判断 2):
 
