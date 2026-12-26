@@ -998,11 +998,12 @@ run_case.call("E12") do
                    env: {}, chdir: "/", timeout: 20, stdin: big)
   end
   runner.report_on_exception = false
-  until File.file?(ARGV[1])
+  # file は、作ってから pid を書き込むまでの間、空で見える。空でなくなるのを待ってから読む。
+  until File.size?(ARGV[1])
     break unless runner.alive?
     sleep 0.01
   end
-  pid = Integer(File.read(ARGV[1])) if File.file?(ARGV[1])
+  pid = Integer(File.read(ARGV[1])) if File.size?(ARGV[1])
   runner.raise(Interrupt) if runner.alive?
   begin
     runner.join(5)
