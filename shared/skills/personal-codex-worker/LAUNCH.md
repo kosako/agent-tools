@@ -118,13 +118,33 @@ frontmatter を手で書き換えず、clone の commit と未 commit の変更�
 
 packet は `personal-packet worker-update <issue> --stdin` の操作で書く。
 指揮役が使う `round`、`review`、起動記録を破棄するときの `stop` も、手で frontmatter を書き換えない。
-入力は `docs/agent-packets.md` の6操作の schema に従う。
 毎回 packet を読み直し、その byte 列の SHA-256 を `expected_sha256` に指定する。
 digest 不一致では書かない。読み直した状態と依頼を確認してからやり直す。
 
 ```sh
 "$packet_cli" worker-update "$issue" --stdin < "$update_file"
 ```
+
+`$update_file` は repo の外の一時 file で、UTF-8 の JSON object を 1 つ書く。全体の上限は 64 KiB (65,536 byte)。
+どの操作にも `schema` (整数の `1`)、`operation`、`expected_sha256` (64 桁の小文字の hex) を渡し、次の key を足す。
+表に無い key、重複した key、不足した key があると、`invalid_input` で拒まれる。`branch` の操作は script だけが使う。
+
+| operation | 必須の key | 省ける key | 前提 | 変わること |
+| --- | --- | --- | --- | --- |
+| `run-start` | `run`、`tab` | `expected_run` | state が open か blocked。`run` が無いか、state が blocked。`expected_run` を渡せば、今の `run` と同じときだけ、open でも差し替えられる | `run` と `tab` を保存して `last_run` を消し、blocked なら open にする |
+| `result` | `run`、`entry` | `next` | state が open で、`run` が今の記録と同じ | 結果に今日の `worker/codex` の entry を足し、`run` を `last_run` に移して `tab` を消す |
+| `stop` | `run`、`role`、`entry` | `next` | state が open で、`run` が今の `run` か `last_run` と同じ | 結果に今日の `role` の entry を足し、blocked にする。`run`、`tab`、`last_run` は残す |
+| `round` | `request`、`next` | `review_entry` | state が open、review、blocked のどれか | 依頼に `request` を足し、次の入口を `next` に置き換える。review なら open にする |
+| `review` | `pr` | なし | state が open で、`run` が無い | PR 番号を保存し、review にする |
+
+`result` と `stop` で `next` を渡せば次の入口を置き換え、省けば今の次の入口を残す。値の形は次のとおり。
+
+- `run` と `expected_run` は絶対 path で、制御文字、`"`、`\` を含めない。`tab` は `#<issue>`、`pr` は正の整数。
+- `stop` の `role` は `worker/codex` か `orchestrator/claude`。worker の本文を写すなら前者、固定の文だけを書くなら後者にする。
+- `entry`、`request`、`next`、`review_entry` は空でない本文。改行と tab 以外の制御文字、`<!--`、`-->`、`## ` で始まる行、
+  `### YYYY-MM-DD 役割/agent` の行、`**次の入口**` か `**結果 (最新節)**` だけの行を含めない。
+
+全操作の規約は agent-tools の `docs/agent-packets.md` にある (配備されない)。
 
 `round` は許可された修正内容を依頼に追記し、review なら state を `open` に戻す。
 blocked は保持し、次の `launch` の `run-start` で `open` に戻す。
@@ -166,7 +186,7 @@ worker に packet と GitHub を開けない。run dir は worker の書込先�
 0 以外の終了と limit で結果を転記するときは、exit 値と完了未確認を先頭に注記する。
 停止理由が「なし」なら `result`、質問があれば `stop` 操作を使う。
 完了では `run` を `last_run` へ移す。停止では snapshot の照合後に変更を退避して記録を残す。
-照合・退避の失敗は packet を更新せず返す。file の契約と置換の規則は `docs/codex-worker-run.md` を参照する。
+照合・退避の失敗は packet を更新せず返す。path の置き換えの規則は、`RECOVERY.md` の「手作業で回収する順」の6と同じ。
 停止を記録した run に `collect` を重ねない。重ねると `already-stopped` で断られ、記録も退避も変わらない (#1034)。
 同じ run の `collect` を同時に 2 つ動かさない。2 つ目は `collect-running` で断られるので、1 つ目の返却を待つ。
 再開が許可されたら、§3 の順で `launch` する。

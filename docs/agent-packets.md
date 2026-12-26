@@ -357,6 +357,8 @@ stdin は UTF-8 の JSON object 1 つで、上限は 64 KiB (65,536 byte)。
 {"schema":1,"operation":"review","expected_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","pr":123}
 ```
 
+委譲で使う 5 操作の抜粋を、委譲の skill の `LAUNCH.md` §4 にも置く。`docs/` は配備先に届かないため (#1052)。
+抜粋の key と role は、`scripts/tests/codex-worker-wiring-test.sh` が実装と照合する。
 上の digest は入力の形を示す例。実際の呼び出しでは現在の byte 列から計算する。
 各操作では、共通 key に加えて次の key をすべて渡す。
 

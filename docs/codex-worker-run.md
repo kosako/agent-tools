@@ -404,7 +404,8 @@ workspace の ID が無ければ `workspace`、herdr の応答を読めなけれ
 
 ### 人手実行だけの空の結果の回復
 
-手順は [RECOVERY.md](../shared/skills/personal-codex-worker/RECOVERY.md) の「人手実行だけの空の結果の回復」にあります。
+手順と、手作業で回収するときに見る書式は、[RECOVERY.md](../shared/skills/personal-codex-worker/RECOVERY.md) の「人手実行だけの空の結果の回復」にあります。
+run script、`collected-head`、path の置き換え、退避の形を変えたら、同じ PR でそこも直します。
 
 結合検査は `scripts/tests/codex-worker-collect-test.sh` です。
 launch の検査と fixture を共有し、herdr と codex は偽物を使います。

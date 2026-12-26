@@ -23,7 +23,7 @@ orchestrator が行います。
 - packet の更新は `personal-packet worker-update <issue> --stdin` の操作で行う。
   `branch`、`run-start`、`result`、`stop`、`round`、`review` 以外の更新口を作らない。
   毎回、置き場の検査と `expected_sha256` の照合を通す。失敗したら書かず、packet を読み直す。
-  書く予定だった内容は返却の draft に留める。入力の契約は `docs/agent-packets.md` を参照する。
+  書く予定だった内容は返却の draft に留める。入力の形は `LAUNCH.md` §4 の表に従う。
 - 組み合わせ: packet 規約は `docs/agent-packets.md` (worker 委譲との関係)、preflight は script
   asset `personal-codex-worker-preflight`、PR の review は `personal-review-request` →
   `personal-codex-review` ではなく Claude route (author=codex)、品質観点は `personal-production-rail`。

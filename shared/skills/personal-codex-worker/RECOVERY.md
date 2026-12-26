@@ -1,7 +1,12 @@
 # personal-codex-worker の停止後の回復
 
 `personal-codex-worker-run` が `BLOCKED` か `RUNNING` を返したときに読む。通常の手順は `SKILL.md` と `LAUNCH.md` に従う。
-JSON、file、処理の段の契約は、agent-tools の `docs/codex-worker-run.md` にある (回復に要る内容はこの file に揃えてある)。
+回復に要る手順と書式は、この skill の directory の file と、配備済みの script の `--help` と出力だけで読めるようにしてある。
+契約の背景は agent-tools の `docs/codex-worker-run.md` にある。配備されない file なので、回復の手順からは指さない。
+
+run directory (表の run dir) は、`${XDG_STATE_HOME:-$HOME/.local/state}/agent-tools/worker-runs/<issue>.<6 桁の hex>` にある。
+`worker-runs` と run directory の mode は 0700 で、worker が書ける場所 (clone、`/tmp`、`$TMPDIR`) の外に置く。
+packet の更新は、`LAUNCH.md` §4 の表の形で `personal-packet worker-update` に渡す。
 
 ## 停止後の state と回復 (正本)
 
@@ -207,6 +212,14 @@ packet が前の run を指していなければ、`snapshot-untraceable` にな
 
 script は clone の削除や作り直しを行いません。
 
+## 退避した変更
+
+停止を記録するとき、`collect` は clone の変更を run directory に退避します。file は `wip-status.txt` (一覧)、
+`wip-staged.patch`、`wip-unstaged.patch`、`wip-untracked.tar` の 4 つです。
+記録の前に失敗した run を回収し直すと、残っていた退避は `wip-previous-<番号>/` へ移り、今の変更が新しく退避されます。
+番号の小さい方が古い退避です。`backup_step` が `previous` の停止では、移す途中で止まり、1 回分の退避が run directory と
+`wip-previous-<番号>/` に分かれていることがあります。復元するときは、続く番号の directory も見ます。
+
 ## 人手実行だけの空の結果の回復
 
 pane が無い手渡しの1回目が、nonce 一致・exit 0・結果なしで終わった場合に限ります。
@@ -214,28 +227,76 @@ pane が無い手渡しの1回目が、nonce 一致・exit 0・結果なしで�
 元の script の再実行では代えません。この手順用の subcommand はありません。
 
 1. 元の起動記録と完了記録を確かめます。worker がまだ動いていれば再実行しません。
-2. worker の書込先の外に新しい run directory を作ります。
-   元の `preflight.json` で snapshot を照合してから preflight をやり直します。
-   照合の失敗では clone に git を実行せず、元の記録を残して人に返します。
+2. 元の run directory と同じ親に、新しい run directory を mode 0700 で作ります。
+   元の `preflight.json` で snapshot を照合してから (command は「残った clone の確認」)、preflight をやり直します。
+   `personal-codex-worker-preflight --clone <clone> --json` の stdout を、新しい run directory の `preflight.json` に保存します。
+   照合か preflight が exit 0 以外なら、clone に git を実行せず、元の記録を残して人に返します。
 3. 元の `brief.md` と `request.sha256` (在れば) を byte のまま写します。新しい preflight の `launch_argv` から run script を作ります。
    `<run dir>/result.md` だけを置き換え、flag を足し引きしません。
-   path、nonce、argv は要素ごとに shell literal 化します。
-   clone に cd し、stdout / stderr を codex.log に tee します。
-   codex の exit は zsh の `pipestatus[1]` から取り、新しい nonce とともに done.txt に書きます。
+   path、nonce、argv は要素ごとに shell literal 化します (`'` で囲み、中の `'` は `'\''` にする)。nonce は新しい 16 桁の小文字の hex です。
+
+   ```text
+   #!/bin/zsh
+   cd -P <clone> || exit 90
+   <launch_argv の全要素> < <run dir>/brief.md 2>&1 | tee <run dir>/codex.log
+   rc=${pipestatus[1]}
+   printf 'CODEX-WORKER-DONE-%s exit=%s\n' <nonce> "$rc" | tee <run dir>/done.txt
+   exit "$rc"
+   ```
+
 4. `worker-update` の `run-start` で、元の run を `expected_run` に指定します。
    新しい run を記録して読み直した後だけ、人に run script を渡します。
-5. この手作りの run には `launch.json` がありません。`collect` は `no-launch-record` で止まります。
-   caller が nonce、exit、結果の6見出し、snapshot、public-safety gate を確認します。
-   clone の状態も、collect の `clone` と同じ読み方で確かめ、結果に書きます。公開前の `check` は同じ規則で止めます。
-   照合した clone の `HEAD` の OID を、新しい run directory の `collected-head` に書きます (collect と同じ形)。
-   書かないと、`check` は `check-record` で止まります。
-   本文の置換と転記は collect と同じ契約 (`SKILL.md` の 6 節) に従い、`worker-update` の `result` を使います。
-   依頼が、写した `request.sha256` と同じと確かめられなければ、`next` を省いて次の入口を保ちます。
-   比べる値は、packet の `## 依頼` の次の行から、次の `## ` の行の前までの byte 列の SHA-256 です。
+5. この手作りの run には `launch.json` がありません。`collect` は `no-launch-record` で止まるので、下の「手作業で回収する順」で
+   回収します。
    pane が無いため pane.log の保存は省きます。
 6. 2回目も空なら `executor-result` で停止します。終了失敗や limit も再実行しません。
-   snapshot の照合後、staged と unstaged を別の binary patch、untracked を tar に退避します。
-   patch は `--no-textconv --no-ext-diff`、tar の名前は NUL 区切りの list で渡します。
-   退避が通ったら `worker-update` の `stop` を使います。`next` を省くかは、5と同じです。失敗なら記録を保持して人に返します。
+   snapshot の照合後、変更を新しい run directory に退避します。`$clone` と `$run` は shell literal 化した変数です。
+
+   ```sh
+   set -eu -o pipefail
+   git -C "$clone" status --porcelain=v1 --untracked-files=all > "$run/wip-status.txt"
+   git -C "$clone" diff --cached --binary --no-textconv --no-ext-diff > "$run/wip-staged.patch"
+   git -C "$clone" diff --binary --no-textconv --no-ext-diff > "$run/wip-unstaged.patch"
+   git -C "$clone" ls-files --others --exclude-standard -z | tar -C "$clone" --null -T - -cf "$run/wip-untracked.tar"
+   ```
+
+   退避が通ったら `worker-update` の `stop` を使います。`role` は `orchestrator/claude` にし、停止の理由と退避した file 名を
+   `entry` に書きます。`next` を省くかは、下の順の7と同じです。失敗なら記録を保持して人に返します。
 
 原文、前の run directory、clone を残します。caller が代わりに commit しません。
+
+### 手作業で回収する順
+
+caller が次の順で確かめます。通らない所があれば、packet を書かずに人に返します。
+
+1. 新しい `done.txt` が、改行で終わる `CODEX-WORKER-DONE-<新しい nonce> exit=0` の1行であることを見ます。
+2. 新しい `preflight.json` で snapshot を照合します。照合が通るまで、clone に git を実行しません。
+3. clone の状態を読みます。
+
+   ```sh
+   git -C "$clone" --no-optional-locks status --porcelain=v1 -z --untracked-files=all
+   git -C "$clone" symbolic-ref -q HEAD
+   git -C "$clone" rev-parse --verify HEAD
+   ```
+
+   未 commit の変更が無ければ1つ目の出力は空で、branch の上にいれば2つ目は `refs/heads/<packet の branch>` です。
+   どちらかが違えば報告に書き、結果を受け入れません (`SKILL.md` の 6 節)。公開前の `check` も同じ規則で止めます。
+4. 3つ目の出力 (40 桁か 64 桁の小文字の hex と、末尾の改行1つ) を、新しい run directory の `collected-head` にそのまま書きます。
+   書かないか、改行が無いと、`check` は `check-record` で止まります。
+5. `result.md` の見出しが、次の6つで、この順に1回ずつあることを見ます。
+   `到達点`、`判断`、`未完`、`停止理由 または 質問`、`commits`、`次の 1 アクション`。
+   `### ` の付いた行と、語だけの行の、どちらも見出しとして数えます。
+   `LAUNCH.md` §4 の、本文に含められない行が無いことも見ます。
+6. `result.md` を `personal-public-safety-gate --stdin` に通し、stderr を `gate.err` に保存します。exit 0 なら、そのまま転記します。
+   exit 1 で、`blocked:` の行がすべて `[home-path]` のときだけ、次の順で path を置き換えた `result.redacted.md` を作ります。
+   path の区切りで一致した所だけを置き換えます (`<clone>-old` のような別の path は変えません)。
+   - clone の中の path から、`<clone の path>/` を除いて repo 相対にする
+   - clone 自体は `<clone>`、run directory は `<run dir>`、残った home は `<home>` にする
+
+   置き換えた本文で5と gate をやり直し、通ったものだけを使います。`entry` の先頭に、path を置き換えて転記したことを注記します。
+   ほかの指摘があるときは転記しません。`result.md` は残します。
+7. 本文を要約せずに `entry` に入れ、`worker-update` で転記します。JSON 全体が 64 KiB を超えるなら、本文を写さずに人に返します。
+   - `停止理由 または 質問` が、空白と句点を除いて「なし」なら `result`、そうでなければ `stop` (`role` は `worker/codex`) を使います。
+   - 依頼が、写した `request.sha256` と同じなら、`次の 1 アクション` の本文を `next` に入れます。同じと確かめられなければ `next` を
+     省いて次の入口を保ち、起動のときの依頼の分の結果で、次の入口は更新していないことを `entry` の先頭に注記します。
+   - 比べる値は、packet の `## 依頼` の次の行から、次の `## ` の行の前までの byte 列の SHA-256 です。
