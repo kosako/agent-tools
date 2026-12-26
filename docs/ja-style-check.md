@@ -162,7 +162,8 @@ personal-ja-style-check --base "$(git merge-base origin/main HEAD)"
   - 名前が `NOTICE.md` の path
 - 作業ツリーの側の file は、symlink を辿らずに 1 回だけ開きます。開いた file の種類を見てから、上限より 1 byte 多くまで
   読み、読んだ量で上限を超えたかを決めます。
-  通常の file でないもの (symlink、submodule の directory) は読まず、比べた file の数にも入れません。FIFO は git が
+  通常の file でないもの (symlink、submodule の directory) は読まず、比べた file の数にも入れません。submodule の中の変更は
+  調べず、その中で git も起動しません (#1088)。FIFO は git が
   untracked として選ばず、選ばれる形に置き換わっても、開くときに待ちません。
 - 基準の版の内容は、改名なら元の path、それ以外は同じ path のものです。そこに通常の file の blob が無ければ、空として
   比べます (追加、コピー、作り直した untracked、基準の版の側が symlink・submodule・directory)。改名は git の判定

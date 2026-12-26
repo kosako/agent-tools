@@ -638,8 +638,9 @@ module JaStyleCheck
     # 比べる path と、基準の版で読む path の組を、path の byte の順に返す。
     def self.targets(root, oid)
       pairs = {}
+      # 登録された submodule の作業ツリーは調べない (登録先の中で git を起動させない。#1088)。
       tokens = git(root, "diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", "--no-textconv",
-                   "--diff-filter=ACMRT", oid, "--", error: "git diff が失敗した").split("\0")
+                   "--ignore-submodules=dirty", "--diff-filter=ACMRT", oid, "--", error: "git diff が失敗した").split("\0")
       i = 0
       while i < tokens.size
         status = tokens[i]

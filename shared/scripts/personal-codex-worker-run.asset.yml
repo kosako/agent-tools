@@ -18,7 +18,7 @@ risk:
 # #1051 で clone の AGENTS.md が Codex の読み込み上限を超えることを、起動の返却で知らせる。
 review:
   human_review: approved
-  approved_build_id: sha256:3f9cbd183806cfd7a87f80b45c2a32598f37c5615e0e13194f815379173d1401
+  approved_build_id: sha256:9a35b3edc5f9ba21edc6db736c5dfec8752202d0866718007be51d7cfecb62db
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-codex-worker-run.rb

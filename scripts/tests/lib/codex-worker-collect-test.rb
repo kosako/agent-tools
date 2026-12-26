@@ -584,11 +584,11 @@ assert(kept.call.last == "wip-previous-#{numbered + 1}" && Dir.children(moved).s
        BACKUPS.all? { |file| File.binread(File.join(moved, file)) == first_backup[file] }, "recollect: the previous backup is kept byte for byte")
 assert(File.read(File.join(run, "wip-unstaged.patch")).include?("+changed after the stop") && !File.read(File.join(run, "wip-status.txt")).include?("untracked"),
        "recollect: the new backup has the present changes")
-# 退避の途中で失敗した分も、次の回収で失わない (ls-files で失敗すると、tar の無い 3 つが残る)。
+# 退避の途中で失敗した分も、次の回収で失わない (未追跡の一覧で失敗すると、tar の無い 3 つが残る)。
 File.write(clone_file, "changed again\n")
 second_backup = backups.call
 finish(run, nonce, RESULT, 17)
-partial = failure("collect", "clone", "backup", { "FAKE_GIT_FAIL" => "ls-files", "FAKE_GIT_FAIL_ROOT" => CLONE })
+partial = failure("collect", "clone", "backup", { "FAKE_GIT_FAIL" => "--others", "FAKE_GIT_FAIL_ROOT" => CLONE })
 assert(partial["backup_step"] == "untracked" && File.read(File.join(run, "wip-unstaged.patch")).include?("+changed again"), "recollect: a failed backup leaves its parts")
 File.write(clone_file, "changed a third time\n")
 failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
@@ -651,20 +651,21 @@ File.write(lock_hook, <<~'CODE')
       File.open(ENV.fetch("FAKE_LOCK_LOG"), "a") { |f| f.puts("#{point} #{path}") }
       return unless ENV["FAKE_LOCK_POINT"] == point && !@held
       @held = true
-      200.times { File.exist?(ENV.fetch("FAKE_LOCK_GO")) ? break : sleep(0.05) }
+      1200.times { File.exist?(ENV.fetch("FAKE_LOCK_GO")) ? break : sleep(0.05) }
     end
   end
   File.prepend(LockHook)
 CODE
 lock_log = File.join(ROOT, "lock.log")
 lock_go = File.join(ROOT, "lock.go")
+# 待つ上限の 60 秒は、負荷の高い machine で、止まっている間の collect 1 回が終わる長さにする (短いと順番が入れ替わる)。
 # point で止めた collect を裏で起動し、止まっている間に block を走らせてから進める。戻り値は、その collect の返却。
 held_collect = lambda do |point, &work|
   [lock_log, lock_go].each { |path| FileUtils.rm_f(path) }
   env = { "RUBYOPT" => "--disable-gems -r#{lock_hook}", "FAKE_LOCK_LOG" => lock_log, "FAKE_LOCK_GO" => lock_go, "FAKE_LOCK_POINT" => point }
   held = Thread.new { Open3.capture3(env, [ENTRY, ENTRY], "collect", "--repo", MAIN, "--issue", "7", chdir: MAIN) }
   begin
-    200.times { File.exist?(lock_log) && File.read(lock_log).include?(point) ? break : sleep(0.05) }
+    1200.times { File.exist?(lock_log) && File.read(lock_log).include?(point) ? break : sleep(0.05) }
     assert(held.alive? && File.read(lock_log).lines.last.start_with?(point), "the first collect waits #{point} the lock")
     work.call
   ensure
@@ -825,7 +826,7 @@ assert(!File.read(PACKET).include?("完了を確かめていない結果"), "N06
 finish(run, nonce, RESULT.sub("PRIVATE-RESULT", secret), 17)
 failure("collect", "executor-exit", "executor-exit", {}, [], changed: true)
 assert(!File.read(PACKET).include?(secret), "gate rejected stop result uses fixed entry")
-%w[status --cached --no-ext-diff ls-files].each do |arg|
+%w[status --cached --no-ext-diff --others].each do |arg|
   finish(run, nonce, RESULT, 17)
   result = failure("collect", "clone", "backup", { "FAKE_GIT_FAIL" => arg, "FAKE_GIT_FAIL_ROOT" => CLONE })
   assert(result["backup_step"], "backup failure reports step")
@@ -849,8 +850,10 @@ CODE
 popen_fault = File.join(ROOT, "popen-fault.rb")
 File.write(popen_fault, <<~'CODE')
   module PopenFault
-    def popen(*)
-      raise Errno::EPIPE
+    def popen(*args, **opts, &block)
+      raise Errno::EPIPE if args.flatten.include?("tar") # 回収前の照合も popen で git を呼ぶ (#1088)
+
+      super
     end
   end
   IO.singleton_class.prepend(PopenFault)

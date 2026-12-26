@@ -677,6 +677,10 @@ cd "$orchestrator_root"
 # repository ではないので検査を通る。
 clone="$tmp/clone"
 git init -q "$clone"
+# 照合は HEAD を commit に解決する (#1088)。HEAD を別の branch に向ける case のために、branch も作っておく。
+# commit の後に動く自動 maintenance は、`.git` の snapshot に一時 file を残しうるので止める。
+git -C "$clone" -c maintenance.auto=false -c gc.auto=0 commit -q --allow-empty -m base
+git -C "$clone" branch test
 
 # 検査対象の env marker は両方とも外してから呼ぶ (片方が残って別の検査を隠さないように)。
 run_pf() {
@@ -960,6 +964,7 @@ flow_expect_stop "a stash" "refs/stash"
 # 別の clone の snapshot を渡したら、entry の比較に入る前に git_dir の不一致で拒否する (#431)。
 other_clone="$tmp/clone-other"
 git init -q "$other_clone"
+git -C "$other_clone" -c maintenance.auto=false -c gc.auto=0 commit -q --allow-empty -m base
 out=$(env -u CODEX_SANDBOX -u CODEX_THREAD_ID PATH="$fakebin:$PATH" ruby "$src" --codex-home "$home" \
   --clone "$other_clone" --json)
 printf '%s' "$out" > "$tmp/preflight-other.json"

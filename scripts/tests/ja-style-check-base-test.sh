@@ -259,6 +259,29 @@ git!(r, "update-index", "--add", "--cacheinfo", "160000,#{inner},sub.md")
 j, st, = jrun(r)
 check "T15 a submodule path is not read nor counted", st.success? && j["inputs"].empty?
 
+# 登録先の中に変更があっても、その中で git を起動しない (#1088)。ふつうの Markdown の指摘は変わらない。
+def entered(trace, dir)
+  root = File.realpath(dir) + "/"
+  File.readlines(trace).map { |line| JSON.parse(line) }.select { |event| event["event"] == "def_repo" }
+      .uniq { |event| event["sid"] }.count { |event| (event["worktree"] + "/").start_with?(root) }
+end
+r = new_repo
+nested = File.join(r, "nested")
+write(r, "nested/inner.md", PLAIN)
+git!(nested, "init", "-q")
+inner = commit(nested)
+git!(r, "update-index", "--add", "--cacheinfo", "160000,#{inner},nested")
+git!(r, "commit", "-qm", "link")
+write(r, "nested/inner.md", DASH)
+write(r, "a.md", DASH)
+control = File.join(tmp, "trace-control")
+Open3.capture3({ "GIT_TRACE2_EVENT" => control }, "git", "diff", "--name-status", "HEAD", chdir: r)
+check "T15 fixture: a plain diff runs git inside the registered repository", entered(control, nested).positive?
+trace = File.join(tmp, "trace-style")
+j, st, = jrun(r, env: { "GIT_TRACE2_EVENT" => trace })
+check "T15 git does not run inside the registered repository", entered(trace, nested).zero?
+check "T15 findings around the registered repository stay the same", st.success? && j["inputs"].map { |i| [i["name"], rules_of(i)] } == [["a.md", ["em-dash"]]]
+
 # --- T16 基準の版の側だけ symlink
 r = new_repo
 # link の先の文字列 (blob の中身) を、作業ツリーの側と同じ文にする。中身を本文として読むと相殺されて見落とす。
