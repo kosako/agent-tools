@@ -7,8 +7,8 @@
 # - 300 行を超える file の sections には、名前を 1 つ以上挙げる (全体を読ませない)。行は改行の数ではなく
 #   行の数で数える (末尾に改行の無い最後の行も 1 行)。300 行 / 301 行 × 末尾の改行の有無の fixture で、
 #   この境界を毎回確かめる。
-# - review の項の「review は」の並び (差分に関わらず読む節) に、指摘の対象の範囲を決める 4 節が入っている (#1044)。1 つでも
-#   外すか、「差分に」より後 (条件が付く節や再レビューの節) へ移すと落ちることを、索引の copy で確かめる。
+# - review の項の「review は」の直後に続く「」の並び (条件を挟まずに読む節) に、指摘の対象の範囲を決める 4 節が入っている
+#   (#1044)。1 つでも外すか、条件の付く位置や再レビューの並びへ移すと落ちることを、索引の copy で確かめる。
 # 文言と構造の検知で、agent が節から読むことの保証ではない。節・見出し・項目・code span の取り方は lib/markdown_units.rb が持つ
 # (#685。fence の中の見出しの形の行は見出しに数えず、名前は空白を除いて比べる)。
 # 引数で skill の directory を差し替えられる (変異での確認用)。
@@ -93,9 +93,10 @@ end
 SCOPE_SECTIONS = ["入力・状態の適用範囲", "値を決める主体と信頼境界", "並行処理と量", "指摘の前提"].freeze
 if ARGV[1] == "scope"
   review = entries.select { |name, _| MU.squash(name) == "review" }.map { |_, entry| bullet(entry, SECTIONS_KEY) }.compact
-  always = review.length == 1 ? review.first.gsub("\n", " ")[/review は(.*?)差分に/, 1] : nil
+  # 途中に条件 (「…があれば」など) が入ったら、そこから後の節は数えない。
+  always = review.length == 1 ? review.first.gsub("\n", " ")[/review は((?:「[^」]*」)+)/, 1] : nil
   if always.nil?
-    errors << "review: 「review は」から「差分に」までの並びを 1 つに決められない"
+    errors << "review: 「review は」の直後に続く節の並びを 1 つに決められない"
   else
     (SCOPE_SECTIONS - bracketed(always)).each { |n| errors << "review: 通常の review で読む節に「#{n}」が無い" }
   end
@@ -160,8 +161,9 @@ boundary 301 nonl fail
 echo "ok: policy-index-sections の行数の境界 (4 cases)"
 
 # ---- 指摘の対象の範囲を決める 4 節 (#1044) ------------------------------------------------
-# 索引の copy から 1 節ずつ外した形と、「差分に」より後へ移した形が、その節の名前を挙げて落ちることを確かめる。
-scope_case() { # $1=drop|move $2=節の名前
+# 索引の copy から 1 節ずつ外した形 (drop)、並びの後ろに条件を付けて置いた形 (cond)、再レビューの並びへ移した形 (move) が、
+# その節の名前を挙げて落ちることを確かめる。
+scope_case() { # $1=drop|cond|move $2=節の名前
   c_dir="$tmp/scope"
   rm -rf "$c_dir"
   mkdir -p "$c_dir"
@@ -172,6 +174,10 @@ path, how, name = ARGV.map { |a| a.dup.force_encoding(Encoding::UTF_8) }
 text = File.read(path, encoding: "UTF-8")
 abort "索引に「#{name}」が 1 つでない" unless text.scan("「#{name}」").length == 1
 text = text.sub("「#{name}」", "")
+if how == "cond"
+  abort "通常の review の並びの終わりが 1 つでない" unless text.scan("」、差分に").length == 1
+  text = text.sub("」、差分に") { "」、当たる処理があれば「#{name}」、差分に" }
+end
 if how == "move"
   abort "再レビューの並びが 1 つでない" unless text.scan("再レビューは「").length == 1
   text = text.sub("再レビューは「") { "再レビューは「#{name}」「" }
@@ -183,6 +189,7 @@ RUBY
 }
 for scope_name in "入力・状態の適用範囲" "値を決める主体と信頼境界" "並行処理と量" "指摘の前提"; do
   scope_case drop "$scope_name"
+  scope_case cond "$scope_name"
   scope_case move "$scope_name"
 done
-echo "ok: policy-index-sections の指摘の範囲の節 (8 cases)"
+echo "ok: policy-index-sections の指摘の範囲の節 (12 cases)"
