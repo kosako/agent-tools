@@ -25,6 +25,8 @@ build は instruction asset を tool 別の単一ファイルとして生成す�
 - source は単一ファイル (markdown / text)。`directory` format は instruction では非対応。
 - 1 つの target に instruction を生成する asset は高々 1 個 (check-manifests が検証)。
   複数あると `CLAUDE.md` / `AGENTS.md` をどの asset で生成するか決まらないため。
+- 運用 instruction の本文の大きさは `scripts/tests/instruction-size-test.sh` に記録する。すべての session が毎回読むので、
+  大きさを変える PR では記録も直し、増やすときは理由を PR の本文に書く (#1062)。上限は決めていない。
 
 ## marker: ファイル内コメント
 
