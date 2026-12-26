@@ -314,7 +314,7 @@ write_conf() { # $1=Ruby の式 (ARGV[0] は image)。設定を書いて 0600 �
   ruby -rjson -e "File.write(ARGV[1], JSON.generate(($1)))" -- "$image" "$conf"
   chmod 600 "$conf"
 }
-good_conf='{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/prism"] }'
+good_conf='{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/example-private"] }'
 reset() {
   rm -rf "$state" "$tmp/gh" "$tmp/docker"
   mkdir -m 700 "$tmp/gh" "$tmp/gh/runners" "$tmp/docker"
@@ -396,30 +396,30 @@ bad_conf() { # $1=Ruby の式  $2=case
   expect_rc 2 "$2"
   [ "$(calls "$tmp/gh")" -eq 0 ] || fail "$2: gh must not be called for a bad config"
 }
-bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/prism"], "extra" => 1 }' "E03 unknown key"
-bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "repos" => ["kosako/prism"] }' "missing key"
+bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/example-private"], "extra" => 1 }' "E03 unknown key"
+bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "repos" => ["kosako/example-private"] }' "missing key"
 for v in '"2"' '2.0' 'true' '0' '17'; do
-  bad_conf "{ \"docker_context\" => \"colima-ci\", \"image\" => ARGV[0], \"cpus\" => $v, \"memory_mb\" => 4096, \"pids\" => 1024, \"repos\" => [\"kosako/prism\"] }" "E04/E05 cpus=$v"
+  bad_conf "{ \"docker_context\" => \"colima-ci\", \"image\" => ARGV[0], \"cpus\" => $v, \"memory_mb\" => 4096, \"pids\" => 1024, \"repos\" => [\"kosako/example-private\"] }" "E04/E05 cpus=$v"
 done
-bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 511, "pids" => 1024, "repos" => ["kosako/prism"] }' "E05 memory_mb=511"
-bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 65537, "repos" => ["kosako/prism"] }' "E05 pids=65537"
-bad_conf '{ "docker_context" => "colima-ci", "image" => "ghcr.io/actions/actions-runner:latest", "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/prism"] }' "E06 tag"
-bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0].sub("ghcr.io/actions", "ghcr.io/other"), "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/prism"] }' "E06 other image"
-for r in '"prism"' '"-x/prism"' '"kosako/.."' '"kosako/prism/extra"'; do
+bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 511, "pids" => 1024, "repos" => ["kosako/example-private"] }' "E05 memory_mb=511"
+bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 65537, "repos" => ["kosako/example-private"] }' "E05 pids=65537"
+bad_conf '{ "docker_context" => "colima-ci", "image" => "ghcr.io/actions/actions-runner:latest", "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/example-private"] }' "E06 tag"
+bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0].sub("ghcr.io/actions", "ghcr.io/other"), "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/example-private"] }' "E06 other image"
+for r in '"example-private"' '"-x/example-private"' '"kosako/.."' '"kosako/example-private/extra"'; do
   bad_conf "{ \"docker_context\" => \"colima-ci\", \"image\" => ARGV[0], \"cpus\" => 2, \"memory_mb\" => 4096, \"pids\" => 1024, \"repos\" => [$r] }" "E07 repo=$r"
 done
 # 21 個の repos は誤り (上限は 20)
 bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => (1..21).map { |i| "kosako/r#{i}" } }' "21 repos"
-bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/prism", "Kosako/Prism"] }' "duplicate repos"
-bad_conf '{ "docker_context" => "-bad", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/prism"] }' "bad context"
+bad_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/example-private", "Kosako/Example-Private"] }' "duplicate repos"
+bad_conf '{ "docker_context" => "-bad", "image" => ARGV[0], "cpus" => 2, "memory_mb" => 4096, "pids" => 1024, "repos" => ["kosako/example-private"] }' "bad context"
 # 境界の値は受ける
 reset
-write_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 16, "memory_mb" => 512, "pids" => 64, "repos" => ["kosako/prism"] }'
+write_conf '{ "docker_context" => "colima-ci", "image" => ARGV[0], "cpus" => 16, "memory_mb" => 512, "pids" => 64, "repos" => ["kosako/example-private"] }'
 run check
 expect_rc 0 "E05 boundaries"
 # key の重なり
 reset
-printf '{"docker_context":"a","docker_context":"b","image":"%s","cpus":2,"memory_mb":4096,"pids":1024,"repos":["kosako/prism"]}' "$image" > "$conf"
+printf '{"docker_context":"a","docker_context":"b","image":"%s","cpus":2,"memory_mb":4096,"pids":1024,"repos":["kosako/example-private"]}' "$image" > "$conf"
 chmod 600 "$conf"
 run check
 expect_rc 2 "duplicate key"
@@ -449,7 +449,7 @@ case $(cat "$tmp/err") in *"大きすぎます"*) ;; *) fail "too large: must be
 reset
 run check
 expect_rc 0 "E09"
-[ "$(cat "$tmp/out")" = "kosako/prism private" ] || fail "E09: unexpected output: $(cat "$tmp/out")"
+[ "$(cat "$tmp/out")" = "kosako/example-private private" ] || fail "E09: unexpected output: $(cat "$tmp/out")"
 [ "$(calls "$tmp/docker")" -eq 0 ] && ! posted || fail "E09: check must not create a runner"
 for kind in public mixed garbage fail; do
   reset
@@ -458,7 +458,7 @@ for kind in public mixed garbage fail; do
   expect_rc 1 "E10/E11 $kind"
   expected=unknown
   [ "$kind" = public ] && expected=public
-  [ "$(cat "$tmp/out")" = "kosako/prism $expected" ] || fail "E10/E11 $kind: unexpected output: $(cat "$tmp/out")"
+  [ "$(cat "$tmp/out")" = "kosako/example-private $expected" ] || fail "E10/E11 $kind: unexpected output: $(cat "$tmp/out")"
   if grep -F -e "HTTP 500" "$tmp/out" "$tmp/err" >/dev/null; then fail "E11 $kind: the gh error body must not be printed"; fi
 done
 
@@ -470,27 +470,27 @@ expect_rc 2 "E12"
 for kind in public garbage fail; do
   reset
   printf '%s\n' "$kind" > "$tmp/gh/vis-seq"
-  run once kosako/prism
+  run once kosako/example-private
   expect_rc 1 "E13/E14 $kind"
   ! posted || fail "E13/E14 $kind: no JIT runner may be created"
   ! docker_ran || fail "E13/E14 $kind: no container may start"
 done
 # E15: API の full_name が設定の名前と違う (rename の後の redirect)
 reset
-printf 'kosako/prism-renamed\n' > "$tmp/gh/full-name"
-run once kosako/prism
+printf 'kosako/example-private-renamed\n' > "$tmp/gh/full-name"
+run once kosako/example-private
 expect_rc 1 "E15"
 ! posted || fail "E15: a renamed repo must not get a runner"
 # 大文字小文字だけの違いは同じ repo として扱う
 reset
-printf 'Kosako/Prism\n' > "$tmp/gh/full-name"
+printf 'Kosako/Example-Private\n' > "$tmp/gh/full-name"
 run check
 expect_rc 0 "E15 case"
-reached "E15 case" "gh:VIS-NAME Kosako/Prism"
+reached "E15 case" "gh:VIS-NAME Kosako/Example-Private"
 
 # ---- 通常の once (E17・E19・E21・E23・E24) -------------------------------------------------------------------------
 reset
-run once kosako/prism
+run once kosako/example-private
 expect_rc 0 "E17"
 body=$(cat "$tmp/gh/stdin.log")
 printf '%s' "$body" | ruby -rjson -e '
@@ -505,7 +505,7 @@ ruby -rjson -e '
   line = File.readlines(ARGV[0]).map { |l| JSON.parse(l) }.find { |a| a[2] == "run" }
   need = [["--context", "colima-ci"], ["--rm"], ["-i"], ["--cpus", "2"], ["--memory", "4096m"], ["--memory-swap", "4096m"],
           ["--pids-limit", "1024"], ["--security-opt", "no-new-privileges"], ["--cap-drop", "ALL"],
-          ["--label", "agent-tools.ci-runner=kosako/prism"], [ARGV[1]]]
+          ["--label", "agent-tools.ci-runner=kosako/example-private"], [ARGV[1]]]
   need.each { |n| abort "E21: missing #{n.inspect}" unless line.each_cons(n.length).include?(n) }
   %w[-v --volume --mount --privileged --network --env -e --env-file].each { |f| abort "E21: forbidden #{f}" if line.include?(f) }
   abort "E21: docker.sock must not appear" if line.any? { |a| a.include?("docker.sock") }
@@ -529,7 +529,7 @@ no_canary_outside "E24"
 # 形の違う JIT の設定は container に渡さない
 reset
 printf 'badcfg\n' > "$tmp/gh/post-body"
-run once kosako/prism
+run once kosako/example-private
 expect_rc 1 "bad jit"
 ! docker_ran || fail "bad jit: no container may start"
 [ ! -e "$tmp/gh/runners/4242" ] || fail "bad jit: the registration must be deleted"
@@ -553,7 +553,7 @@ start_once() {
     AGENT_TOOLS_CI_RUNNER_POLL_SECONDS="${poll:-40}" AGENT_TOOLS_CI_RUNNER_UNKNOWN_SECONDS="${unknown:-}" GH_REPO= GH_HOST= \
     TEST_MARKER="${test_marker:-}" \
     RAISE_MARKER="$tmp/gh/raised" \
-    "$real_ruby" "$@" once kosako/prism > "$tmp/out" 2> "$tmp/err" < /dev/null &
+    "$real_ruby" "$@" once kosako/example-private > "$tmp/out" 2> "$tmp/err" < /dev/null &
   bg=$!
   set -- "$wait_for"
   i=0
@@ -577,7 +577,7 @@ reset
 printf '30\n' > "$tmp/docker/run-seconds"
 start_once running
 bg_first=$bg
-run once kosako/prism
+run once kosako/example-private
 expect_rc 3 "E30"
 [ "$(grep -c '"POST"' "$tmp/gh/argv.log")" -eq 1 ] || fail "E30: the second once must not create a runner"
 bg=$bg_first
@@ -633,7 +633,7 @@ now_s() { ruby -e 'print Process.clock_gettime(Process::CLOCK_MONOTONIC)'; }
 # ときの TERM から戻るまでの上限をそれに替える (main_script で期限を別の値にした case 用。既定は 7 + 3.5 秒)
 run_case() {
   case $2 in
-    none) run once kosako/prism ;;
+    none) run once kosako/example-private ;;
     *)
       start_once "$2"
       if [ -n "${late_list:-}" ]; then printf '%s\n' "$late_list" > "$tmp/gh/mode-list"; fi
@@ -872,7 +872,7 @@ converge M24
 # M19: 記録を書けない (POST の前) -> API を呼ばない
 reset
 mkdir -m 700 "$state"
-lock_name=$(ruby -rdigest -e 'print "lock-" + Digest::SHA256.hexdigest("kosako/prism")[0, 16]')
+lock_name=$(ruby -rdigest -e 'print "lock-" + Digest::SHA256.hexdigest("kosako/example-private")[0, 16]')
 : > "$state/$lock_name"
 chmod 600 "$state/$lock_name"
 chmod 500 "$state"
@@ -1286,7 +1286,7 @@ env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf"
 bg=$!
 # 最初の once が exit 0 で終わり、serve が次を起こすのを待つ
 i=0
-until grep -F -e "serve: kosako/prism: once が exit 0 で終わりました" "$tmp/out" >/dev/null 2>&1; do
+until grep -F -e "serve: kosako/example-private: once が exit 0 で終わりました" "$tmp/out" >/dev/null 2>&1; do
   i=$((i + 1))
   [ "$i" -lt 400 ] || fail "RS1: the first once did not end with exit 0 (the case did not reach its target state): $(cat "$tmp/out")"
   sleep 0.05
@@ -1310,7 +1310,7 @@ wait_bg
 [ "$rc" -eq 0 ] || fail "RS1: expected exit 0, got $rc ($(cat "$tmp/out"))"
 ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
   abort "RS1: serve must return soon after the once stops (took #{took.round(1)}s)" unless took < 15' -- "$sent" || fail "RS1: timing"
-case $(cat "$tmp/out") in *"serve: kosako/prism: once が exit 0 で終わりました"*) ;; *) fail "RS1: serve must restart the once after exit 0: $(cat "$tmp/out")" ;; esac
+case $(cat "$tmp/out") in *"serve: kosako/example-private: once が exit 0 で終わりました"*) ;; *) fail "RS1: serve must restart the once after exit 0: $(cat "$tmp/out")" ;; esac
 case $(cat "$tmp/out") in *"signal を受けたので container を止めました"*) ;; *) fail "RS1: the once must stop its container: $(cat "$tmp/out")" ;; esac
 ls "$tmp/docker" | grep -q '^stop-' || fail "RS1: the container must be stopped"
 [ ! -e "$tmp/gh/runners/4242" ] || fail "RS1: the registration must be deleted"
@@ -1326,7 +1326,7 @@ wait "$bg" 2>/dev/null || true
 pgrep -f -- "$tmp/fake/docker --context colima-ci run" >/dev/null ||
   fail "RS2: the docker client must still be running (the case did not reach its target state)"
 printf '0.5\n' > "$tmp/docker/run-seconds"
-run once kosako/prism
+run once kosako/example-private
 [ "$rc" -ne 3 ] || fail "RS2: the docker client of the killed once must not hold the repo lock"
 expect_rc 0 RS2
 kill_client || fail "RS2: the orphaned docker client must still be running"
@@ -1337,7 +1337,7 @@ converge RS2
 put_record() { # $1=名前  $2=何秒前に作ったか
   mkdir -p -m 700 "$state"
   ruby -rjson -e '
-    r = { "repo" => "kosako/prism", "name" => ARGV[1], "container" => ARGV[1], "created_at" => Time.now.to_i - ARGV[2].to_i }
+    r = { "repo" => "kosako/example-private", "name" => ARGV[1], "container" => ARGV[1], "created_at" => Time.now.to_i - ARGV[2].to_i }
     File.write(File.join(ARGV[0], "#{ARGV[1]}.json"), JSON.generate(r))
   ' -- "$state" "$1" "$2"
 }
@@ -1359,7 +1359,7 @@ touch "$tmp/docker/running-$n1"
 run cleanup
 expect_rc 0 "E28"
 case $(cat "$tmp/out") in *"$n1 は記録を書いた once が居ないのに container が動いていたので、止めるのを試み、止まったと確かめました"*) ;; *) fail "E28: unexpected output: $(cat "$tmp/out")" ;; esac
-grep -F -x -e "cleanup: kosako/prism: $n1 の後片付けを済ませました (runner の登録を消し、記録を外した)" "$tmp/out" >/dev/null ||
+grep -F -x -e "cleanup: kosako/example-private: $n1 の後片付けを済ませました (runner の登録を消し、記録を外した)" "$tmp/out" >/dev/null ||
   fail "E28: unexpected output: $(cat "$tmp/out")"
 [ ! -e "$tmp/docker/running-$n1" ] && [ ! -e "$tmp/gh/runners/7" ] && [ ! -e "$state/$n1.json" ] ||
   fail "E28: the container must be stopped, then the registration and the record removed"
@@ -1384,7 +1384,7 @@ run check
 expect_rc 0 "empty repos check"
 [ ! -s "$tmp/out" ] || fail "empty repos check: nothing may be printed: $(cat "$tmp/out")"
 [ "$(calls "$tmp/gh")" -eq 0 ] || fail "empty repos check: gh must not be called"
-run once kosako/prism
+run once kosako/example-private
 expect_rc 2 "empty repos once"
 ! posted || fail "empty repos once: no runner may be created"
 # 外した repo の残った記録は、空の repos のままの cleanup で片付く
@@ -1939,9 +1939,9 @@ printf 'fail\n' > "$tmp/gh/mode-delete"
 run_short_cleanup
 expect_rc 1 "B-E13 delete"
 # 2 つは別の行 (行の全体で照合する)
-grep -F -x -e "cleanup: kosako/prism: $(unconfirmed_line "$n1")" "$tmp/out" >/dev/null ||
+grep -F -x -e "cleanup: kosako/example-private: $(unconfirmed_line "$n1")" "$tmp/out" >/dev/null ||
   fail "B-E13 delete: the stop must be reported on its own line: $(cat "$tmp/out")"
-grep -F -x -e "cleanup: kosako/prism: $n1 は runner の登録を消せませんでした (一覧で確かめられないか、DELETE の失敗。記録を残します)" "$tmp/out" >/dev/null ||
+grep -F -x -e "cleanup: kosako/example-private: $n1 は runner の登録を消せませんでした (一覧で確かめられないか、DELETE の失敗。記録を残します)" "$tmp/out" >/dev/null ||
   fail "B-E13 delete: the failed DELETE must be reported on its own line: $(cat "$tmp/out")"
 [ -e "$state/$n1.json" ] && [ -e "$tmp/gh/runners/7" ] || fail "B-E13 delete: the record and the registration must be kept"
 reached "B-E13 delete" docker:kill "gh:DELETE-MODE fail"
@@ -1957,7 +1957,7 @@ for form in deleted absent; do
   run cleanup
   chmod 700 "$state"
   expect_rc 1 "kept record $form"
-  grep -F -x -e "cleanup: kosako/prism: $n1 の記録を外せませんでした (runner の登録は、消したか、名前で見つからない)" "$tmp/out" >/dev/null ||
+  grep -F -x -e "cleanup: kosako/example-private: $n1 の記録を外せませんでした (runner の登録は、消したか、名前で見つからない)" "$tmp/out" >/dev/null ||
     fail "kept record $form: unexpected output: $(cat "$tmp/out")"
   [ -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "kept record $form: the record must be kept and no registration left"
   reached "kept record $form" gh:LIST
@@ -2017,7 +2017,7 @@ printf 'running gone' > "$tmp/docker/ps-seq"
 run_short_cleanup
 expect_rc 0 B-E15
 # 止めるのが失敗し、container が自分で終わった形でも、確かめた事実だけを出す (止めたとは断定しない。review の round 4)
-grep -F -x -e "cleanup: kosako/prism: $(stopped_line "$n1")" "$tmp/out" >/dev/null || fail "B-E15: unexpected output: $(cat "$tmp/out")"
+grep -F -x -e "cleanup: kosako/example-private: $(stopped_line "$n1")" "$tmp/out" >/dev/null || fail "B-E15: unexpected output: $(cat "$tmp/out")"
 [ ! -e "$state/$n1.json" ] && [ ! -e "$tmp/gh/runners/7" ] || fail "B-E15: the registration and the record must be removed"
 reached B-E15 "dockerlog:PS gone"
 invariant B-E15
@@ -2220,7 +2220,7 @@ reset
 printf '30\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nfail\n' > "$tmp/gh/vis-seq"
 t0=$(now_s)
-run once kosako/prism
+run once kosako/example-private
 ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
   abort "V-E17: must wait the allowed seconds, then stop (took #{took.round(1)}s)" unless took > 4 && took < 15' -- "$t0" || fail "V-E17: timing"
 expect_rc 1 V-E17
@@ -2237,7 +2237,7 @@ reset
 printf '60\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nfail\npublic\n' > "$tmp/gh/vis-seq"
 t0=$(now_s)
-run once kosako/prism
+run once kosako/example-private
 ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
   abort "V-E15: a public answer must stop at once (took #{took.round(1)}s)" unless took < 15' -- "$t0" || fail "V-E15: timing"
 expect_rc 1 V-E15
@@ -2250,7 +2250,7 @@ reset
 printf '60\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\npublic-renamed\n' > "$tmp/gh/vis-seq"
 t0=$(now_s)
-run once kosako/prism
+run once kosako/example-private
 ruby -e 'took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - ARGV[0].to_f
   abort "F1: a public-looking answer must stop at once (took #{took.round(1)}s)" unless took < 15' -- "$t0" || fail "F1: timing"
 expect_rc 1 F1
@@ -2302,7 +2302,7 @@ reset
 printf '30\n' > "$tmp/docker/run-seconds"
 printf 'private\nprivate\nfail\n' > "$tmp/gh/vis-seq"
 printf 'fail\n' > "$tmp/gh/mode-list"
-run once kosako/prism
+run once kosako/example-private
 expect_rc 1 V-E28
 out_has V-E28 "公開範囲を 3 秒のあいだ確かめられなかったので container を止めました"
 out_has V-E28 "runner の登録を消せませんでした (記録を残します。cleanup で消します)"
@@ -2314,33 +2314,33 @@ unknown=
 # V-E03・V-E05: 起動の前の確かめで判定できない -> 確かめ直さずに起動しない (今のまま)。出力に失敗の種類を足す
 reset
 printf 'fail\n' > "$tmp/gh/vis-seq"
-run once kosako/prism
+run once kosako/example-private
 expect_rc 1 V-E03
 out_has V-E03 "unknown (gh の exit 1) なので runner を作りません"
 ! posted || fail "V-E03: no runner may be created"
 reset
 printf 'private\nfail\n' > "$tmp/gh/vis-seq"
-run once kosako/prism
+run once kosako/example-private
 expect_rc 1 V-E05
 out_has V-E05 "作った直後の確かめで unknown (gh の exit 1) だったので止めます"
 ! docker_ran || fail "V-E05: no container may start"
 converge V-E05
 reset
 printf 'private\npublic\n' > "$tmp/gh/vis-seq"
-run once kosako/prism
+run once kosako/example-private
 expect_rc 1 "V-E05 public"
 out_has "V-E05 public" "作った直後の確かめで public だったので止めます"
 converge "V-E05 public"
 # V-E03・V-E05 (#825 の review): 起動の前の確かめで、名前の違う public の返事 -> 判定できないでなく、public を示す返事と出す
 reset
 printf 'public-renamed\n' > "$tmp/gh/vis-seq"
-run once kosako/prism
+run once kosako/example-private
 expect_rc 1 "V-E03 hint"
 out_has "V-E03 hint" "public を示す返事 (返事の名前が違う) なので runner を作りません"
 ! posted || fail "V-E03 hint: no runner may be created"
 reset
 printf 'private\npublic-renamed\n' > "$tmp/gh/vis-seq"
-run once kosako/prism
+run once kosako/example-private
 expect_rc 1 "V-E05 hint"
 out_has "V-E05 hint" "作った直後の確かめで public を示す返事 (返事の名前が違う) だったので止めます"
 ! docker_ran || fail "V-E05 hint: no container may start"
@@ -2395,10 +2395,10 @@ ruby -rrbconfig -e '
     ["SECRET not json", "", status.call(0), nil] => [:failed, "返事が JSON でない"],
     ["{}", "", status.call(0), nil] => [:ok, nil] }.each do |child, (code, failure)|
     CiRunner.define_singleton_method(:run_child) { |*_a, **_k| child }
-    _data, got_code, got_failure = CiRunner.gh_call("repos/kosako/prism")
+    _data, got_code, got_failure = CiRunner.gh_call("repos/kosako/example-private")
     abort "V-E08: #{child.inspect} must be #{[code, failure].inspect}, got #{[got_code, got_failure].inspect}" unless [got_code, got_failure] == [code, failure]
   end
-  name = "kosako/prism"
+  name = "kosako/example-private"
   { { "full_name" => name, "private" => true, "visibility" => "private" } => ["private", nil, false],
     { "full_name" => name, "private" => false, "visibility" => "public" } => ["public", nil, true],
     { "full_name" => name, "private" => true, "visibility" => "public" } => ["unknown", "返事の形が違う", true],
@@ -2454,9 +2454,9 @@ env PATH="$tmp/fake:$PATH" GH_REPO= GH_HOST= ruby -e '
   { STOP_GIVE_UP_SECONDS: 6, ABANDON_SECONDS: 2 }.each { |k, v| CiRunner.send(:remove_const, k); CiRunner.const_set(k, v) }
   CiRunner.instance_variable_set(:@interrupted, true)
   pid = Process.spawn("sleep", "60")
-  record = { "repo" => "kosako/prism", "name" => "agent-tools-ci-0000000000000002", "container" => "agent-tools-ci-0000000000000002" }
+  record = { "repo" => "kosako/example-private", "name" => "agent-tools-ci-0000000000000002", "container" => "agent-tools-ci-0000000000000002" }
   t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-  result = CiRunner.wait_container({ "docker_context" => "colima-ci" }, "kosako/prism", { record: record, pid: pid })
+  result = CiRunner.wait_container({ "docker_context" => "colima-ci" }, "kosako/example-private", { record: record, pid: pid })
   took = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t
   abort "T1: expected :stop_failed, got #{result}" unless result == :stop_failed
   abort "T1: the detection deadline must bound everything (took #{took.round(1)}s)" unless took < 10
@@ -2480,7 +2480,7 @@ env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf"
     end
     original.call(*a, **k)
   end
-  exit CiRunner.main(["once", "kosako/prism"])
+  exit CiRunner.main(["once", "kosako/example-private"])
 ' -- "$src" > "$tmp/out" 2> "$tmp/err" || rc=$?
 [ "$rc" -eq 1 ] || fail "T2: expected exit 1, got $rc ($(cat "$tmp/out"))"
 case $(cat "$tmp/out") in *"想定外の失敗で止めました (RuntimeError)"*) ;; *) fail "T2: unexpected output: $(cat "$tmp/out")" ;; esac
@@ -2512,7 +2512,7 @@ env PATH="$tmp/fake:$PATH" HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf"
     end
     original.call(*a, **k)
   end
-  exit CiRunner.main(["once", "kosako/prism"], out: broken)
+  exit CiRunner.main(["once", "kosako/example-private"], out: broken)
 ' -- "$src" > "$tmp/out" 2> "$tmp/err" || rc=$?
 [ "$rc" -eq 1 ] || fail "T9: expected exit 1, got $rc ($(cat "$tmp/out"))"
 ls "$tmp/docker" | grep -q '^stop-' || fail "T9: the container must be stopped before any output"
