@@ -350,6 +350,8 @@ STRANGER = { "login" => "stranger", "id" => 8, "type" => "User" }.freeze
 DEPENDABOT = { "login" => "dependabot[bot]", "id" => 49_699_333, "type" => "Bot" }.freeze
 REPOSITORY = { "id" => 10, "full_name" => REPO }.freeze
 FORK = { "id" => 11, "full_name" => "stranger/repo" }.freeze
+# github.com でない host から読んだ PR の url。
+GHE_URL = "https://ghe.example.com/api/v3/repos/#{REPO}/pulls/#{PR}"
 
 def base_map
   pull = { "number" => 12, "title" => CANARY, "body" => CANARY, "state" => "open", "merged" => false, "comments" => 3,
@@ -563,7 +565,7 @@ origin = {
   "an unlisted bot with the own id" => [{ "user" => { "login" => "renovate[bot]", "id" => 7, "type" => "Bot" } }, "claude", other, nil, 1],
   "a bot login with the own id" => [{ "user" => OWN.merge("login" => "renovate[bot]") }, "claude", other, nil, 1],
   "a bot type with the own id" => [{ "user" => OWN.merge("type" => "Bot") }, "claude", other, nil, 1],
-  "a listed bot on another host" => [{ "user" => DEPENDABOT, "url" => "https://ghe.example.com/api/v3/x" }, "bot(dependabot)", other, mismatch, 1],
+  "a listed bot on another host" => [{ "user" => DEPENDABOT, "url" => GHE_URL }, "bot(dependabot)", other, mismatch, 1],
   "a PR by another user routed as a bot" => [{ "user" => STRANGER }, "bot(dependabot)", other, mismatch, 1],
 }
 ai.each { |a| origin["a Dependabot PR routed as #{a}"] = [{ "user" => DEPENDABOT }, a, "author: bot(dependabot)\n", mismatch, 1] }
@@ -605,7 +607,16 @@ end
 { "null" => nil, "without an id" => { "full_name" => REPO }, "without a name" => { "id" => 10 } }.each do |label, repo|
   unreadable_origin["the base repository is #{label}"] = ->(m) { set_pull(m, "base.repo", repo) }
 end
-{ "the author" => { "user" => STRANGER }, "the author type" => { "user" => OWN.merge("type" => "Bot") }, "the head repository" => { "head.repo" => nil },
+{ "missing" => :delete, "null" => nil, "empty" => "", "a number" => 1 }.each do |label, url|
+  { "own" => OWN, "Dependabot" => DEPENDABOT }.each do |who, user|
+    unreadable_origin["the url of the #{who} PR is #{label}"] = lambda do |m|
+      set_pull(m, "user", user)
+      set_pull(m, "url", url)
+      m["exact"]["api repos/#{REPO}/pulls/#{PR}"]["body"].delete("url") if url == :delete
+    end
+  end
+end
+{ "the author" => { "user" => STRANGER }, "the host" => { "url" => GHE_URL }, "the author type" => { "user" => OWN.merge("type" => "Bot") }, "the head repository" => { "head.repo" => nil },
   "the base repository" => { "base.repo" => FORK }, "both repositories" => { "head.repo" => FORK, "base.repo" => FORK } }.each do |label, changes|
   unreadable_origin["#{label} changed during the check"] = lambda do |m|
     pull = JSON.parse(JSON.generate(m["exact"]["api repos/#{REPO}/pulls/#{PR}"]))

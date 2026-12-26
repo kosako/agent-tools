@@ -250,8 +250,9 @@ head_oid=<2. の head_oid の shell literal>   # \A[0-9a-f]{40}\z を確認済�
 ~/.claude/agent-tools/scripts/personal-review-routing-preflight "$pr" [--repo "$repo"] --expect-base "$base_oid" --expect-head "$head_oid"
 # (Codex 環境では ~/.codex/agent-tools/scripts/…。exit 0 = 最終行の reviewer に依頼 /
 #  exit 1 = fail-closed → 人へ渡す (元の author を確かめられる付け直し・分割・human review。ほかの人の PR と fork からの
-#  PR は human review だけ) /
-#  exit 2 = 入力・gh エラー、作者か repository を読めない、または PR の base / head が 2. の値から動いた → 2. からやり直す)
+#  PR は human review だけ。head の repository が無い PR と、id か repository を読めない bot の PR も exit 1) /
+#  exit 2 = 入力・gh エラー、bot でない PR で作者か base の repository を読めない、認証している user の id を読めない、
+#  または PR の base / head・作者・repository が動いた → 2. からやり直す)
 
 # 4. 3. が exit 0 で、write-authorized か read-only の、trusted な review request がある場合だけ取得する (#416・#1091)。
 #    exit 1 と exit 2 では、diff を取得せずにここで終わる。

@@ -360,6 +360,8 @@ module MergePreflight
 
     state = pull["mergeable_state"]
     raise RunError, "PR の mergeable_state を読めません" unless state.is_a?(String)
+    # どの host から読んだかを見る値。bot の表と、手元の検査の結果を使えるかの判定が使う。
+    raise RunError, "PR の url を読めません" unless pull["url"].is_a?(String) && !pull["url"].empty?
 
     { head_sha: head_sha, base_sha: base_sha, base_ref: base_ref, state: pull["state"], merged: pull["merged"],
       comments: pull["comments"], mergeable_state: state, held: held?(pull["labels"]), url: pull["url"],
@@ -390,7 +392,7 @@ module MergePreflight
     login, id, type = pull[:author]
     return (id == own_id ? "self" : nil) unless type == "Bot" || login.end_with?("[bot]")
 
-    pull[:url].to_s.start_with?(GITHUB_API_URL) ? BOT_ACCOUNTS.key(pull[:author]) : nil
+    pull[:url].start_with?(GITHUB_API_URL) ? BOT_ACCOUNTS.key(pull[:author]) : nil
   end
 
   # label が bot のものならその label、ほかは nil。
@@ -419,7 +421,7 @@ module MergePreflight
   end
 
   def snapshot(pull)
-    pull.values_at(:head_sha, :base_sha, :base_ref, :state, :merged, :comments, :held, :author, :head_repo, :base_repo)
+    pull.values_at(:head_sha, :base_sha, :base_ref, :state, :merged, :comments, :held, :author, :head_repo, :base_repo, :url)
   end
 
   # 出力に載せる base の branch の名前 (規則の形の外なら名前を出さない)。

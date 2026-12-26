@@ -63,8 +63,8 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
      です。表は github.com の account のものなので、別の host から読んだ PR には当てません。
    - routing preflight も同じ条件で止めます。ここでもう一度見るのは、routing の結果だけに merge の可否を任せないためです。
      2 つの script の見方が同じことは、同じ入力の組を当てる test で固定しています。
-   - 作者の login・id・type、認証している user の id、base の repository を読めないときは、判定できない (exit 2) とします。id は
-     正の整数だけを受け付けます。
+   - 作者の login・id・type、認証している user の id、base の repository、PR の url (どの host から読んだか) を読めないときは、
+     判定できない (exit 2) とします。id は正の整数だけを受け付けます。
 3. routing: `personal-review-routing-preflight` を、`pulls/<n>` で読んだ base と head に固定して起動します
    (`--expect-base` / `--expect-head`)。exit 0 なら最後の行から author と reviewer を読みます。author と reviewer の組が
    `personal-review-request` の表に無いとき、commit が 0 のときは判定できない (exit 2) とします。exit 1 は
@@ -127,8 +127,8 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
 7. merge state: 最後に読んだ `pulls/<n>` の `mergeable_state` が `clean`。`unknown` は GitHub がまだ計算していない状態
    なので判定できない (exit 2。数秒おいてやり直す)。ほかの値 (`blocked`・`behind`・`dirty`・`draft`・`unstable`・
    `has_hooks`) は not ok で、表に無い値は `other` と出します。
-8. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・作者・repository・コメントの数・label
-   `merge-hold` の有無などが変わっていれば判定できない (exit 2。やり直す)。
+8. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・作者・repository・url・コメントの数・
+   label `merge-hold` の有無などが変わっていれば判定できない (exit 2。やり直す)。
 
 PR の `base.sha` (GitHub の API の `baseRefOid` も同じ) は、PR を作ったときか最後に更新したときの base で、今の base の
 branch の先端より古いことがあります。そのため 4 と 5 は、base の branch の先端を `git/ref/heads/<ref>` で読み直して
