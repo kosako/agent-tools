@@ -10,8 +10,8 @@ private の repo では有料の枠を使います。
 
 ## 流れ
 
-1. 宣言を `.github/repo-baseline.json` に書く PR を出します。宣言を足す・変える・消す PR は、人が merge します。何を手元で
-   走らせれば merge してよいかを、agent が自分で決めないためです。
+1. 宣言を `.github/repo-baseline.json` に書く PR を出します。宣言を足す PR と、宣言のある repo でこの file に触れる PR は、人が
+   merge します。何を手元で走らせれば merge してよいかを、agent が自分で決めないためです。
 2. 宣言が base branch に入った後は、PR ごとに、head を checkout した作業ツリーで `run` を走らせます。head に commit を足したときと、
    base branch の宣言が変わったときは、走らせ直します。
 3. `personal-merge-preflight` が `verify` を呼びます。`required_checks` もある repo では、両方が success のときだけ通ります。

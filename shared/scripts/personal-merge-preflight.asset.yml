@@ -15,7 +15,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:2693ad2c722d619a85a7f246fbd4e53dc392740542dcc2a751dacce473987c44
+  approved_build_id: sha256:2e9fe57657267c6e5ff81b76837c3475cc3b90d4bfcf32a145f5516cf5ab49b9
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-merge-preflight.rb
@@ -31,8 +31,8 @@ summary: >-
   (pin-check の結果は deterministic check) を示し、verdict が APPROVE、Target の base ref と head が同じで、
   review の base OID と head の merge-base が base の branch の今の先端と head の merge-base と同じ / required_checks が
   head ですべて completed かつ success (file か key が無いと not ok、不正は exit 2)。同じ file に local_checks があれば手元の検査の
-  結果も success (両方あれば両方。local_checks だけなら required_checks は無くてよい)。merge で base の先端の
-  local_checks が変わる PR (base が file を移した場合を含む) は not ok / 最後の pulls/<n> の
+  結果も success (両方あれば両方。local_checks だけなら required_checks は無くてよい)。PR がこの file に
+  触れていて、base の先端か head に local_checks があれば not ok (base が file を移したときも not ok、symlink は exit 2) / 最後の pulls/<n> の
   mergeable_state が clean。最初と最後に pulls/<n> と base の先端を読み、動いていれば判定できない。branch と check の名前は
   規則のまま受け付け (check-runs の要素の名前が欠けた・違うときは exit 2)、規則の形の外の名前は出力に出さない。出力は
   閉じた label・OID・コメントの id・規則の形に合う名前だけで、コメントの本文と gh の stderr は出さない。--repo は必須。
