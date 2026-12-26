@@ -239,13 +239,15 @@ mkdir -p "$fakebin"
 # canary を含む (preflight が親の出力へ流さないことを固定する。GH_DEBUG=api で本文が出る穴の回帰)。
 cat > "$fakebin/gh" <<EOF
 #!/bin/sh
-printf '%s\n' "\$*" >> "\${FAKE_GH_LOG:-$tmp/gh-argv.log}"
+default_log=$(shq "$tmp/gh-argv.log")
+default_user=$(shq "$tmp/fx-user.json")
+printf '%s\n' "\$*" >> "\${FAKE_GH_LOG:-\$default_log}"
 [ "\${FAKE_GH_RC:-0}" -eq 0 ] || exit "\$FAKE_GH_RC"
 echo "STDERR-CANARY-do-not-echo \$*" >&2
 if printf '%s' "\$*" | grep -Eq '^api --paginate --slurp repos/[^/ ]+/[^/ ]+/pulls/[0-9]+/commits$'; then
   cat "\$FAKE_GH_FIXTURE"
 elif [ "\$*" = "api user" ]; then
-  cat "\${FAKE_GH_USER_FIXTURE:-$tmp/fx-user.json}"
+  cat "\${FAKE_GH_USER_FIXTURE:-\$default_user}"
 elif printf '%s' "\$*" | grep -Eq '^api repos/[^/ ]+/[^/ ]+/pulls/[0-9]+$'; then
   # FAKE_GH_PULL_SECOND があれば、2 回目からの pulls/<n> はそちらを返す (commit の取得の途中で PR が変わる場面。#576)。
   if [ -n "\${FAKE_GH_PULL_SECOND:-}" ]; then
@@ -725,15 +727,19 @@ end
 
 # 対象の固定 (#576) との順。期待した OID との照合が先で、commit を読んだ後の読み直しは作者と repository も見る。
 cases["対象の動いた別の人の PR"] = [{ pull: with(OWN_PULL, "user.id" => 43, "head.sha" => "a" * 40), args: EXPECT }, nil, 2, "P", "期待した OID と一致しません"]
-{ "作者" => { "user.id" => 43 }, "作者の種類" => { "user.type" => "Bot" }, "head の repository" => { "head.repo" => nil },
+{ "作者" => { "user.id" => 43 }, "作者の id の型" => { "user.id" => 42.0 }, "作者の種類" => { "user.type" => "Bot" }, "head の repository" => { "head.repo" => nil },
   "両方の repository" => { "head.repo.id" => 11, "base.repo.id" => 11 } }.each do |label, changes|
   cases["読み直しで#{label}が違う PR"] = [{ second: with(OWN_PULL, changes), args: EXPECT }, nil, 2, "PUCP", "作者・repository が変わりました"]
 end
 
 # bot の PR は今までどおりで、認証している user を読まない。
 bot_ok = "fx-bot-ok.json"
+EXPECT_BOT = ["--expect-base", BOT_PULL.dig("base", "sha"), "--expect-head", BOT_PULL.dig("head", "sha")].freeze
 cases["bot の PR"] = [{ pull: BOT_PULL, commits: bot_ok }, /^reviewer: claude \(author=bot\(dependabot\), 1 commit\(s\)\)\n\z/, 0, "PC", nil]
 cases["bot の、head の repository が無い PR"] = [{ pull: with(BOT_PULL, "head.repo" => nil), commits: bot_ok }, nil, 1, "PC", "bot の PR の head が base と別の repository"]
+cases["対象を固定した bot の PR"] = [{ pull: BOT_PULL, commits: bot_ok, args: EXPECT_BOT }, /^reviewer: claude \(author=bot\(dependabot\), 1 commit\(s\)\)\n\z/, 0, "PCP", nil]
+cases["読み直しで作者の id の型が違う bot の PR"] = [{ pull: BOT_PULL, commits: bot_ok, second: with(BOT_PULL, "user.id" => 49_699_333.0), args: EXPECT_BOT },
+                                       nil, 2, "PCP", "作者・repository が変わりました"]
 cases["id が自分と同じ、表に無い bot の PR"] = [{ pull: with(BOT_PULL, "user.id" => 42) }, nil, 1, "P", "閉じた表に無い bot"]
 
 # 自分の PR でも、commit の trailer の規則は前と同じ。

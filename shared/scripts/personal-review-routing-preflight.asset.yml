@@ -15,7 +15,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:5bda2adbf83a9ca279704198f28094896ef1f8059746f1e5f2fb34e977389bdd
+  approved_build_id: sha256:4414d3edbe6580e5b354df15135c90757a066900fb14bd425b14ed9bd1a8e5e8
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-review-routing-preflight.rb

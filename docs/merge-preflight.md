@@ -59,6 +59,8 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
      (login・id・type の一致) なら `author: bot(dependabot)` です。どちらでもなければ `author: other` で not ok です。
      作者が合っても、head が base と別の repository にあるか、head の repository が無ければ、`author: other-repository` で
      not ok です。どちらの PR も、人が review して merge します。残りの条件は、理由をまとめて出すために最後まで調べます。
+   - bot かどうか (type が `Bot`、または login の末尾が `[bot]`) を先に見ます。表に無い bot は、id が何でも `author: other`
+     です。表は github.com の account のものなので、別の host から読んだ PR には当てません。
    - routing preflight も同じ条件で止めます。ここでもう一度見るのは、routing の結果だけに merge の可否を任せないためです。
      2 つの script の見方が同じことは、同じ入力の組を当てる test で固定しています。
    - 作者の login・id・type、認証している user の id、base の repository を読めないときは、判定できない (exit 2) とします。id は

@@ -459,7 +459,8 @@ module ReviewRoutingPreflight
     # ままかを確かめる。取る途中で base が変わると、commit の数と末尾が同じまま、commit の列 (と author) だけが変わりうる (#576 review)。
     if expecting
       after = fetch_pull(pr_number, repo)
-      unless pull_target(after) == pull_target(pull) && target_matches?(after, expect)
+      # 比べるのは eql? (== は整数の id と同じ値の小数を等しいとする)。
+      unless pull_target(after).eql?(pull_target(pull)) && target_matches?(after, expect)
         warn "review-routing-preflight: error: commit の取得の途中で PR の base / head か作者・repository が変わりました (対象が動いた。review の対象の取得からやり直す)"
         return 2
       end

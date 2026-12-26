@@ -278,7 +278,7 @@ module MergePreflight
     end
     report.add(!pull[:held], pull[:held] ? "hold: labeled (label #{HOLD_LABEL} が付いている。人が merge するか、merge してよいと伝えるまで待つ)" : "hold: none")
 
-    author = author_label(pull[:author], own_id)
+    author = author_label(pull, own_id)
     check_author(report, author, pull)
 
     routing = run_routing(dir, repo, pr_number, pull)
@@ -383,9 +383,14 @@ module MergePreflight
     [repo["id"], repo["full_name"]]
   end
 
-  # PR の作者の label。gh で認証している user 自身なら self、BOT_ACCOUNTS の bot ならその label、ほかは nil。
-  def author_label(author, own_id)
-    author[1] == own_id ? "self" : BOT_ACCOUNTS.key(author)
+  # PR の作者の label。gh で認証している user 自身なら self、BOT_ACCOUNTS の bot ならその label、ほかは nil。routing preflight と
+  # 同じ順番で、bot かどうか (type か login の末尾) を先に見る。表に無い bot は、id が何でも self にしない。表は github.com の
+  # account のものなので、別の host から読んだ PR には当てない。
+  def author_label(pull, own_id)
+    login, id, type = pull[:author]
+    return (id == own_id ? "self" : nil) unless type == "Bot" || login.end_with?("[bot]")
+
+    pull[:url].to_s.start_with?(GITHUB_API_URL) ? BOT_ACCOUNTS.key(pull[:author]) : nil
   end
 
   # label が bot のものならその label、ほかは nil。
