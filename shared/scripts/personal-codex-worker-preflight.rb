@@ -256,15 +256,13 @@ module CodexWorkerPreflight
 
   # refs/heads の branch の先端の OID。`for-each-ref` は、解決できない ref や名前の不正な ref を飛ばして exit 0 で終わる
   # (先の無い symref では警告も出ない) ので、refs/heads の下の file と名前を突き合わせ、一覧に無い file があれば止める。
-  # `.` で始まる名前と `.lock` で終わる名前は、git が ref として扱わないので除く。
+  # 名前では除かない。大文字と小文字を区別しない file system では、一覧に出ない `x.lock` を `x.LOCK` として解決できる。
   def branch_oids(root, label)
     out = clone_git(root, label, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
     listed = git_records(out, "\n", BRANCH_ENTRY, label)
     names = listed.map { |entry| entry[2] }
     each_git_entry(File.join(root, ".git", "refs", "heads")) do |path, _full, stat|
-      next if stat.directory? || path.split("/").any? { |part| part.start_with?(".") || part.end_with?(".lock") }
-
-      unreadable_submodules(label) unless names.include?(path.b)
+      unreadable_submodules(label) unless stat.directory? || names.include?(path.b)
     end
     listed.map { |entry| entry[1] }
   rescue SystemCallError

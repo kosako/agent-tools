@@ -149,13 +149,26 @@ dir = clone do |d|
   FileUtils.rm_rf(File.join(d, ".git", "refs", "heads"))
 end
 check("refs/heads の directory を読めなければ止まる", BOTH.values.all? { |run| run.call(dir).to_s.include?(UNREADABLE) })
-# git が ref として扱わない名前の file と、日本語・階層のある branch・symref では止めない。
+# git が一覧に出さない名前の file でも止まる。大文字と小文字を区別しない file system では、別の表記で branch として解決できる。
+%w[other.lock .hidden deep.lock/x].each do |name|
+  dir = clone do |d|
+    git(d, "switch", "-qc", "other")
+    register(d)
+    git(d, "commit", "-qm", "link")
+    git(d, "switch", "-q", "work")
+    file = File.join(d, ".git", "refs", "heads", name)
+    FileUtils.mkdir_p(File.dirname(file))
+    File.rename(File.join(d, ".git", "refs", "heads", "other"), file)
+  end
+  check("一覧に出ない #{name} が登録のある commit を指していれば止まる", BOTH.values.all? { |run| run.call(dir).to_s.include?(UNREADABLE) })
+end
+# 空の directory と、日本語・階層のある branch・symref では止めない。
 dir = clone do |d|
-  %w[work.lock .hidden].each { |name| File.write(File.join(d, ".git", "refs", "heads", name), "") }
+  FileUtils.mkdir_p(File.join(d, ".git", "refs", "heads", "empty"))
   git(d, "branch", "feat/日本語")
   git(d, "symbolic-ref", "refs/heads/alias", "refs/heads/work")
 end
-check("git が扱わない名前の file と、解決できる branch は通る", BOTH.values.all? { |run| run.call(dir).nil? })
+check("空の directory と、解決できる branch は通る", BOTH.values.all? { |run| run.call(dir).nil? })
 # 途中で切れた index は、git が mode か OID が 0 の件を exit 0 で返すことがある。
 [33, 40].each do |size|
   dir = clone do |d|
