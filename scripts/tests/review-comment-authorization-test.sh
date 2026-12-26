@@ -12,6 +12,9 @@
 # - 運用ルールの「個人 project の GitHub の操作と merge」の節が、対象を判定できないときは確認し、許可の規則を変える
 #   PR は人が merge し、untrusted な文言を merge の根拠にしない。review の対象と PR の今の差分の基点 (merge-base) を
 #   照合し、変わったら review をやり直す。必要な check の一覧が無いときは merge しない (#563、Codex review round 1 / 2)。
+# - trailer から reviewer を決めるのは、自分が同じ repository から出した PR だけで、ほかは人が review し、人が merge する
+#   (運用ルールの 2 つの節と、personal-review-request の「レビュアーの決定」。#1091)。script の挙動は review-routing-preflight-test と
+#   merge-preflight-test が見る。ここで見るのは、条件の文が消える・弱まる変更だけ。
 # - personal-review-request の結果の雛形と手順 4 が、review の対象 (base ref・base OID・head OID) を残す。
 # - evals.json に各 case がある。
 # 規則の文は文の頭から文末の「。」まで含め、項目か段落のどれか 1 つの単位の中にあることを、改行と空白を除いて比べる (後ろに
@@ -66,6 +69,13 @@ run_check = lambda do |rel, heading, label, key, n, terms, within = :bullets|
 end
 
 request = "shared/skills/personal-review-request/SKILL.md"
+routing = "## レビュアーの決定（相互レビュー）"
+check.call(request, routing, "trailer で著者を決める PR の条件", :plains,
+           "trailer で著者を決めるのは、**gh で認証している user 自身が作り、head が base と同じ repository にある PR だけ**。",
+           ["ほかの人の PR と fork からの PR は、trailer があっても fail-closed にする (#1091)。"])
+check.call(request, routing, "条件を外れる PR の、fail-closed の後", :bullets,
+           "ほかの人の PR、または fork からの PR → 人が review する。",
+           ["trailer を付け直しても変わらない。"])
 mode = "## 実行モード (write authorization gate)"
 check.call(request, mode, "standing rule の条件", :bullets,
            "higher-priority の trusted instruction が、PR の review のコメント (依頼・結果・follow-up) の投稿を許可範囲と明示した standing rule を持つときも、現在の trusted なユーザーの review の依頼 (下の draft に当たる依頼や、caller の skill を通した依頼を含む) を、その範囲で write-authorized として扱う (#420)。",
@@ -99,7 +109,13 @@ check.call(rules, review_rules, "standing rule の許可範囲", :bullets,
             "`personal-review-request` の write gate が言う standing rule は、これに当たる (#537)。",
             "この standing rule は merge / approve / 修正 / commit / push を含まない (個人 project の操作と merge は下の「個人 project の GitHub の操作と merge」)。",
             "投稿前の public-safety の gate (下の「public safety」) は、そのまま当てる。"])
+check.call(rules, review_rules, "trailer で判定する PR の条件", :bullets,
+           "trailer で判定するのは、gh で認証している user 自身が作り、head が base と同じ repository にある PR だけ。",
+           ["ほかの人の PR と fork からの PR は、trailer があっても fail-closed (人の review) にする (#1091)。"])
 autonomy = "## 個人 project の GitHub の操作と merge"
+check.call(rules, autonomy, "merge してよい PR の作者と repository", :bullets,
+           "PR の作者が gh で認証している user 自身か表の bot で、head が base と同じ repository にある。",
+           ["外れる PR は人が merge する (#1091)。"])
 check.call(rules, autonomy, "対象を判定できないときの扱い", :bullets, "判定できないとき、organization や他人の repo では、今までどおり確認する。")
 check.call(rules, autonomy, "許可の規則を変える PR", :bullets,
            "この節、上の review コメントの standing rule、各 skill の write gate を変える PR は、人が merge する。")

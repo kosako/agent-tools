@@ -474,8 +474,8 @@ check "organization owner is not ok", s == 1 && o.include?("owner: not-personal"
 check "organization owner stops before reading the PR", gh.none? { |l| l.include?("/pulls/") }
 o, _e, s, = run_case { |m| m["exact"]["api repos/#{REPO}"] = ok_body("owner" => { "login" => "someone", "type" => "User" }) }
 check "another user's repo is not ok", s == 1 && o.include?("owner: not-personal")
-o, _e, s, = run_case { |m| m["exact"]["api user"] = ok_body("login" => "") }
-check "unreadable login cannot be judged", s == 2 && o.empty?
+o, e, s, = run_case { |m| m["exact"]["api user"] = ok_body(OWN.merge("login" => "")) }
+check "unreadable login cannot be judged", s == 2 && o.empty? && e.include?("login を読めません")
 
 # 2. PR の状態
 o, _e, s, = run_case { |m| set_pull(m, "state", "closed") }
