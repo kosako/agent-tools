@@ -70,6 +70,8 @@ pipeline scripts の `--root` を省略したときの root は、その script 
   `tests/cleaned-clone-prune-test.sh`。
 - `personal-usage-plan`: 週ごとの tool の使い方 (使い切り・節約と、実装の寄せる先) を置く local の設定 file を読み書きする。
   CLI と file の規則は [usage-plan](../docs/usage-plan.md)。self-test は `tests/usage-plan-test.sh`。
+- `personal-local-checks`: CI を走らせられない private の repo で、宣言した検査を手元で走らせ、結果を commit status に残す。
+  宣言と判定の規則は [local-checks](../docs/local-checks.md)。self-test は `tests/local-checks-test.sh`。
 
 ## 実装済み
 

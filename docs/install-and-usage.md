@@ -26,7 +26,7 @@
   ([scripts/README.md](../scripts/README.md) の冒頭が正本)。配布 script のうち `gh` を起動するのは
   `personal-safe-gh`・`personal-packet` (publish / pull)・`personal-review-routing-preflight`・`personal-dependabot-pin-check`・
   `personal-repo-baseline`・`personal-ci-check` (`--since` のときだけ)・`personal-upstream-pin-check`・`personal-catalog-requirements`・
-  `personal-pr-merge-wait`・`personal-merge-preflight`・`personal-merged-branch-cleanup`・`personal-ci-runner`・
+  `personal-pr-merge-wait`・`personal-merge-preflight`・`personal-merged-branch-cleanup`・`personal-ci-runner`・`personal-local-checks`・
   `personal-codex-worker-run` (check のときだけ)、`codex` を起動するのは
   `personal-codex-worker-preflight` (通常の preflight。`--verify-git-snapshot` 以外)・
   `personal-codex-launch` (launch のときだけ)・`personal-codex-worker-run` (launch / retry-empty のときだけ) です。`personal-ci-runner` は `docker` も起動します ([ci-runner.md](ci-runner.md))。`personal-usage-reader` は、設定 file (`usage-reader.json`) に書かれた実行ファイルを
