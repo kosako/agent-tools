@@ -92,6 +92,9 @@ module CodexWorkerRun
   COLLECTED_FILE = "collected-head"
   # personal-packet の WORKER_INPUT_LIMIT と一致させる。test で両方の値を照合する。
   WORKER_INPUT_LIMIT = 64 * 1024
+  # Codex CLI が既定で読み込む、repo 側の AGENTS.md の上限 (project_doc_max_bytes の既定値。codex-cli 0.177.4 で確認)。
+  # 超えた分は worker の prompt に入らない (#1051)。
+  PROJECT_DOC_LIMIT = 32 * 1024
   # 停止のときに run directory へ退避する file (#1034 で、前の退避を移すときにも使う)。
   BACKUP_FILES = %w[wip-status.txt wip-staged.patch wip-unstaged.patch wip-untracked.tar].freeze
   # 依頼が起動のときと同じと確かめられない結果に付ける注記 (#719)。
@@ -474,6 +477,16 @@ module CodexWorkerRun
         stop("launch-argv")
       end
       @launch_argv = argv
+      @project_doc = oversized_project_doc
+    end
+
+    # clone の直下の AGENTS.md が Codex の既定の上限を超えていれば、大きさと上限。知らせるだけで、起動は止めない (#1051)。
+    # symlink と、大きさを読めないものは対象にしない。
+    def oversized_project_doc
+      entry = File.lstat(File.join(@preflight.fetch("clone_root"), "AGENTS.md"))
+      { "bytes" => entry.size, "limit" => PROJECT_DOC_LIMIT } if entry.file? && entry.size > PROJECT_DOC_LIMIT
+    rescue SystemCallError
+      nil
     end
 
     def check_run_location
@@ -1313,9 +1326,11 @@ module CodexWorkerRun
       stage("artifacts", "launch-path") { write_artifacts }
       stage("run-record", "launch-record") { record_run }
       stage("herdr", "launch-path") { launch_pane }
-      puts JSON.generate("status" => "STARTED", "issue" => @issue, "run_dir" => @run, "nonce" => @nonce,
-                         "tab_id" => @tab, "pane_id" => @pane, "pane_label" => @pane_label,
-                         "round_pane" => @round_pane, "packet" => { "written" => true, "record" => "run" })
+      result = { "status" => "STARTED", "issue" => @issue, "run_dir" => @run, "nonce" => @nonce,
+                 "tab_id" => @tab, "pane_id" => @pane, "pane_label" => @pane_label,
+                 "round_pane" => @round_pane, "packet" => { "written" => true, "record" => "run" } }
+      result["project_doc"] = @project_doc if @project_doc
+      puts JSON.generate(result)
       0
     rescue Stop => e
       failure(e)

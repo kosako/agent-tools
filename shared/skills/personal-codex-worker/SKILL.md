@@ -189,6 +189,9 @@ model family / reasoning effort は brief に書かない (preflight の launch 
 `personal-codex-worker-run launch` を呼ぶ。初回と修正 round は同じ口を使う。
 具体的な argv は `LAUNCH.md` §1 の例に従う。script が無ければ配備を直す。
 `STARTED` は起動の受付であり、完了の判定ではない。続けて `collect` へ進む。
+`STARTED` に `project_doc` があれば、repo の `AGENTS.md` が Codex の読み込み上限 (`limit`) を超えていて、後ろの部分は worker の
+prompt に入っていない。§7 の受け入れの前に、後ろの部分から依頼に関わる規則を探し、差分と照合する。次に依頼を書くときは、
+必要な規則を packet の `依頼` に書く。
 run dir は worker が書ける clone、`/tmp`、`$TMPDIR` の外に置かれる。
 起動の前に `worker-update` の `run-start` 操作で記録し、読み直してから起動する。
 元の `worker` が `codex` 以外なら、この操作で `codex` に変え、変更を `結果` に記録する。
