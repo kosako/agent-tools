@@ -96,11 +96,12 @@ Reason: <確かめられなかったものとその理由 (BLOCKED のとき)>
 Packet: #<issue> — state: <読んだ state (done / review / open / blocked) | packet を読めない> / PR #<number>: <読んだ状態 (MERGED / OPEN / CLOSED) と head の branch の一致 | 読めない | 確かめていない (packet の前提で止まった)> / packet は書かない (last_run は残す)
 Tab: #<issue> — 閉じた | 無かった | 残した (<所有を確かめられない | codex が動いている | 一覧・process-info で判定できない | 2 件以上 | 前提か clone の確認が通らない | close の失敗>)
 Clone: <clone path> — <退避先> に移した | 無かった | 残した (<置き場の path を確かめられない (lstat の失敗・symlink・directory でない) | last_run の preflight.json を読めない | 置き場の path の実体と clone_root が一致しない | .cleaned が directory でない | 退避先が既に在る・確かめられない | codex が動いている・判定できない | 前提か tab の確認が通らない | tab を閉じられなかった | rename の失敗>)
-Next step: <退避先は docs/cleaned-clone-prune.md に従って消す (中身が要るなら、その前に人が確かめる。中で git を実行する前に .git を確かめる) | 残した理由に応じて人が確かめてから後始末をやり直す>
+Expired: <`prune:` の最後の行と exit。`failed:` の行があればすべて添える (候補なしも、一部だけ消せたときも、この形) | 点検していない (BLOCKED で終わった | 人が消さないよう頼んだ | script が無い・動かない)>
+Next step: <移した clone は、退避から 14 日を過ぎた後の後始末で消える (中身が要るなら、その前に人が確かめる。中で git を実行する前に .git を確かめる) | 点検で止まった理由や、消せなかった退避先を人が確かめる | なし (移した clone が無く、点検も exit 0 で済んだ) | 残した理由に応じて人が確かめてから後始末をやり直す>
 ```
 
 `CLEANED` は、前提・tab・clone の確認がすべて通り、tab を閉じて clone を退避先へ移した (無かったものは飛ばした)
-とき。clone は消さない (退避先は `docs/cleaned-clone-prune.md` に従って消す)。どれかの確認が通らなければ、tab にも clone にも触らず `BLOCKED`
+とき。移した clone はその場では消さない。`Expired` の結果は `CLEANED` を変えない。どれかの確認が通らなければ、tab にも clone にも触らず `BLOCKED`
 (`Blocked at: cleanup`)。確認の後の close / rename が失敗したときも `BLOCKED` で、何が済んだかを Tab / Clone に書く。
 
 worker の本文 (最終 message / diff / commit message) を停止結果へ転記しません。secret / 実 home

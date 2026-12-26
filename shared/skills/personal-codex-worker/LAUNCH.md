@@ -263,11 +263,12 @@ gh の command ごとに向く repo が分かれうるため、自分で env を
 
 worker の tab を閉じ、clone を退避先へ移すのは、PR が merge されて packet が `done` になった後に、人が後始末を
 明示したときだけです (`SKILL.md` の「モード」と §9。時点は `SKILL.md` §3)。`blocked` の間と RUNNING の間は、
-調べられるように残します。packet は書きません。clone は消しません (退避先を消す時期と、消す script を走らせる者は
-`docs/cleaned-clone-prune.md`)。
+調べられるように残します。packet は書きません。移した clone はその場では消しません (消すのは、最後の「期限を過ぎた退避先の
+点検」で、退避から 14 日を過ぎたものだけ)。
 
 順番は「前提 (done・merge) → tab の確認 → clone の確認 → すべて通ったら tab を閉じる → clone を退避先へ移す」
-です。確認の段では何も閉じず移しません。どれか 1 つでも確かめられなければ、tab にも clone にも触らず
+です。片付いた後に、期限を過ぎた退避先を点検します。
+確認の段では何も閉じず移しません。どれか 1 つでも確かめられなければ、tab にも clone にも触らず
 `Blocked at: cleanup` で人に渡します (確認の途中で片方だけ片付けると、残った方を調べる手掛かり (pane の出力、
 clone の置き場) が欠ける)。clone には git を実行せず、中に `cd` もしません (worker が書き換えうる `.git` や
 設定を読ませない)。
@@ -280,8 +281,13 @@ main で slug を取得・検証し、origin の push URL がすべてその slu
 この確認で得た `slug` を PR の metadata の取得にも渡す (以前の run の値は使わない)。
 
 ```sh
+# 公開先を照合した repo の packet だけを読む (list と dir は、作業 directory の repo を見る)。-P は、照合の git -C と同じ
+# directory に移るため (symlink の後の .. の扱いが、付けないと違う)
+cd -P "$main" || exit 1
 # list の出力を変数に受け、失敗したら止める。pipe で終了コードを失わない
 packets=$("$packet_cli" list --json --all) || exit 1
+# 最後の「期限を過ぎた退避先の点検」に渡す置き場。packet を読んだこの呼び出しの中で決める
+packets_dir=$("$packet_cli" dir) || exit 1
 row=$(printf '%s' "$packets" | jq -ce --argjson issue "$issue" '
   [.[] | select(.issue == $issue)] | select(length == 1) | .[0]
   | select(.state == "done" and .run == null and (.last_run | type == "string")
@@ -292,11 +298,13 @@ branch=$(printf '%s' "$row" | jq -er '.branch') || exit 1
 # PR は metadata だけを読む (title / body は取得しない)
 meta=$(gh pr view "$pr" --repo "$slug" --json state,headRefName) || exit 1
 printf '%s' "$meta" | jq -e --arg branch "$branch" '.state == "MERGED" and .headRefName == $branch' >/dev/null || exit 1
+printf 'clones_dir: %s\n' "${packets_dir%/.agent-packets}-clones"
 ```
 
 (`exit 1` は「その段で止めて、tab にも clone にも触らず `Blocked at: cleanup`」の意。`$issue` は §0 の正の整数。
 `prev_run` / `branch` は packet 由来の値なので、以降も変数で渡す。jq は行が無い・2 件以上・条件に
-合わないときに出力が無く、`-e` で非 0 になる。gh の `state` は merge 済みの PR で `MERGED`。)
+合わないときに出力が無く、`-e` で非 0 になる。gh の `state` は merge 済みの PR で `MERGED`。最後の `clones_dir:` の行は、
+「期限を過ぎた退避先の点検」に渡す置き場の path。)
 
 ### tab の確認 (まだ閉じない)
 
@@ -411,3 +419,34 @@ fi
   消すまで空かない。退避先の clone の `.git` は worker が書き換えうるので、人が中で git を実行する前に中身を
   確かめる。確認から rename までの間の差し替え (同じ user の権限による TOCTOU) は防がない (packet の `check` と
   同じ立場)。
+
+### 期限を過ぎた退避先の点検 (片付けた後)
+
+「片付ける」までがすべて済んだとき (`CLEANED`) だけ行う。どこかで止まったとき (`BLOCKED`) と、人が消さないよう頼んだときは
+行わない。退避から 14 日を過ぎた退避先は、この手順のとおりなら毎回の確認なしで消してよい (#939・#1005・#1057)。
+
+まず dry-run を走らせ、出力をすべて読む。何も消えない。渡すのは、後始末をした repo の置き場だけにする。
+置き場の path は、「前提」の block が出した値を、どちらの command にもそのまま渡す。途中で作り直さない (呼び出しの間に作業
+directory や env が変わると、別の repo の置き場になりうる)。
+
+```sh
+clones_dir=<「前提」の block が最後に出した clones_dir の path の shell literal>
+"$prune_cli" "$clones_dir"
+```
+
+exit 0 で、最後の行が `prune: dry-run (消す候補 N、残す M)` で N が 1 以上のときだけ、別の呼び出しで消す。
+N が 0 なら、ここで終わる。
+
+```sh
+clones_dir=<「前提」の block が最後に出した clones_dir の path の shell literal>
+"$prune_cli" --apply "$clones_dir"
+```
+
+`$prune_cli` は `<tool home>/agent-tools/scripts/personal-cleaned-clone-prune` を指す。
+
+- `--days` は付けない。14 日より早く消すことになりうるので、付けるときは人が一覧を見て決める。
+- dry-run の exit が 0 以外のときと、script が無い・動かないときは、`--apply` を走らせず、出力を人に伝える。手で消して代えない。
+- `--apply` は走った時点でもう一度判定するので、dry-run の後に 14 日を過ぎたものも消える。exit 1 は、消せない entry があったか、
+  置き場の検査で止まったことを示す。繰り返さずに、`failed:` か `prune: stopped` の行を人に伝える。
+- 点検がどう終わっても、後始末の `CLEANED` は変えない。返却の `Expired` には `prune:` の最後の行と exit を書き、`failed:` の行が
+  あればすべて添える。
