@@ -611,12 +611,18 @@ module MergePreflight
     entry.nil? ? nil : entry.values_at("mode", "sha")
   end
 
-  # tree (commit の OID でもよい) の直下にある name の項目。無ければ nil。
+  # tree (commit の OID でもよい) の直下にある name の項目。無ければ nil。形の外れた応答を「項目が無い」と読むと、宣言が
+  # 無いことになるので、すべての項目の形を見る (名前は空でなく、/ を含まず、重ならない)。
   def tree_entry(api, base_path, sha, name)
     obj = api.get("#{base_path}/git/trees/#{sha}")
     entries = obj.is_a?(Hash) && obj["truncated"] == false ? obj["tree"] : nil
     unless entries.is_a?(Array) && entries.all? { |e| e.is_a?(Hash) && e.values_at("path", "mode", "type", "sha").all?(String) }
       raise RunError, "git/trees の応答の形が外れます"
+    end
+
+    paths = entries.map { |e| e["path"] }
+    if paths.uniq.size != paths.size || paths.any? { |path| path.empty? || path.include?("/") }
+      raise RunError, "git/trees の応答の項目の名前が外れます"
     end
 
     entry = entries.find { |e| e["path"] == name }

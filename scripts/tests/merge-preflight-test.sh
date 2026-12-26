@@ -783,6 +783,7 @@ end
 # 判定できないとき (M12・M13)。required_checks が成功していても、省いて通さない。
 failed = { "status" => 1 }
 root_dir = ->(m, sha) { m["exact"][tree_path(sha)]["body"]["tree"].find { |e| e["path"] == ".github" } }
+github_dir = ->(m, sha) { m["exact"][tree_path(github_dir_oid(sha))]["body"]["tree"] }
 unreadable = {
   "a declaration that verify refuses" => ->(m) { local_map.call(m, tip: '{"required_checks":["self-tests (3.4)"],"local_checks":["x"]}', statuses: []) },
   "a head that breaks the file" => ->(m) { local_map.call(m, tip: R_ONLY, head: "{") },
@@ -808,6 +809,10 @@ unreadable = {
   "a tree whose item has no mode" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(github_dir_oid(TIP))]["body"]["tree"].last.delete("mode") },
   # 項目を見つけられないだけなら「file が無い」と読めてしまう。
   "a head's tree whose item has no path" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][tree_path(github_dir_oid(HEAD))]["body"]["tree"].last.delete("path") },
+  "a head's tree whose item has an empty path" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); github_dir.call(m, HEAD).last["path"] = "" },
+  "a head's tree whose item has a path of two parts" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); github_dir.call(m, HEAD).last["path"] = ".github/repo-baseline.json" },
+  # 先に出る項目だけを見れば、先端と同じ file に読めてしまう。
+  "a head's tree that has the file twice" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); github_dir.call(m, HEAD).unshift(github_dir.call(m, TIP).last.dup) },
   # 「directory でない」「file でない」と読めば、宣言が無いことになってしまう。
   "a head's directory of an unknown type" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["type"] = "unknown" },
   "a head's directory whose type does not fit the mode" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["type"] = "blob" },
@@ -816,7 +821,8 @@ unreadable = {
 }
 unreadable["an escape that is not read"] = ->(m) { local_map.call(m, tip: R_ONLY, head: odd) } unless odd_is_read
 each_case(unreadable) { |change, m| change.call(m) }.each do |name, _change, (o, e, s, *)|
-  check "#{name} cannot be judged (#{s}: #{o}#{e})", s == 2 && o.empty?
+  # 想定外の error でも exit 2 になるので、決まった理由で止まったことも見る。
+  check "#{name} cannot be judged (#{s}: #{o}#{e})", s == 2 && o.empty? && !e.include?("unexpected error")
   no_canary(name, o, e)
 end
 # API の上限 (86 回)。宣言を足す前の上限 (80 回) で判定できた 70 件の check は、設定 file を最も多く読むときも判定できる。
