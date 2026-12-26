@@ -650,9 +650,9 @@ run_case() {
   esac
   case ${3:-} in
     late-runner)
-      # 遅れて作られる登録が出るのを、期限付きで待つ (固定の待ちにしない)
+      # 遅れて作られる登録が出るのを、期限付きで待つ (固定の待ちにしない)。後で中の runner 名を読むので、空のうちは待つ
       i=0
-      until [ -e "$tmp/gh/runners/4242" ]; do
+      until [ -s "$tmp/gh/runners/4242" ]; do
         i=$((i + 1))
         [ "$i" -lt 300 ] || fail "$1: the late registration did not appear (the case did not reach its target state)"
         sleep 0.05
