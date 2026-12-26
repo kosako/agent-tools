@@ -14,9 +14,10 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 # #845 で NUL 区切りの path 検査口を追加し、公開前の検査にも使用する。
 # #1032 で既知の形式の前後の境界を、ASCII の英数字で見る形に変える。
+# #1046 で診断を stderr へ直接書く。
 review:
   human_review: approved
-  approved_build_id: sha256:e86864a8eaeaa07ee742cc3918c519f930593722e16b8d3dcca4958bb3348f73
+  approved_build_id: sha256:e40cba530954d16bb6ab8ec02b1ab815717e013f7c13cdf15d5eca5c24f03a47
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-public-safety-gate.rb
