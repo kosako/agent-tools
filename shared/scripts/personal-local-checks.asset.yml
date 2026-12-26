@@ -1,0 +1,30 @@
+schema_version: 1
+name: personal-local-checks
+kind: script
+visibility: personal
+targets:
+  - codex
+  - claude-code
+risk:
+  prompt_injection: low
+  privacy: low
+# script kind は実行コード配布のため、risk によらず承認が要る (#147)。
+# 本 script は #1061 の PR で author≠reviewer レビューのうえ承認する。
+# 承認は内容と配布形態に紐づく (#148, #184)。source 変更時は再レビューして
+# approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
+review:
+  human_review: approved
+  approved_build_id: sha256:809121b6cd52233d2e2f3f1eae69b6e78ce5b6a92b09f872d0d3e86da9972c5c
+  approved_artifact_kind: script
+source:
+  path: shared/scripts/personal-local-checks.rb
+  format: text
+summary: >-
+  CI を走らせられない private の repo で、base branch の先端の .github/repo-baseline.json に宣言した検査 (local_checks) を手元で走らせ、
+  結果を PR の head に commit status として残し (run)、その結果を判定する (verify) (#1061)。run は、自分の個人の private repo で、自分が
+  作った open の PR の head を checkout した clean な作業ツリーでだけ動く。gh api で status の pending を付け、宣言の command を同じ directory の
+  personal-safe-run を通して repo の root で全部走らせ、head と宣言が変わっていなければ success か failure を付ける。GitHub への書き込みは
+  この status だけ。verify は読み取りだけで、最新の status の作成者、宣言の SHA-256、実行の番号を見る。stdout は決まった形の行だけで、検査の
+  出力は stderr に流し、gh と git の stderr と宣言の command は出さない。結果は agent の自己申告で、強制する仕組みではない。run の
+  exit 0 = 全部成功 / 1 = 失敗した検査がある / 2 = 走らせられない・結果を残せない。verify の exit 0 = 成功 / 1 = 満たさない /
+  2 = 判定できない。(docs/local-checks.md)
