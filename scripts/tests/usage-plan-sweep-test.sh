@@ -11,13 +11,13 @@
 # 4. SKILL.md の「### 2. 規模を決める (予算)」の判定の項目の 2 つの文 (STEP2_SENTENCES)。開始しない条件の順番と、節約なら small
 #    までにすること。
 # 5. SKILL.md の「## 副作用と組み合わせ」の副作用の項目の、読むだけの範囲と、モードごとに書き込んでよい範囲を決める文
-#    (EFFECT_SENTENCES)。`personal-upstream-pin-check` の文は maintenance-sweep-upstream-test.sh が、
-#    `personal-catalog-requirements` の文は maintenance-sweep-catalog-test.sh が見るので、ここでは見ない。
+#    (EFFECT_SENTENCES)。`personal-catalog-requirements` の文は maintenance-sweep-catalog-test.sh が全文で見るので、ここでは見ない。
 # 6. 設定は読むだけで、読む所を増やさない。BUDGET.md と SKILL.md に `personal-usage-plan` が出るのは 1 回ずつで、書く
 #    subcommand の `set` と `clear` は、週の設定に触れる項目と段落に出ない。BUDGET.md の「## 使い切りのモード (#411)」には、
 #    週の設定が出ない。
 #
-# 見ないもの: 上の単位の外の文 (番号 1〜3 の項目、比較の単位の段落、SKILL.md のほかの項目)、項目と段落の数、節の全体。別の文で
+# 見ないもの: 上の単位の外の文 (番号 1〜3 の項目、SKILL.md のほかの項目、maintenance-sweep-catalog-test.sh が全文で見る
+# 比較の単位の段落)、項目と段落の数、節の全体。別の文で
 # 上の条件を打ち消す変更も見ない (差分の review で見る)。
 # 単位は、段落を行頭の `- ` と `N. ` で切ったもの (字下げした続きの行と子の項目は、親の単位に入る)。対象は書き出しや位置で
 # 探さず、守る文と同じ単位が節の中にちょうど 1 つあることを見る。
@@ -69,6 +69,7 @@ EFFECT_SENTENCES = [
   "- 副作用: 監査と反証は read-only で、repo の file を書き換えない。",
   "repo の設定は `personal-repo-baseline --check` で 読むだけで、直さない (手順 0b)。",
   "CI の workflow と run の記録は `personal-ci-check` で読むだけ (手順 3 の `ci` の 単位)。",
+  "参照元の pin の後の更新は `personal-upstream-pin-check` で読むだけ (手順 3 の `upstream` の単位)。",
   "週の設定は `personal-usage-plan show` で読むだけで、書かない (手順 2)。",
   "issues モードでは GitHub に書く (所見の Issue の作成、追跡 Issue の作成と本文の更新とコメント、label の作成)。",
   "fix モードではさらに、run dir の下の linked worktree で docs を直し、branch を push し、PR を作り、review の依頼 /" \
@@ -89,9 +90,9 @@ def section(rel, heading)
   body.to_s
 end
 
-# 節 (または文書) を単位に分け、norm の形で返す。
-def units_of(text)
-  MU.paragraphs(text).flat_map { |para| para.lines.slice_before(/\A(?:[-*+]|\d+\.)[ \t]/).map { |lines| norm(lines.join) } }
+# 節 (または文書) を単位に分け、norm の形で返す。head は、新しい単位を始める行の形。
+def units_of(text, head = /\A(?:[-*+]|\d+\.)[ \t]/)
+  MU.paragraphs(text).flat_map { |para| para.lines.slice_before(head).map { |lines| norm(lines.join) } }
 end
 
 def sentences(unit)
@@ -136,8 +137,9 @@ TEXTS.each do |rel, text|
   squashed = MU.squash(text)
   count = squashed.scan("personal-usage-plan").size
   ERRORS << "#{rel} に、`personal-usage-plan` が #{count} 回出る (1 回だけのはず)" if count != 1
-  # 週の設定に触れる項目と段落の中だけを見る (shell の `set` などの説明は当たらない)。
-  spans = units_of(text).select { |unit| unit.match?(/週の設定|personal-usage-plan/) }.flat_map { |unit| MU.code_spans(unit) }
+  # 週の設定に触れる項目と段落の中だけを見る (shell の `set` などの説明は当たらない)。子の項目は、親と分けて見る。
+  spans = units_of(text, /\A[ \t]*(?:[-*+]|\d+\.)[ \t]/).select { |unit| MU.squash(unit).match?(/週の設定|personal-usage-plan/) }
+                                                          .flat_map { |unit| MU.code_spans(unit) }
   %w[set clear].each do |sub|
     next unless spans.include?(sub) || squashed.include?("personal-usage-plan#{sub}")
 
