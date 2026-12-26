@@ -25,12 +25,13 @@ summary: >-
   条件で確かめる (#662)。判定だけで、merge も書き込みもしない。gh api (GET) で user、repos/<r>、pulls/<n>、
   issues/<n>/comments、git/ref/heads/<base>、compare、base の先端の .github/repo-baseline.json、head の check-runs を読み、
   同じ directory の personal-review-routing-preflight (PR の base / head に固定) と personal-work-marker-check
-  (--kind review-result) を起動する。ok の条件: owner の type が User で login が gh の user と一致する / PR が open で label merge-hold が付いていない (#1031) /
+  (--kind review-result) を起動し、手元の検査の宣言があれば personal-local-checks verify も起動する (#1061)。ok の条件: owner の type が User で login が gh の user と一致する / PR が open で label merge-hold が付いていない (#1031) /
   routing が exit 0 (author と reviewer が表の組) / gh の user の最後の結果コメント (決まった 3 行に近い行、つまり行の頭の見出しの印か label とコロンで見分ける) の形が合い、見出しの reviewer が routing の
   reviewer と合い (bot(dependabot) の PR は pin-check も可)、Independence の行が routing の author への独立した review
   (pin-check の結果は deterministic check) を示し、verdict が APPROVE、Target の base ref と head が同じで、
   review の base OID と head の merge-base が base の branch の今の先端と head の merge-base と同じ / required_checks が
-  head ですべて completed かつ success (file か key が無いと not ok、不正は exit 2) / 最後の pulls/<n> の
+  head ですべて completed かつ success (file か key が無いと not ok、不正は exit 2)。同じ file に local_checks があれば手元の検査の
+  結果も success (両方あれば両方。local_checks だけなら required_checks は無くてよい)。PR が local_checks を変えるなら not ok / 最後の pulls/<n> の
   mergeable_state が clean。最初と最後に pulls/<n> と base の先端を読み、動いていれば判定できない。branch と check の名前は
   規則のまま受け付け (check-runs の要素の名前が欠けた・違うときは exit 2)、規則の形の外の名前は出力に出さない。出力は
   閉じた label・OID・コメントの id・規則の形に合う名前だけで、コメントの本文と gh の stderr は出さない。--repo は必須。
