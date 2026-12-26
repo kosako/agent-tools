@@ -809,16 +809,20 @@ unreadable = {
   "a tree whose item has no mode" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(github_dir_oid(TIP))]["body"]["tree"].last.delete("mode") },
   # 項目を見つけられないだけなら「file が無い」と読めてしまう。
   "a head's tree whose item has no path" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][tree_path(github_dir_oid(HEAD))]["body"]["tree"].last.delete("path") },
-  "a head's tree whose item has an empty path" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); github_dir.call(m, HEAD).last["path"] = "" },
-  "a head's tree whose item has a path of two parts" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); github_dir.call(m, HEAD).last["path"] = ".github/repo-baseline.json" },
   # 先に出る項目だけを見れば、先端と同じ file に読めてしまう。
   "a head's tree that has the file twice" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); github_dir.call(m, HEAD).unshift(github_dir.call(m, TIP).last.dup) },
+  # 読む path が変わると、先端と同じ tree を読んでしまう。
+  "a head's directory whose OID has one more character" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["sha"] = "#{github_dir_oid(TIP)}?"; m["exact"][tree_path("#{github_dir_oid(TIP)}?")] = m["exact"][tree_path(github_dir_oid(TIP))] },
   # 「directory でない」「file でない」と読めば、宣言が無いことになってしまう。
   "a head's directory of an unknown type" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["type"] = "unknown" },
   "a head's directory whose type does not fit the mode" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["type"] = "blob" },
   "a head's directory of an unknown mode" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["mode"] = "040755" },
   "a tree that is not a list" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(TIP)]["body"]["tree"] = {} },
 }
+# Git の tree に置けない名前 (git fsck の規則)。項目を見つけられず、「file が無い」と読めてしまう。
+["", "/repo-baseline.json", ".github/repo-baseline.json", ".", "..", ".git", "repo-baseline.json\0"].each do |path|
+  unreadable["a head's tree whose item is named #{path.inspect}"] = ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); github_dir.call(m, HEAD).last["path"] = path }
+end
 unreadable["an escape that is not read"] = ->(m) { local_map.call(m, tip: R_ONLY, head: odd) } unless odd_is_read
 each_case(unreadable) { |change, m| change.call(m) }.each do |name, _change, (o, e, s, *)|
   # 想定外の error でも exit 2 になるので、決まった理由で止まったことも見る。

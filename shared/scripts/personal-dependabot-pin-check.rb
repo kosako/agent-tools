@@ -539,8 +539,9 @@ module DependabotPinCheck
   end
 
   # 本文 (JSON の text) から required_checks を返す (key が無ければ nil)。key は skip・required_checks・local_checks だけで、
-  # 書くなら空でない配列 (null も不正)。local_checks (手元の検査。#1061) の結果は、merge 前に personal-merge-preflight が見る。skip は外せる項目だけ、check の名前は空白だけでない文字列で制御文字を含まない。値の
-  # 重なりも不正。理由に中身は出さない。
+  # 書くなら空でない配列 (null も不正)。local_checks (手元の検査。#1061) は空でない配列かだけを見る (結果は、merge 前に
+  # personal-merge-preflight が見る)。skip は外せる項目だけ、check の名前は空白だけでない文字列で制御文字を含まない。この
+  # 2 つは値の重なりも不正。理由に中身は出さない。
   def parse_baseline(text)
     text = text.dup.force_encoding(Encoding::UTF_8)
     raise RunError, "#{BASELINE_PATH} が UTF-8 として読めません" unless text.valid_encoding?

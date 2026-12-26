@@ -26,7 +26,8 @@
 #   事実を、その repo の PR で変える。key は `skip` (確かめない項目。外せるのは SKIPPABLE だけ) と `required_checks`
 #   (default branch の ruleset で必須にする check の名前) と `local_checks` (手元の検査。personal-local-checks が読み、ここでは
 #   空でない配列かだけを見て、ずれの判定には使わない。#1061)。書くなら空でない配列。知らない key、型の外れ、知らない
-#   項目の名前、制御文字、値や key の重なり、大きすぎる file は、その repo を確かめられないにする。
+#   項目の名前、制御文字、key の重なり、skip と required_checks の値の重なり、大きすぎる file は、その repo を確かめられない
+#   にする。
 #
 # GitHub は REST API で読み書きする (`gh api`。shell を通さない)。env の GH_REPO は gh に渡さない。`--check` は GET
 # だけ。
