@@ -138,6 +138,13 @@ for from in "$base/linked" "$base/via/my repo" "$main"; do
   [ "$clones_dir" = "$main-clones" ] || fail "$from の置き場が違う: $clones_dir"
 done
 
+# 前提の段で GIT_DIR が別の repo を指していれば、置き場を出さずに止まる (別の repo の置き場を、後の段へ渡さない)。
+if (cd "$main" && GIT_DIR="$other/.git" PATH="$base/bin:$PATH" packet_cli="$packet_cli" issue=12 slug=owner/repo sh -u "$tmp/premise.sh") \
+  > "$tmp/pout" 2> "$tmp/perr"; then
+  fail "GIT_DIR を継いだ前提の block が通った: $(cat "$tmp/pout")"
+fi
+if grep -q "clones_dir:" "$tmp/pout"; then fail "GIT_DIR を継いだ前提の block が置き場を出した: $(cat "$tmp/pout")"; fi
+
 # run_block <block の番号>。path は shell literal で渡す。前提の後に、作業 directory も GIT_DIR も別の repo へ変わっている形で
 # 走らせる (block が path を作り直すと、別の repo の退避先を見る)。
 run_block() {

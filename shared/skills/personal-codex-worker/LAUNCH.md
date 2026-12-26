@@ -281,7 +281,8 @@ printf 'clones_dir: %s\n' "${packets_dir%/.agent-packets}-clones"
 
 (`exit 1` は「その段で止めて、tab にも clone にも触らず `Blocked at: cleanup`」の意。`$issue` は §0 の正の整数。
 `prev_run` / `branch` は packet 由来の値なので、以降も変数で渡す。jq は行が無い・2 件以上・条件に
-合わないときに出力が無く、`-e` で非 0 になる。gh の `state` は merge 済みの PR で `MERGED`。)
+合わないときに出力が無く、`-e` で非 0 になる。gh の `state` は merge 済みの PR で `MERGED`。最後の `clones_dir:` の行は、
+「期限を過ぎた退避先の点検」に渡す置き場の path。)
 
 ### tab の確認 (まだ閉じない)
 
