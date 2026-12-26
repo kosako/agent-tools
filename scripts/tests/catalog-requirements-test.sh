@@ -617,7 +617,8 @@ module FailingThread
       if $thread_countdown.zero?
         $thread_countdown = nil
         limit = Time.now + 5
-        sleep 0.02 until File.exist?(File.join($gh_dir, "gh.pid")) || Time.now > limit
+        # 空のうちに止めると、pid を読めないまま残る
+        sleep 0.02 until File.size?(File.join($gh_dir, "gh.pid")) || Time.now > limit
         raise ThreadError, "test"
       end
     end
