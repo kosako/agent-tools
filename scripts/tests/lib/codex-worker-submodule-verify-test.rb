@@ -8,8 +8,10 @@ ENV.keys.grep(/\AGIT_/).each { |key| ENV.delete(key) }
 ENV["HOME"] = File.join(TMP, "home")
 ENV["XDG_CONFIG_HOME"] = File.join(TMP, "config")
 FileUtils.mkdir_p(ENV.fetch("HOME"))
+# 自動 maintenance は、launch が作る clone と同じく止める。commit が戻った後も動くことがあり、`.git` の照合に一時 file が見える。
 File.write(File.join(ENV.fetch("HOME"), ".gitconfig"),
-           "[user]\n name = test\n email = test@example.invalid\n[core]\n hooksPath = /dev/null\n[init]\n defaultBranch = main\n")
+           "[user]\n name = test\n email = test@example.invalid\n[core]\n hooksPath = /dev/null\n[init]\n defaultBranch = main\n" \
+           "[maintenance]\n auto = false\n[gc]\n auto = 0\n")
 require src
 P = CodexWorkerPreflight
 REAL_GIT = Open3.capture3("which", "git").first.strip
@@ -101,7 +103,7 @@ places.each do |label, change|
   path = label.start_with?("下の directory") ? "deep/er/n" : "n"
   BOTH.each do |entry, run|
     text = run.call(dir)
-    check("#{entry}: #{label} の登録で止まる", text.to_s.include?(FOUND) && text.end_with?(": #{path.inspect}"))
+    check("#{entry}: #{label} の登録で止まる (#{text})", text.to_s.include?(FOUND) && text.end_with?(": #{path.inspect}"))
   end
 end
 dir = clone { |d| register(d) }
@@ -181,7 +183,7 @@ dir = clone do |d|
   git(d, "commit", "-qm", "links")
 end
 text = verify(dir).to_s
-check("診断は 20 件と残りの件数", text.include?(FOUND) && text.scan(/"n\d\d"/).size == 20 && text.end_with?(" (ほか 5 件)"))
+check("診断は 20 件と残りの件数 (#{text})", text.include?(FOUND) && text.scan(/"n\d\d"/).size == 20 && text.end_with?(" (ほか 5 件)"))
 text = verify(clone { |d| register(d, odd) }).to_s
 check("診断は path を escape する", text.include?(FOUND) && !text.include?("\n") && text.include?("t\\tab\\nline\\xFF"))
 
