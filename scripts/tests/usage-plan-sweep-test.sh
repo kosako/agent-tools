@@ -96,6 +96,8 @@ def units_of(text)
     units = []
     open = []
     para.each_line do |line|
+      next if line.strip.empty?
+
       depth = line[/\A[ \t]*/].size
       open.pop while open.any? && open.last[0] >= depth
       if units.empty? || line.match?(/\A[ \t]*(?:[-*+]|\d+\.)[ \t]/)
