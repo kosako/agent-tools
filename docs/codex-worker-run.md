@@ -142,6 +142,7 @@ clone の hook の設定を自分で書き換えません。停止時の Next st
 ## snapshot の照合と起動の成果物
 
 再利用 clone では、git を呼ぶ前に `last_run` の snapshot を照合します。
+`.git` の中が照合を通ったら、続けて登録された submodule が無いことを確かめます (下の「登録された submodule」)。
 `state: blocked` の場合は `run` を使い、無ければ `last_run` を使います。
 照合後の status は run directory の `clone-status.txt` に保存します。
 
@@ -150,7 +151,7 @@ clone の hook の設定を自分で書き換えません。停止時の Next st
 後者では `.git` の変更も疑い、照合結果と前の run を人が調べます。
 ただし、clone を作った後、起動の記録の前に止まった場合にも起こります。
 この場合は、「残った clone の確認」の順で clone の由来を確認します。
-どちらも clone で git を実行する前に止まります。
+どちらも、clone で status などの git を実行する前に止まります。
 
 照合 command が失敗すると、stderr を今回の `run_dir` の `snapshot-verify.txt` に保存します。
 stdout の JSON には、その内容を載せません。照合をやり直す command と、残った clone の由来を確かめて回復する順は、
@@ -158,6 +159,7 @@ stdout の JSON には、その内容を載せません。照合をやり直す 
 script は clone の削除や作り直しを行いません。
 
 `preflight.json`、`brief.md`、`request.sha256`、`run.zsh`、`tab-id`、`pane-id` を run directory に保存します。
+起動前の検査が通らなかったときは、その stderr を `preflight.err` に残します。stdout の JSON には載せません。
 `run.zsh` は preflight の argv を要素ごとに shell literal 化します。
 置き換える値は `<run dir>/result.md` だけです。flag の追加や削除はしません。
 実行時は `codex.log` に stdout と stderr を残します。
@@ -180,6 +182,28 @@ preflight 時と照合時の directory walk を比較し、entry の種類、fil
 一時的に allowlist 外を書いて元に戻す変更や、walk の最中の変更、別 process の同時変更は証明しません。
 codex 0.156.0 の固定の launch argv では `.git/config`、hooks、info、新規 file への書き込みを実測しました。
 sandbox 外への書き込みは拒否されました。`codex sandbox` 単体は未測定です (#324)。
+
+### 登録された submodule
+
+worker の clone には、登録された submodule (mode 160000 の entry) が 1 つも無いことを求めます (#1088)。
+登録があると、作業ツリーを読む git や branch を移る git が、登録先の repository の中でも git を起動します。
+登録先は `.git` の照合の対象に入らないので、登録そのものを受け付けません。
+
+- 見る所は、snapshot が変更を許す entry のうち、登録を持てる 3 つのすべてです。`index` (conflict の stage を含む)、`HEAD` の
+  commit、`refs/heads/` の branch の先端を見ます。使っていない branch の登録でも止まります。
+- 起動前の検査と、回収前の照合の両方で見ます。起動前は `preflight`、照合では `snapshot-mismatch` で止まります。
+  submodule のある repository は、worker に委譲できません。
+- 照合の git は、clone の `.git` を明示して呼びます。`HEAD` を commit に解決できないとき、一覧を読めないとき、一覧に知らない形の
+  件があるときも止まります。repository を選ぶ環境変数が立っているときも止まります。
+- 登録の無い入れ子の directory と、`.gitmodules` があるだけの clone は止めません。git が中へ入らないためです。
+- 公開する範囲の途中の commit だけにある登録は見ません。その履歴を読む git は main の側で走るためです。
+
+照合の後に登録が足されても登録先で git が起動しないように、clone で走らせる git にも指定を付けます。
+status と diff には `--ignore-submodules=dirty`、patch にする diff には `--submodule=short` も付けます。
+branch の切り替えには `--quiet --no-recurse-submodules`、fetch には `--no-recurse-submodules` を付けます。
+未 commit の登録の変更と、登録先の HEAD の違いは残りとして数えます。登録先の中だけの変更は数えません。
+
+### この確認の限界
 
 この確認は現在の packet と herdr の観測に基づきます。同時に複数の caller を起動する lock ではありません。
 起動記録のない外部 terminal の worker や、snapshot の照合中の差し替えまでは証明しません。
@@ -436,7 +460,7 @@ pane が無い手渡しの1回目が、nonce 一致・exit 0・結果なしで�
    pane が無いため pane.log の保存は省きます。
 6. 2回目も空なら `executor-result` で停止します。終了失敗や limit も再実行しません。
    snapshot の照合後、staged と unstaged を別の binary patch、untracked を tar に退避します。
-   patch は `--no-textconv --no-ext-diff`、tar の名前は NUL 区切りの list で渡します。
+   patch は `--no-textconv --no-ext-diff --ignore-submodules=dirty --submodule=short`、tar の名前は NUL 区切りの list で渡します。
    退避が通ったら `worker-update` の `stop` を使います。`next` を省くかは、5と同じです。失敗なら記録を保持して人に返します。
 
 原文、前の run directory、clone を残します。caller が代わりに commit しません。
@@ -489,7 +513,7 @@ check が `last_run` に書く file (`snapshot-verify.txt`、`gate-publish.err`�
 | environment | preflight | `gh-repo`: GH_REPO が空でない |
 | packet | launch-record | `packet-check` / `packet-list` / `check-record`: packet と回収済み run (`collected-head` の記録を含む)。`request-changed` / `request-unrecorded`: 起動のときの依頼との一致 |
 | body-place | authorization | `input`: 本文の file が `last_run` の中に無く、check が `last_run` に書く file の hardlink でもないか (#1009。最初の書き込みより前) |
-| snapshot | fetch | `snapshot-mismatch`: last_run の preflight.json との照合 |
+| snapshot | fetch | `snapshot-mismatch`: last_run の preflight.json との照合と、登録された submodule が無いこと (#1088) |
 | clone-state | fetch | `clone-head` / `clone-dirty` / `clone-command`: clone の HEAD が branch を指すか、未 commit の変更が無いか (両方に当たれば `clone-head`)。HEAD が `collected-head` と同じか |
 | fetch | fetch | `fetch`: clone から main への取り込み。non-fast-forward も拒否 |
 | trailer | trailer | `trailer`: origin/main の fetch、base と head、全 commit の trailer |
@@ -505,7 +529,7 @@ check が `last_run` に書く file (`snapshot-verify.txt`、`gate-publish.err`�
 
 予期しない file 操作などの失敗は、その段で `io` を返します。
 snapshot の stderr は `last_run` の `snapshot-verify.txt` に保存します。
-照合が通るまでは clone を git に渡しません。clone の `.git` に書き込む操作もありません。
+`.git` の中の照合が通るまでは clone を git に渡しません。clone の `.git` に書き込む操作もありません。
 clone の状態は `--no-optional-locks` を付けて読み、index を書きません (#718)。
 取り込みは `git fetch --no-tags -- <clone> refs/heads/<branch>:refs/heads/<branch>` です。
 refspec に `+` を付けず、main の checkout も変えません。

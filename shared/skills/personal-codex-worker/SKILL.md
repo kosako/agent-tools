@@ -101,8 +101,10 @@ worker 用 profile、provider、loopback の telemetry の取り込みも prefli
 `provider_ignored` があれば「aws.profile を使い、認証の command は引き継がない」と報告する。
 検査不能なら理由を返し、人が設定を確かめる。profile を作成・変更して回避しない。
 
-clone の再利用と回収では、git を呼ぶ前に `.git` の snapshot を照合する。
-追えない・一致しないときは clone に git を実行しない。許可する変更と限界は `docs/codex-worker-run.md`。
+clone の再利用と回収では、status などの git を呼ぶ前に `.git` の snapshot を照合する。
+`.git` の中が一致したら、照合の command が、登録された submodule が無いことも git で確かめる (#1088)。
+登録があれば起動前の検査でも止まるので、submodule のある repository は委譲しない。
+追えない・一致しない・登録があるときは、clone でほかの git を実行しない。許可する変更と限界は `docs/codex-worker-run.md`。
 herdr 経由で起動できなければ `Blocked at: launch-path` とする。
 生成済み run script を人の terminal で実行する hand-off は `LAUNCH.md` §10 に従う。
 

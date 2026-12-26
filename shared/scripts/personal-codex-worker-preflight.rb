@@ -67,7 +67,8 @@
 # clone の `.git` 全体を git を使わず walk して照合する。entry の種類、symlink target、regular file
 # の SHA-256 を比較し、commit 用 allowlist 以外の変更・追加・削除を検出すれば exit 2。snapshot の
 # 読み取り / 形式 / walk が失敗して照合できない場合も exit 2 (どちらも clone を使わせない同じ
-# fail-closed gate)。成功は exit 0。
+# fail-closed gate)。この照合が通った後にだけ git を呼び、登録された submodule が無いことを確かめる (#1088。
+# あれば、または確かめられなければ exit 2)。成功は exit 0。
 
 require "json"
 require "digest"
@@ -201,6 +202,13 @@ module CodexWorkerPreflight
   # `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` は個数が動くので prefix で見る。
   REPO_SELECTING_ENV_PREFIX = %w[GIT_CONFIG_KEY_ GIT_CONFIG_VALUE_].freeze
 
+  # 登録された submodule (gitlink) の mode と、`ls-files -s -z` / `ls-tree -r -z` の 1 件の形 (#1088)。
+  # path は最初のタブの後ろのすべて (タブ・改行・UTF-8 でない byte を含みうる)。
+  SUBMODULE_MODE = "160000"
+  GIT_OID = /(?:[0-9a-f]{40}|[0-9a-f]{64})/.freeze
+  INDEX_ENTRY = /\A([0-7]{6}) #{GIT_OID} [0-3]\t(.+)\z/m.freeze
+  TREE_ENTRY = /\A([0-7]{6}) (?:blob|commit) #{GIT_OID}\t(.+)\z/m.freeze
+
   Blocked = Class.new(StandardError)
 
   module_function
@@ -208,6 +216,66 @@ module CodexWorkerPreflight
   def usage
     "usage: personal-codex-worker-preflight --clone DIR [--codex-home DIR] [--model NAME] " \
       "[--effort LEVEL] [--json] | --verify-git-snapshot FILE --clone DIR"
+  end
+
+  # 違反した path の先頭の数件と、残りの件数。
+  def shown_paths(paths)
+    more = paths.size - MAX_CHANGED_PATHS
+    paths.first(MAX_CHANGED_PATHS).map(&:inspect).join(", ") + (more.positive? ? " (ほか #{more} 件)" : "")
+  end
+
+  # 登録された submodule が 1 つも無いことを求める (#1088)。登録があると、作業ツリーを読む git や branch を移る git が、
+  # 登録先の repository の中でも git を起動する。登録先は、上の `.git` の照合の対象に入っていない。
+  # 見るのは、照合が変化を許す entry のうち登録を持てる 3 つ (index、HEAD、refs/heads の branch) のすべて。
+  # HEAD は commit に解決できることを求める。確かめられないときは、登録が無いとは読まずに止める。
+  def reject_submodules(root, label)
+    head = clone_git(root, label, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    branches = clone_git(root, label, "for-each-ref", "--format=%(objectname)", "refs/heads")
+    oids = (head + branches).split("\n").uniq
+    unreadable_submodules(label) unless oids.all? { |oid| oid.match?(/\A#{GIT_OID}\z/) }
+    found = submodule_paths(clone_git(root, label, "ls-files", "-s", "-z"), INDEX_ENTRY, label)
+    oids.each do |oid|
+      found |= submodule_paths(clone_git(root, label, "ls-tree", "-r", "-z", "--full-tree", oid), TREE_ENTRY, label)
+    end
+    return if found.empty?
+
+    raise ArgumentError, "#{label}: 登録された submodule があります (worker の clone では使えません): #{shown_paths(found)}"
+  end
+
+  # 照合した `.git` を明示して git を呼ぶ (HEAD などが欠けても、親の directory の repository を探さない)。
+  # stderr は出力に混ぜず、値を byte 列で返す。
+  def clone_git(root, label, *args)
+    out = IO.popen(["git", "-C", root, "--git-dir=#{File.join(root, '.git')}", *args], "rb", err: File::NULL, &:read)
+    $?.success? ? out : unreadable_submodules(label)
+  rescue SystemCallError
+    unreadable_submodules(label)
+  end
+
+  # NUL 区切りの一覧から、登録された submodule の path を重複なしで返す。空の出力は 0 件。
+  # 決まった形に合わない件が 1 つでもあれば (末尾の NUL の欠けを含む)、読み飛ばさずに止める。
+  def submodule_paths(out, form, label)
+    return [] if out.empty?
+
+    fields = out.split("\0", -1)
+    unreadable_submodules(label) unless fields.pop.empty?
+    fields.map do |field|
+      match = form.match(field) || unreadable_submodules(label)
+      match[2] if match[1] == SUBMODULE_MODE
+    end.compact.uniq
+  end
+
+  def unreadable_submodules(label)
+    raise ArgumentError, "#{label}: 登録された submodule の有無を確かめられません"
+  end
+
+  # repository を選ぶ環境変数が立っていれば止める (検査する repository と、後で使う repository がずれる)。
+  def reject_repo_selecting_env(label)
+    set_env = REPO_SELECTING_ENV.select { |v| ENV.key?(v) } +
+              ENV.keys.select { |k| REPO_SELECTING_ENV_PREFIX.any? { |pre| k.start_with?(pre) } }
+    return if set_env.empty?
+
+    raise ArgumentError, "#{label}: repository を選ぶ環境変数が立っています (検査と起動がずれる): " \
+      "#{set_env.uniq.sort.join(', ')}"
   end
 
   # `.git` snapshot の allowlist は Git が自分の branch への commit に書く entry だけ (#493)。
@@ -276,6 +344,7 @@ module CodexWorkerPreflight
   end
 
   def verify_git_snapshot(snapshot_path, clone_path)
+    reject_repo_selecting_env("snapshot")
     document = JSON.parse(File.read(snapshot_path, encoding: "UTF-8"))
     snapshot = document.is_a?(Hash) ? (document["git_snapshot"] || document) : nil
     unless snapshot.is_a?(Hash) && snapshot["schema"] == 1 && snapshot["entries"].is_a?(Hash)
@@ -299,12 +368,10 @@ module CodexWorkerPreflight
         before[path] != current[path]
       end
     end
-    unless changed.empty?
-      shown = changed.first(MAX_CHANGED_PATHS).map(&:inspect)
-      more = changed.size - shown.size
-      suffix = more.positive? ? " (ほか #{more} 件)" : ""
-      raise ArgumentError, "snapshot: allowlist 外の .git entry が変化しました: #{shown.join(', ')}#{suffix}"
-    end
+    raise ArgumentError, "snapshot: allowlist 外の .git entry が変化しました: #{shown_paths(changed)}" unless changed.empty?
+
+    # git を呼ぶのは、設定と hook が変わっていないと分かった後だけ。
+    reject_submodules(root, "snapshot")
     true
   rescue JSON::ParserError, Errno::ENOENT, Errno::EACCES, Errno::ENOTDIR => e
     raise ArgumentError, "snapshot: 読み取りまたは照合に失敗しました (#{e.class})"
@@ -813,14 +880,7 @@ module CodexWorkerPreflight
   # worker を動かす clone の検査。満たさなければ ArgumentError (exit 2) で、launch argv を作らない。
   # 返すのは `--add-dir` に渡す git dir の物理 path。
   def validate_clone(path)
-    set_env = REPO_SELECTING_ENV.select { |v| ENV.key?(v) } +
-              ENV.keys.select { |k| REPO_SELECTING_ENV_PREFIX.any? { |pre| k.start_with?(pre) } }
-    set_env = set_env.uniq.sort
-    unless set_env.empty?
-      raise ArgumentError, "clone: repository を選ぶ環境変数が立っています (検査と起動がずれる): " \
-        "#{set_env.join(', ')}"
-    end
-
+    reject_repo_selecting_env("clone")
     raise ArgumentError, "clone: directory ではありません: #{path}" unless File.directory?(path)
 
     root = real_path(path)
@@ -901,6 +961,8 @@ module CodexWorkerPreflight
         "(#{shared.size} 件。`git clone --no-hardlinks` で作り直してください): #{path}"
     end
 
+    # 起動前に 0 件であることを求める。回収前の照合で見つかる登録は、起動の後に足されたものになる (#1088)。
+    reject_submodules(root, "clone")
     [root, git_dir]
   end
 
