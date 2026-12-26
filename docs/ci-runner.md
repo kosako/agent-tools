@@ -50,7 +50,7 @@ personal-ci-runner check | once <owner/repo> | cleanup | serve
   "cpus": 2,
   "memory_mb": 4096,
   "pids": 1024,
-  "repos": ["kosako/prism"]
+  "repos": ["kosako/example-private"]
 }
 ```
 
