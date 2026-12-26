@@ -99,11 +99,11 @@ texts = [
 texts.each_with_index do |text, i|
   rb = outcome { RB.parse_repo_settings(text).required_checks }
   mp = outcome { MP.parse_baseline(text)[:required_checks] || [] }
-  pc = outcome { PC.parse_baseline(text)[:required_checks] || [] }
+  pc = outcome { PC.parse_baseline(text) || [] }
   check "parse ##{i}: same as repo-baseline and pin-check (rb=#{rb.inspect} mp=#{mp.inspect})", rb == mp && mp == pc && rb[0] != :unexpected
-  check "parse ##{i}: local_checks is read like pin-check", outcome { MP.parse_baseline(text)[:local_checks] } == outcome { PC.parse_baseline(text)[:local_checks] }
 end
 check "local_checks is read as it is", MP.parse_baseline('{"local_checks":[1]}') == { required_checks: nil, local_checks: [1] } &&
+                                       MP.parse_baseline('{"local_checks":[1],"required_checks":["a"]}') == { required_checks: ["a"], local_checks: [1] } &&
                                        MP.parse_baseline("{}") == { required_checks: nil, local_checks: nil } && MP.parse_baseline(nil) == MP.parse_baseline("{}")
 body = '{"required_checks":["a"]}'
 b64 = [body].pack("m")
@@ -238,7 +238,7 @@ end
 
 def base_map
   pull = { "number" => 12, "title" => CANARY, "body" => CANARY, "state" => "open", "merged" => false, "comments" => 3,
-           "mergeable_state" => "clean", "labels" => [], "head" => { "sha" => HEAD, "ref" => "issue-1" },
+           "mergeable_state" => "clean", "labels" => [], "url" => "https://api.github.com/repos/#{REPO}/pulls/#{PR}", "head" => { "sha" => HEAD, "ref" => "issue-1" },
            "base" => { "sha" => PR_BASE, "ref" => "main" } }
   comments = [comment(1, "me", "## 🔍 レビュー依頼（→ Codex）\n\n#{CANARY}"), comment(2, "me", result_body),
               comment(3, "someone", result_body(verdict: "REJECT", must: 1))]
@@ -627,9 +627,10 @@ check "the labels of verify are the closed table",
       File.read(File.join(root, "docs/local-checks.md"), encoding: "UTF-8")[/^### verify.*?(?=^## )/m].lines.grep(/\A\| `/).flat_map { |l| l.split("|")[1].scan(/`([a-z-]+)`/).flatten }.sort == MP::LOCAL_CHECKS_LABELS.sort
 # tip・merge-base・head の本文と、head の commit の status を置く。status は [state, 宣言の本文] を古い順に渡す。省くと、tip の宣言の
 # 成功 (宣言が無ければ空)。
-local_map = lambda do |m, tip:, mb: tip, head: tip, statuses: nil, private_repo: true|
+local_map = lambda do |m, tip:, mb: tip, head: tip, statuses: nil, private_repo: true, on_base: nil|
   statuses ||= tip.to_s.include?("local_checks") ? [["pending", tip], ["success", tip]] : []
   { TIP => tip, MB => mb, HEAD => head }.each { |sha, text| m["exact"][baseline_path(sha)] = file_body(text) }
+  m["exact"]["api repos/#{REPO}/compare/#{MB}...#{TIP}?per_page=1"] = ok_body("files" => on_base) unless on_base.nil?
   m["exact"]["api --hostname github.com user"] = ok_body("login" => "me")
   m["exact"]["api --hostname github.com repos/#{REPO}"] =
     ok_body("full_name" => REPO, "private" => private_repo, "owner" => { "login" => "me", "type" => "User" })
@@ -640,7 +641,9 @@ local_map = lambda do |m, tip:, mb: tip, head: tip, statuses: nil, private_repo:
   end
   m["exact"]["api --hostname github.com repos/#{REPO}/commits/#{HEAD}/statuses?per_page=100&page=1"] = ok_body(list.reverse)
 end
-# 名前 => [local_map の引数, 期待する exit, 出る行, 出ない語]
+in_place = ->(status) { { "filename" => ".github/repo-baseline.json", "status" => status } }
+moved = "local-checks-declaration: moved-on-base"
+# 名前 => [local_map の引数, 期待する exit, 出る行 (括弧の説明は除く), 出ない行の頭]
 local_cases = {
   "local checks alone (M03)" => [{ tip: L_ONLY }, 0, ["local-checks: success"], "ci"],
   "both (M05)" => [{ tip: R_AND_L }, 0, ["ci self-tests (3.4): success", "local-checks: success"], "local-checks-declaration"],
@@ -654,9 +657,14 @@ local_cases = {
   "a result for the declaration before the base moved" => [{ tip: L_ONLY, mb: L_ONLY.sub("60", "61"), head: L_ONLY.sub("60", "61"), statuses: [["pending", L_ONLY.sub("60", "61")], ["success", L_ONLY.sub("60", "61")]] },
                                                            1, ["local-checks: stale-declaration"], "local-checks-declaration"],
   "a declaration added on the base" => [{ tip: R_AND_L, mb: R_ONLY, head: R_ONLY }, 0, ["local-checks: success"], "local-checks-declaration"],
+  "a declared file added on the base" => [{ tip: R_AND_L, mb: nil, head: nil, on_base: [{ "filename" => "x" }, in_place.call("added")] }, 0, ["local-checks: success"], "local-checks-declaration"],
+  # base の branch が別の file をここへ移していると、PR が移す前の file に加えた変更が、merge で入ることがある。
+  "a declared file moved into place on the base" => [{ tip: L_ONLY, mb: nil, head: nil, on_base: [in_place.call("renamed")] }, 1, [moved], "local-checks-declaration: changed"],
+  "a file without a declaration moved into place on the base" => [{ tip: R_ONLY, mb: nil, head: nil, on_base: [in_place.call("renamed")] }, 1, [moved], "local-checks:"],
+  "a file whose history on the base is not listed" => [{ tip: R_ONLY, mb: nil, head: nil, on_base: [{ "filename" => "x", "status" => "added" }] }, 1, [moved], "local-checks:"],
 }
 each_case(local_cases) { |(setup, *), m| local_map.call(m, **setup) }.each do |name, (_setup, code, shown, hidden), (o, e, s, *)|
-  check "#{name} exits #{code} (#{s}: #{o}#{e})", s == code && shown.all? { |line| o.lines.include?("#{line}\n") } && o.lines.none? { |l| l.start_with?("ci: ", hidden) }
+  check "#{name} exits #{code} (#{s}: #{o}#{e})", s == code && shown.all? { |line| o.lines.any? { |l| l.sub(/ \(.*/, "") == "#{line}\n" || l == "#{line}\n" } } && o.lines.none? { |l| l.start_with?("ci: ", hidden) }
   no_canary(name, o, e)
 end
 o, _e, s, = run_case { |m| local_map.call(m, tip: R_AND_L); m["exact"][ci_path.call("self-tests (3.4)")] = ok_body("total_count" => 0, "check_runs" => []) }
@@ -674,6 +682,8 @@ changing = {
   "removes the file" => { tip: R_AND_L, head: nil },
   # merge-base に宣言が無くても、base の branch に足された宣言が、file を消す・移す PR の merge で消えうる。
   "removes the file while the base adds a declaration" => { tip: R_AND_L, mb: R_ONLY, head: nil },
+  "adds a declaration while it repairs the file" => { tip: R_ONLY, mb: "{", head: R_AND_L },
+  "removes the declared file that was broken" => { tip: R_AND_L, mb: "{", head: nil },
   "puts the declaration in a form that verify refuses" => { tip: L_ONLY, head: '{"local_checks":["x"]}' },
 }
 each_case(changing) { |setup, m| local_map.call(m, **setup) }.each do |name, _setup, (o, e, s, *)|
@@ -682,25 +692,46 @@ end
 keeping = {
   "only the format (M11)" => { tip: L_ONLY, head: JSON.pretty_generate(JSON.parse(L_ONLY)) },
   "only the order of keys" => { tip: L_ONLY, head: '{"local_checks":[{"max_seconds":60,"command":["scripts/check.sh","unit"],"name":"unit"}]}' },
+  "only the format while the base changes a limit" => { tip: L_ONLY, mb: L_ONLY.sub("60", "61"), head: L_ONLY.sub("60", "61").sub("}", " }") },
   "only the required checks" => { tip: R_AND_L, head: R_AND_L.sub('"self-tests (3.4)"', '"self-tests (3.4)","x"') },
   "the file without a declaration anywhere" => { tip: R_ONLY, head: nil },
+  # merge-base の file が不正でも、base の branch の先端と head で直っていれば判定する。
+  "a broken file to the one on the base" => { tip: R_ONLY, mb: '{"required_checks":[]}', head: R_ONLY.sub("}", " }") },
+  "nothing while the base repairs the file" => { tip: R_ONLY, mb: '{"required_checks":[]}' , head: '{"required_checks":[]}' },
+  "the declaration to the one on the base" => { tip: L_ONLY, mb: R_ONLY, head: L_ONLY.sub("}", " }") },
 }
 each_case(keeping) { |setup, m| local_map.call(m, **setup) }.each do |name, _setup, (o, e, s, *)|
   check "a PR that changes #{name} is not a change of the declaration (#{s}: #{o}#{e})", s == 0 && !o.include?(changed)
 end
 
+o, e, s, = run_case { |m| local_map.call(m, tip: R_ONLY, head: nil, on_base: [in_place.call("added")]); m["exact"][baseline_path(MB)] = ok_body([]) }
+check "a directory in the merge-base does not stop the judgement (#{s}: #{o}#{e})", s == 0
+
 # 判定できないとき (M12・M13)。required_checks が成功していても、省いて通さない。
 unreadable = {
   "a declaration that verify refuses" => ->(m) { local_map.call(m, tip: '{"required_checks":["self-tests (3.4)"],"local_checks":["x"]}', statuses: []) },
   "a failure to read the head's file" => ->(m) { local_map.call(m, tip: R_AND_L); m["exact"][baseline_path(HEAD)] = { "status" => 1 } },
-  "a failure to read the merge-base's file" => ->(m) { local_map.call(m, tip: R_AND_L); m["exact"][baseline_path(MB)] = { "status" => 1 } },
+  "a failure to read the merge-base's file" => ->(m) { local_map.call(m, tip: R_AND_L, head: R_ONLY, on_base: [in_place.call("modified")]); m["exact"][baseline_path(MB)] = { "status" => 1 } },
   "a head that breaks the file" => ->(m) { m["exact"][baseline_path(HEAD)] = file_body("{") },
+  "a head that breaks a declared file" => ->(m) { local_map.call(m, tip: L_ONLY, head: "{") },
+  "a broken compare for a new file on the base" => ->(m) { local_map.call(m, tip: R_ONLY, mb: nil, head: nil, on_base: {}) },
+  # personal-local-checks は github.com だけを読む。別の host の同じ名前の repo に、その結果を使わない。
+  "a declared repo on another host" => ->(m) { local_map.call(m, tip: L_ONLY); set_pull(m, "url", "https://ghe.example.invalid/api/v3/repos/#{REPO}/pulls/#{PR}") },
   "a head whose file is a directory" => ->(m) { m["exact"][baseline_path(HEAD)] = ok_body([]) },
 }
 each_case(unreadable) { |change, m| change.call(m) }.each do |name, _change, (o, e, s, *)|
   check "#{name} cannot be judged (#{s}: #{o}#{e})", s == 2 && o.empty?
   no_canary(name, o, e)
 end
+# API の上限 (84 回)。宣言を足す前の上限 (80 回) で判定できた 70 件の check は、宣言の比較の呼び出しが最も多いときも判定できる。
+many = lambda do |m, count|
+  names = Array.new(count) { |i| "check-#{i}" }
+  local_map.call(m, tip: JSON.generate("required_checks" => names), mb: nil, head: nil, on_base: [in_place.call("added")])
+  names.each { |name| m["exact"][ci_path.call(name)] = ok_body("total_count" => 1, "check_runs" => [{ "name" => name, "status" => "completed", "conclusion" => "success" }]) }
+end
+fits, over = each_case("70 checks" => 70, "72 checks" => 72) { |count, m| many.call(m, count) }.map(&:last)
+check "seventy checks fit in the limit (#{fits[2]}: #{fits[1]} #{fits[3].size})", fits[2] == 0 && fits[3].size == 83
+check "more calls than the limit cannot be judged (#{over[2]} #{over[3].size})", over[2] == 2 && over[0].empty? && over[3].size == 84
 # personal-local-checks の出力と exit の組が決まった形でなければ判定できない。
 stubbed = File.join(tmp, "stubbed")
 FileUtils.cp_r(deploy, stubbed)

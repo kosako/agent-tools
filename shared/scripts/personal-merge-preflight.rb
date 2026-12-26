@@ -24,8 +24,8 @@
 #    各 check が completed かつ success (file か key が無ければ not ok。file が不正なら判定できない。読み方は
 #    personal-repo-baseline と personal-dependabot-pin-check と同じで、test で一致を固定する)。
 #    同じ file に `local_checks` があれば、同じ directory の personal-local-checks verify も success であることを求める
-#    (#1061)。両方あれば両方を求め、`local_checks` だけなら `required_checks` は無くてよい。`local_checks` を足す・変える・
-#    消す PR は not ok (人が merge する)。中身の形は personal-local-checks だけが見る。
+#    (#1061)。両方あれば両方を求め、`local_checks` だけなら `required_checks` は無くてよい。merge すると base の branch の
+#    `local_checks` が変わる PR は not ok (人が merge する)。中身の形は personal-local-checks だけが見る。
 # 6. merge state: 最後に読んだ `pulls/<n>` の mergeable_state が clean。unknown (GitHub がまだ計算していない) は判定できない。
 # 7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の有無が
 #    動いていないこと。
@@ -38,7 +38,7 @@
 # 出力: 条件ごとの label の行 (stdout)。merge してよいときは、最後の 2 行が `head: <full の OID>` と
 # `merge-preflight: ok`。merge の `--match-head-commit` には、この head を渡す。
 # 依存: gh (認証済み)。読み取りは REST の GET だけ (user、repos/<r>、pulls/<n>、issues/<n>/comments、git/ref/heads/<ref>、
-# compare、contents、commits/<sha>/check-runs)。API の呼び出しは 1 回の実行で 80 回まで (隣の script の分は数えない)。
+# compare、contents、commits/<sha>/check-runs)。API の呼び出しは 1 回の実行で 84 回まで (隣の script の分は数えない)。
 # exit: 0 = merge してよい / 1 = 条件を満たさない (理由は stdout の label。merge しない) / 2 = usage・gh の失敗・判定できない
 # (応答の形が外れる、検査の途中で PR が動いた、mergeable_state が unknown、隣の script が無いか判定できない)。
 
@@ -59,6 +59,8 @@ module MergePreflight
   ROUTING_NAME = "personal-review-routing-preflight"
   MARKER_NAME = "personal-work-marker-check"
   LOCAL_CHECKS_NAME = "personal-local-checks"
+  # PR の応答の url の先頭。github.com の API から読んだことを見る。
+  GITHUB_API_URL = "https://api.github.com/"
   # personal-local-checks verify の stdout の全体と、label の閉じた表 (exit 0 は success だけ、ほかは exit 1)。
   LOCAL_CHECKS_LINE = /\Alocal-checks: (?<label>[a-z-]+)\n\z/.freeze
   LOCAL_CHECKS_LABELS = %w[not-personal not-private undeclared missing other-user stale-declaration pending failure
@@ -69,7 +71,7 @@ module MergePreflight
   # 出力にそのまま載せてよい base の branch の名前 (外れる名前も受け付けるが、出力では名前を出さない。URL には
   # percent-encode して埋める)。
   SAFE_BRANCH_RE = %r{\A[A-Za-z0-9_][A-Za-z0-9_./-]{0,99}\z}.freeze
-  MAX_API_CALLS = 80
+  MAX_API_CALLS = 84
   PER_PAGE = 100
   MAX_COMMENT_BODY = 1024 * 1024
 
@@ -130,6 +132,8 @@ module MergePreflight
   class UsageError < StandardError; end
   # gh の失敗・応答の形の外れ・途中の変化・隣の script の失敗 (判定できない。exit 2)。
   class RunError < StandardError; end
+  # repo-baseline.json の形や中身が不正 (gh の失敗は含まない)。
+  class BaselineError < RunError; end
   class BaselineDuplicateKeyError < StandardError; end
   # 同じ key が重なったら、後の値で前の値を消さずに不正にする (JSON.parse は既定で後の値を残す)。
   class BaselineStrictHash < Hash
@@ -142,10 +146,11 @@ module MergePreflight
 
   # GitHub の API を gh で読む (GET だけ)。回数に上限を置く。stderr は gh の固定の文言だけを見て 404 を分ける。
   class GitHubApi
-    attr_reader :calls
+    attr_reader :calls, :merge_bases
 
     def initialize
       @calls = 0
+      @merge_bases = {}
     end
 
     def get(path, allow_404: false)
@@ -271,9 +276,10 @@ module MergePreflight
       report.add(false, "review: skipped (routing が確定していない)")
     end
 
-    baseline = parse_baseline(read_baseline(api, base_path, tip))
+    tip_text = read_baseline(api, base_path, tip)
+    baseline = parse_baseline(tip_text)
     check_ci(api, base_path, report, baseline, pull[:head_sha])
-    check_local(api, base_path, dir, report, repo, baseline, tip, pull[:head_sha])
+    check_local(api, base_path, dir, report, repo, tip_text, baseline, tip, pull)
 
     after = read_pull(api, base_path, pr_number)
     after_tip = read_branch_tip(api, base_path, pull[:base_ref])
@@ -331,7 +337,7 @@ module MergePreflight
     raise RunError, "PR の mergeable_state を読めません" unless state.is_a?(String)
 
     { head_sha: head_sha, base_sha: base_sha, base_ref: base_ref, state: pull["state"], merged: pull["merged"],
-      comments: pull["comments"], mergeable_state: state, held: held?(pull["labels"]) }
+      comments: pull["comments"], mergeable_state: state, held: held?(pull["labels"]), url: pull["url"] }
   end
 
   # PR の labels に HOLD_LABEL があるか。形が外れるときは「付いていない」とせず、判定できないとする。
@@ -512,15 +518,18 @@ module MergePreflight
     body.sub(/\A\u{FEFF}/, "").split(/\r?\n/, -1)
   end
 
-  # base と head の merge-base の OID。base を読めない (404) なら nil。
+  # base と head の merge-base の OID。base を読めない (404) なら nil。OID どうしの結果は変わらないので、1 度だけ読む。
   def merge_base(api, base_path, base, head)
+    known = api.merge_bases[[base, head]]
+    return known unless known.nil?
+
     obj = api.get("#{base_path}/compare/#{base}...#{head}?per_page=1", allow_404: true)
     return nil if obj.nil?
 
     commit = obj.is_a?(Hash) ? obj["merge_base_commit"] : nil
     raise RunError, "compare の応答の形が外れます" unless commit.is_a?(Hash) && commit["sha"].is_a?(String) && commit["sha"].match?(SHA_RE)
 
-    commit["sha"]
+    api.merge_bases[[base, head]] = commit["sha"]
   end
 
   # base の branch の今の先端の required_checks を、head の check-runs で確かめて report に足す。
@@ -538,29 +547,69 @@ module MergePreflight
   end
 
   # 手元の検査 (#1061)。PR が宣言を変えるなら not ok にし、base の branch の先端に宣言があれば結果を確かめる。
-  def check_local(api, base_path, dir, report, repo, baseline, tip, head_sha)
-    if declaration_changed?(api, base_path, baseline, tip, head_sha)
-      report.add(false, "local-checks-declaration: changed (PR が #{BASELINE_PATH} の local_checks を変える。人が merge する)")
-    end
+  def check_local(api, base_path, dir, report, repo, tip_text, baseline, tip, pull)
+    change = declaration_change(api, base_path, tip_text, baseline[:local_checks], tip, pull[:head_sha])
+    report.add(false, "local-checks-declaration: #{change}") unless change.nil?
     return if baseline[:local_checks].nil?
+    # personal-local-checks は github.com だけを読む。別の host の同じ名前の repo の PR に、その結果を使わない。
+    unless pull[:url].is_a?(String) && pull[:url].start_with?(GITHUB_API_URL)
+      raise RunError, "手元の検査は github.com の repo でだけ使えます (GH_HOST を確認)"
+    end
 
-    label = run_local_checks(dir, repo, tip, head_sha)
+    label = run_local_checks(dir, repo, tip, pull[:head_sha])
     report.add(label == "success", "local-checks: #{label}")
   end
 
-  # PR が local_checks を変えるか。base の branch だけの変更を数えないように、head を merge-base と比べる。値は、空白や key の
-  # 順の違いを数えず、数の型の違い (60 と 60.0) は数える。
-  def declaration_changed?(api, base_path, baseline, tip, head_sha)
+  # PR を merge すると、base の branch の先端の local_checks が変わるか。変わらなければ nil、変わる・分からないなら出力の文。
+  # current は先端の値 (宣言が無ければ nil)。値は、空白や key の順の違いを数えず、数の型の違い (60 と 60.0) は数える。
+  def declaration_change(api, base_path, tip_text, current, tip, head_sha)
+    after = read_baseline(api, base_path, head_sha)
+    # head と先端が同じ値なら、merge の結果も同じ値になる。
+    return nil if !after.nil? && local_checks_of(after).eql?(current)
+
     base = merge_base(api, base_path, tip, head_sha)
     raise RunError, "base の branch の先端と head の merge-base を読めません" if base.nil?
 
-    before = read_baseline(api, base_path, base)
-    after = read_baseline(api, base_path, head_sha)
-    return false if before == after
-    # PR が file を消すか別の名前に移すと、その間に base の branch に足された宣言が、merge で消えることがある。
-    return true if after.nil? && !baseline[:local_checks].nil?
+    # merge-base の file は過去のものなので、不正でも止めない (今の file の検証は先端で済んでいる)。
+    before = begin
+      read_baseline(api, base_path, base)
+    rescue BaselineError
+      :broken
+    end
+    # base の branch が別の file をここへ移していると、PR が移す前の file に加えた変更が、merge でここへ入る。
+    if !tip_text.nil? && !before.is_a?(String) && !written_in_place?(api, base_path, base, tip)
+      return "moved-on-base (base の branch が #{BASELINE_PATH} を別の file から移したか、経緯を確かめられない。" \
+             "base の branch を PR に取り込んで review からやり直すか、人が merge する)"
+    end
+    return nil if before == after
 
-    !parse_baseline(before)[:local_checks].eql?(parse_baseline(after)[:local_checks])
+    unless after.nil?
+      # PR が file を不正に変えたら判定できない (merge すると、後の PR がすべて判定できなくなる)。
+      value = parse_baseline(after)[:local_checks]
+      return nil if before != :broken && value.eql?(before.nil? ? nil : local_checks_of(before))
+    end
+    # PR が file を消すか別の名前に移すと、先端の宣言が merge で消えることがある。
+    return nil if after.nil? && current.nil?
+
+    "changed (PR が #{BASELINE_PATH} の local_checks を変える。人が merge する)"
+  end
+
+  # 本文の local_checks の値 (key が無ければ nil)。本文が不正なら、どの値とも等しくない :broken。
+  def local_checks_of(text)
+    parse_baseline(text)[:local_checks]
+  rescue BaselineError
+    :broken
+  end
+
+  # merge-base から先端までの間に、BASELINE_PATH の file がその場所で足されたか直されたか (別の file から移したのではないか)。
+  # GitHub が返す file は 300 件までなので、載っていなければ分からない (false)。
+  def written_in_place?(api, base_path, base, tip)
+    obj = api.get("#{base_path}/compare/#{base}...#{tip}?per_page=1")
+    files = obj.is_a?(Hash) ? obj["files"] : nil
+    raise RunError, "compare の応答の形が外れます" unless files.is_a?(Array) && files.all? { |f| f.is_a?(Hash) }
+
+    entry = files.find { |f| f["filename"] == BASELINE_PATH }
+    !entry.nil? && %w[added modified].include?(entry["status"])
   end
 
   # personal-local-checks verify を起動し、label を返す。出力の全体と exit が決まった組でなければ判定できない。
@@ -582,9 +631,9 @@ module MergePreflight
     size = obj.is_a?(Hash) ? obj["size"] : nil
     unless obj.is_a?(Hash) && obj["type"] == "file" && obj["encoding"] == "base64" && obj["content"].is_a?(String) &&
            size.is_a?(Integer) && size >= 0
-      raise RunError, "#{BASELINE_PATH} を読めません (応答の形が想定外)"
+      raise BaselineError, "#{BASELINE_PATH} を読めません (応答の形が想定外)"
     end
-    raise RunError, "#{BASELINE_PATH} が大きすぎます" if size > BASELINE_MAX
+    raise BaselineError, "#{BASELINE_PATH} が大きすぎます" if size > BASELINE_MAX
 
     decode_baseline(obj["content"], size)
   end
@@ -594,9 +643,9 @@ module MergePreflight
     text = begin
       content.delete("\n").unpack1("m0")
     rescue ArgumentError
-      raise RunError, "#{BASELINE_PATH} を読めません (base64 が壊れている)"
+      raise BaselineError, "#{BASELINE_PATH} を読めません (base64 が壊れている)"
     end
-    raise RunError, "#{BASELINE_PATH} を読めません (size が本文と合わない)" unless text.bytesize == size
+    raise BaselineError, "#{BASELINE_PATH} を読めません (size が本文と合わない)" unless text.bytesize == size
 
     text
   end
@@ -608,36 +657,36 @@ module MergePreflight
     return { required_checks: nil, local_checks: nil } if text.nil?
 
     text = text.dup.force_encoding(Encoding::UTF_8)
-    raise RunError, "#{BASELINE_PATH} が UTF-8 として読めません" unless text.valid_encoding?
+    raise BaselineError, "#{BASELINE_PATH} が UTF-8 として読めません" unless text.valid_encoding?
 
     data = begin
       JSON.parse(text, object_class: BaselineStrictHash)
     rescue JSON::ParserError
-      raise RunError, "#{BASELINE_PATH} が JSON として読めません"
+      raise BaselineError, "#{BASELINE_PATH} が JSON として読めません"
     rescue BaselineDuplicateKeyError
-      raise RunError, "#{BASELINE_PATH} に重なった key があります"
+      raise BaselineError, "#{BASELINE_PATH} に重なった key があります"
     end
-    raise RunError, "#{BASELINE_PATH} の top-level が object ではありません" unless data.is_a?(Hash)
-    raise RunError, "#{BASELINE_PATH} に知らない key があります" unless (data.keys - BASELINE_KEYS).empty?
+    raise BaselineError, "#{BASELINE_PATH} の top-level が object ではありません" unless data.is_a?(Hash)
+    raise BaselineError, "#{BASELINE_PATH} に知らない key があります" unless (data.keys - BASELINE_KEYS).empty?
 
     if data.key?("skip")
       skip = data["skip"]
       unless skip.is_a?(Array) && !skip.empty? && skip.all? { |item| BASELINE_SKIPPABLE.include?(item) }
-        raise RunError, "#{BASELINE_PATH} の skip が外せる項目の空でない配列ではありません"
+        raise BaselineError, "#{BASELINE_PATH} の skip が外せる項目の空でない配列ではありません"
       end
-      raise RunError, "#{BASELINE_PATH} の skip に重なった値があります" if skip.uniq.size != skip.size
+      raise BaselineError, "#{BASELINE_PATH} の skip に重なった値があります" if skip.uniq.size != skip.size
     end
     local = data["local_checks"]
     unless !data.key?("local_checks") || (local.is_a?(Array) && !local.empty?)
-      raise RunError, "#{BASELINE_PATH} の local_checks が空でない配列ではありません"
+      raise BaselineError, "#{BASELINE_PATH} の local_checks が空でない配列ではありません"
     end
     return { required_checks: nil, local_checks: local } unless data.key?("required_checks")
 
     checks = data["required_checks"]
     unless checks.is_a?(Array) && !checks.empty? && checks.all? { |c| baseline_check_name?(c) }
-      raise RunError, "#{BASELINE_PATH} の required_checks が空でない check の名前の配列ではありません"
+      raise BaselineError, "#{BASELINE_PATH} の required_checks が空でない check の名前の配列ではありません"
     end
-    raise RunError, "#{BASELINE_PATH} の required_checks に重なった値があります" if checks.uniq.size != checks.size
+    raise BaselineError, "#{BASELINE_PATH} の required_checks に重なった値があります" if checks.uniq.size != checks.size
 
     { required_checks: checks, local_checks: local }
   end

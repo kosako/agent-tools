@@ -45,10 +45,8 @@ usage: personal-dependabot-pin-check <PR番号> [--repo owner/repo]
    (tag object の解決は 3 回まで。3 段の tag の先の commit は確かめ、4 段目の tag は `tag-not-commit`)。tag が無ければ `tag-not-found`、commit に解けなければ `tag-not-commit`、一致しなければ `pin-mismatch`。
    版は `v` を除いた数値の tuple で比べ、前に進まなければ `version-not-forward` (同じ版で sha だけが変わるものを含む)。
 3. CI: base の `.github/repo-baseline.json` の `required_checks` を必要な集合とします。file が無い・key が無いときは
-   `ci-undefined` で not ok です。同じ file に手元の検査 (`local_checks`) があれば、check の結果によらず
-   `local-checks-declared` で not ok とし、AI の review に進みます ([local-checks](local-checks.md)。#1061)。file は
-   `personal-repo-baseline` と同じ規則で読み ([repo-baseline](repo-baseline.md) の「repo の設定 file」。UTF-8 の JSON の
-   object で、key は `skip`・`required_checks`・`local_checks` だけ、重なった key と値は不正、書いた
+   `ci-undefined` で not ok です。file は `personal-repo-baseline` と同じ規則で読み ([repo-baseline](repo-baseline.md) の
+   「repo の設定 file」。UTF-8 の JSON の object で、key は `skip`・`required_checks`・`local_checks` だけ、重なった key と値は不正、書いた
    key の値は空でない配列、64 KiB まで、base64 と size を厳密に読む)、外れたら判定できない (exit 2) で止めます。空の
    `required_checks` もこの不正に当たり、成功にも `ci-undefined` にもしません。2 つの script は code を共有しないので、同じ
    本文の組を両方に当てる test で一致を固定しています (#573)。check の名前は出力に載せるので、さらに決まった文字だけに

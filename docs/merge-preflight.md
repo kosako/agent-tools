@@ -94,11 +94,16 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
    `personal-local-checks verify` を、base の branch の先端と head に固定して起動し、`success` のときだけ通します。label は
    `local-checks:` の行に出します。`required_checks` もあれば両方を求め、`local_checks` だけなら `ci-undefined` にしません。
    script が無い・exit 2・出力の形が外れるときは判定できない (exit 2) とします。
-   - PR が宣言を変えるときは、`local-checks-declaration: changed` で not ok です。人が merge します。変えたかは、head と、
-     head と base の branch の先端の merge-base とで `local_checks` の値を比べて決めます。base の branch だけが変えたものと、空白や
-     key の順の違いは数えません。base の branch の先端に宣言があり、PR が file を消すか別の名前に移すときも、変更とします。
-   - 比べるために、宣言の無い repo でも、merge-base と head の file を読みます。PR が file を不正な形に変えたときは、
-     判定できない (exit 2) とします。merge すると、後の PR がすべて判定できなくなるためです。
+   - merge すると base の branch の先端の `local_checks` が変わる PR は、`local-checks-declaration: changed` で not ok です。人が
+     merge します。変わるかは、head の値が、base の branch の先端か merge-base の値と同じかで決めます。base の branch だけが
+     変えたものと、空白や key の順の違いは数えません。先端に宣言があり、PR が file を消すか別の名前に移すときも、変更とします。
+   - base の branch が別の file をこの場所に移したときは、`local-checks-declaration: moved-on-base` で not ok です。PR が移す前の
+     file に加えた変更が、merge でこの場所に入ることがあるためです。merge-base に file が無いときだけ、compare が返す file の
+     一覧で見ます。一覧に載るのは 300 件までで、載っていないときも not ok とします。
+   - 比べるために、宣言の無い repo でも head の file を読みます。PR が file を不正な形に変えたときは、判定できない (exit 2) と
+     します。merge すると、後の PR がすべて判定できなくなるためです。
+   - `personal-local-checks` は github.com だけを読みます。宣言のある repo の PR を別の host から読んでいたら (`GH_HOST` など)、
+     判定できない (exit 2) とします。
 7. merge state: 最後に読んだ `pulls/<n>` の `mergeable_state` が `clean`。`unknown` は GitHub がまだ計算していない状態
    なので判定できない (exit 2。数秒おいてやり直す)。ほかの値 (`blocked`・`behind`・`dirty`・`draft`・`unstable`・
    `has_hooks`) は not ok で、表に無い値は `other` と出します。
@@ -149,7 +154,7 @@ gh pr edit "$pr" --repo "$repo" --add-label merge-hold
   誰が review を実行したかという出所は保証しません。出所は `personal-review-request` の routing と、別の AI に
   review させる手順で守ります。同じ資格情報を持つ agent は preflight を通らずにも merge できるため、
   強制するには実行環境で資格情報を分離する必要があります。
-- API の呼び出しは 1 回の実行で 80 回までです (隣の script の分は数えません)。
+- API の呼び出しは 1 回の実行で 84 回までです (隣の script の分は数えません)。
 
 ## test
 

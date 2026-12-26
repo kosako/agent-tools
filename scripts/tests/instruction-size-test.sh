@@ -8,7 +8,7 @@ set -eu
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 source_md="$script_dir/../../shared/instructions/personal-operating-rules.md"
 
-RECORDED_BYTES=32829
+RECORDED_BYTES=32904
 
 # $1 の file の大きさが RECORDED_BYTES と違えば、差と直し方を stderr に出して 1 を返す。
 check_size() {
