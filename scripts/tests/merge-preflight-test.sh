@@ -743,6 +743,8 @@ changing = {
   "adds the first file" => { tip: nil, head: L_ONLY },
   "adds the first declaration from an older base" => { tip: R_ONLY, mb: R_ONLY, head: R_AND_L },
   "adds a declaration to a file that the base has changed" => { tip: "#{R_ONLY} ", mb: R_ONLY, head: R_AND_L },
+  # merge-base が 2 つあると、compare が返す 1 つと head が同じでも、PR が宣言を戻していることがある。
+  "has a declaration that one of the merge-bases has" => { tip: R_ONLY, mb: R_AND_L, head: R_AND_L },
   "adds the key in an escaped form" => { tip: R_ONLY, head: R_AND_L.sub("local_checks", 'loc\\u0061l\\u005Fchecks') },
 }
 # 標準の JSON に無い書き方も、この Ruby の JSON が key として読むなら止める。読めないなら、判定できない。
@@ -758,7 +760,7 @@ each_case(changing) { |setup, m| local_map.call(m, **setup) }.each do |name, _se
         s == 1 && o.scan(/^local-checks-declaration: \S+/) == ["local-checks-declaration: changed"] && !o.include?("merge-preflight: ok")
 end
 
-# 宣言の無い repo では、head が先端を含むことを求めない。PR が file に触れていなければ、file が不正でも判定する。
+# 宣言の無い repo では、head が先端を含むことを求めない。
 broken = '{"required_checks":[]}'
 big = JSON.generate("required_checks" => ["x" * (70 * 1024)])
 keeping = {
@@ -772,13 +774,7 @@ keeping = {
   "makes the file executable" => { tip: R_ONLY, head: executable(R_ONLY) },
   "adds the file that the base has added" => { tip: R_ONLY, mb: nil, head: R_ONLY },
   "is older than the file" => { tip: R_ONLY, mb: nil, head: nil },
-  "is older than the end of the local checks" => { tip: R_ONLY, mb: R_AND_L, head: R_AND_L },
   "repairs the file" => { tip: R_ONLY, mb: broken, head: "#{R_ONLY} " },
-  "is older than the repair of the file" => { tip: R_ONLY, mb: broken, head: broken },
-  "is older than the cut of a big file" => { tip: R_ONLY, mb: big, head: big },
-  "is older than the replacement of a symlink" => { tip: R_ONLY, mb: symlink("a.json", R_ONLY), head: symlink("a.json", L_ONLY) },
-  "is older than the replacement of a submodule" => { tip: R_ONLY, mb: SUBMODULE, head: SUBMODULE },
-  "is older than the replacement of a directory" => { tip: R_ONLY, mb: DIRECTORY, head: DIRECTORY },
 }
 each_case(keeping) { |setup, m| local_map.call(m, **setup) }.each do |name, _setup, (o, e, s, *)|
   check "a PR that #{name} passes in a repo without a declaration (#{s}: #{o}#{e})", s == 0 && !o.include?("local-checks")
@@ -786,6 +782,7 @@ end
 
 # 判定できないとき (M12・M13)。required_checks が成功していても、省いて通さない。
 failed = { "status" => 1 }
+root_dir = ->(m, sha) { m["exact"][tree_path(sha)]["body"]["tree"].find { |e| e["path"] == ".github" } }
 unreadable = {
   "a declaration that verify refuses" => ->(m) { local_map.call(m, tip: '{"required_checks":["self-tests (3.4)"],"local_checks":["x"]}', statuses: []) },
   "a head that breaks the file" => ->(m) { local_map.call(m, tip: R_ONLY, head: "{") },
@@ -793,6 +790,9 @@ unreadable = {
   "a head that turns the file into a symlink to a file named like its text" => ->(m) { local_map.call(m, tip: R_ONLY, head: symlink(R_ONLY, R_ONLY)) },
   "a head that turns a symlink into a file with its target" => ->(m) { local_map.call(m, tip: R_ONLY, mb: symlink("a.json", R_ONLY), head: "a.json") },
   "a head that turns the file into a directory" => ->(m) { local_map.call(m, tip: R_ONLY, head: DIRECTORY) },
+  "a head that turns the file into a submodule" => ->(m) { local_map.call(m, tip: R_ONLY, head: SUBMODULE) },
+  "a head with a file over the limit" => ->(m) { local_map.call(m, tip: R_ONLY, head: big) },
+  "a head that is older than the repair of the file" => ->(m) { local_map.call(m, tip: R_ONLY, mb: broken, head: broken) },
   "a declared base whose file is a symlink" => ->(m) { local_map.call(m, tip: symlink("a.json", L_ONLY), statuses: [["pending", L_ONLY], ["success", L_ONLY]]) },
   "a base whose file is a symlink" => ->(m) { local_map.call(m, tip: symlink("a.json", R_ONLY)) },
   "a base whose file is a directory" => ->(m) { local_map.call(m, tip: DIRECTORY, head: R_ONLY) },
@@ -803,12 +803,15 @@ unreadable = {
   "contents with another OID" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][baseline_path(HEAD)] = file_body(R_ONLY) },
   "a failure to read the head's tree" => ->(m) { local_map.call(m, tip: R_AND_L); m["exact"][tree_path(HEAD)] = failed },
   "a failure to read the head's file" => ->(m) { local_map.call(m, tip: R_ONLY, head: "#{R_ONLY} "); m["exact"][baseline_path(HEAD)] = failed },
-  "a failure to read the merge-base's tree" => ->(m) { local_map.call(m, tip: R_ONLY, mb: R_ONLY, head: "#{R_ONLY} "); m["exact"][tree_path(MB)] = failed },
   "a tree that is cut short" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][tree_path(github_dir_oid(HEAD))]["body"].merge!("truncated" => true, "tree" => []) },
   "a tree without the mark of a cut" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(TIP)]["body"].delete("truncated") },
   "a tree whose item has no mode" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(github_dir_oid(TIP))]["body"]["tree"].last.delete("mode") },
   # 項目を見つけられないだけなら「file が無い」と読めてしまう。
   "a head's tree whose item has no path" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][tree_path(github_dir_oid(HEAD))]["body"]["tree"].last.delete("path") },
+  # 「directory でない」「file でない」と読めば、宣言が無いことになってしまう。
+  "a head's directory of an unknown type" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["type"] = "unknown" },
+  "a head's directory whose type does not fit the mode" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["type"] = "blob" },
+  "a head's directory of an unknown mode" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["mode"] = "040755" },
   "a tree that is not a list" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(TIP)]["body"]["tree"] = {} },
 }
 unreadable["an escape that is not read"] = ->(m) { local_map.call(m, tip: R_ONLY, head: odd) } unless odd_is_read
@@ -816,7 +819,7 @@ each_case(unreadable) { |change, m| change.call(m) }.each do |name, _change, (o,
   check "#{name} cannot be judged (#{s}: #{o}#{e})", s == 2 && o.empty?
   no_canary(name, o, e)
 end
-# API の上限 (88 回)。宣言を足す前の上限 (80 回) で判定できた 70 件の check は、設定 file を最も多く読むときも判定できる。
+# API の上限 (86 回)。宣言を足す前の上限 (80 回) で判定できた 70 件の check は、設定 file を最も多く読むときも判定できる。
 many = lambda do |m, count|
   names = Array.new(count) { |i| "check-#{i}" }
   text = JSON.generate("required_checks" => names)
@@ -824,8 +827,8 @@ many = lambda do |m, count|
   names.each { |name| m["exact"][ci_path.call(name)] = ok_body("total_count" => 1, "check_runs" => [{ "name" => name, "status" => "completed", "conclusion" => "success" }]) }
 end
 fits, over = each_case("70 checks" => 70, "72 checks" => 72) { |count, m| many.call(m, count) }.map(&:last)
-check "seventy checks fit in the limit (#{fits[2]}: #{fits[1]} #{fits[3].size})", fits[2] == 0 && fits[3].size == 87
-check "more calls than the limit cannot be judged (#{over[2]} #{over[3].size})", over[2] == 2 && over[0].empty? && over[3].size == 88
+check "seventy checks fit in the limit (#{fits[2]}: #{fits[1]} #{fits[3].size})", fits[2] == 0 && fits[3].size == 85
+check "more calls than the limit cannot be judged (#{over[2]} #{over[3].size})", over[2] == 2 && over[0].empty? && over[3].size == 86
 # personal-local-checks の出力と exit の組が決まった形でなければ判定できない。
 stubbed = File.join(tmp, "stubbed")
 FileUtils.cp_r(deploy, stubbed)

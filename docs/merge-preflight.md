@@ -99,10 +99,11 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
      通す理由」にあります。
    - 先端を含む head では、設定 file の Git の項目 (mode と OID) が先端と同じときだけ通します。違えば
      `local-checks-declaration: changed` で not ok です。人が merge します。変えたのが書式や `required_checks` だけでも同じです。
-   - 宣言の無い repo では、先端を含むことは求めません。PR が設定 file に触れていて、head の file に `local_checks` があれば、
-     `changed` で not ok です。触れていないとするのは、項目が先端か merge-base と同じときです。
-   - 宣言の無い repo で、PR が設定 file を不正な形や symlink に変えたときは、判定できない (exit 2) とします。merge すると、後の PR が
-     すべて判定できなくなるためです。
+   - 宣言の無い repo では、先端を含むことは求めません。設定 file の項目が先端と違い、head の file に `local_checks` があれば、
+     `changed` で not ok です。PR が足した宣言なら人が merge します。base の branch で外した宣言が古い PR に残っているだけなら、
+     base の branch を取り込めば通ります。
+   - 宣言の無い repo で、設定 file の項目が先端と違い、head の file が不正な形や symlink なら、判定できない (exit 2) とします。
+     merge すると、後の PR がすべて判定できなくなることがあるためです。
    - 先端の設定 file が通常の file でないときも、判定できない (exit 2) とします。symlink では、参照先を変える PR を見落とすためです。
      GitHub の contents API は symlink でも `type` を `file` と返すので、種類は `git/trees` の mode で見ます。
    - `personal-local-checks` は github.com だけを読みます。宣言のある repo の PR を別の host から読んでいたら (`GH_HOST` など)、
@@ -177,7 +178,7 @@ gh pr edit "$pr" --repo "$repo" --add-label merge-hold
   誰が review を実行したかという出所は保証しません。出所は `personal-review-request` の routing と、別の AI に
   review させる手順で守ります。同じ資格情報を持つ agent は preflight を通らずにも merge できるため、
   強制するには実行環境で資格情報を分離する必要があります。
-- API の呼び出しは 1 回の実行で 88 回までです (隣の script の分は数えません)。
+- API の呼び出しは 1 回の実行で 86 回までです (隣の script の分は数えません)。
 
 ## test
 

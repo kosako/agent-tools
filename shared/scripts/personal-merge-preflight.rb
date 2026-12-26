@@ -39,7 +39,7 @@
 # 出力: 条件ごとの label の行 (stdout)。merge してよいときは、最後の 2 行が `head: <full の OID>` と
 # `merge-preflight: ok`。merge の `--match-head-commit` には、この head を渡す。
 # 依存: gh (認証済み)。読み取りは REST の GET だけ (user、repos/<r>、pulls/<n>、issues/<n>/comments、git/ref/heads/<ref>、
-# compare、git/trees、contents、commits/<sha>/check-runs)。API の呼び出しは 1 回の実行で 88 回まで (隣の script の分は数えない)。
+# compare、git/trees、contents、commits/<sha>/check-runs)。API の呼び出しは 1 回の実行で 86 回まで (隣の script の分は数えない)。
 # exit: 0 = merge してよい / 1 = 条件を満たさない (理由は stdout の label。merge しない) / 2 = usage・gh の失敗・判定できない
 # (応答の形が外れる、検査の途中で PR が動いた、mergeable_state が unknown、隣の script が無いか判定できない)。
 
@@ -72,7 +72,7 @@ module MergePreflight
   # 出力にそのまま載せてよい base の branch の名前 (外れる名前も受け付けるが、出力では名前を出さない。URL には
   # percent-encode して埋める)。
   SAFE_BRANCH_RE = %r{\A[A-Za-z0-9_][A-Za-z0-9_./-]{0,99}\z}.freeze
-  MAX_API_CALLS = 88
+  MAX_API_CALLS = 86
   PER_PAGE = 100
   MAX_COMMENT_BODY = 1024 * 1024
 
@@ -126,6 +126,8 @@ module MergePreflight
   BASELINE_MAX = 64 * 1024
   # Git の tree の項目のうち、通常の file の mode。
   REGULAR_MODES = %w[100644 100755].freeze
+  # tree の項目の mode と type の組。ほかの組は、GitHub の応答として受け付けない。
+  TREE_KINDS = { "100644" => "blob", "100755" => "blob", "120000" => "blob", "040000" => "tree", "160000" => "commit" }.freeze
   BASELINE_KEYS = %w[skip required_checks local_checks].freeze
   BASELINE_SKIPPABLE = %w[dependabot_yml].freeze
   # 出力にそのまま載せてよい check の名前 (personal-dependabot-pin-check と同じ形)。外れる名前も、baseline が受け付けるなら
@@ -149,11 +151,10 @@ module MergePreflight
 
   # GitHub の API を gh で読む (GET だけ)。回数に上限を置く。stderr は gh の固定の文言だけを見て 404 を分ける。
   class GitHubApi
-    attr_reader :calls, :merge_bases
+    attr_reader :calls
 
     def initialize
       @calls = 0
-      @merge_bases = {}
     end
 
     def get(path, allow_404: false)
@@ -521,18 +522,15 @@ module MergePreflight
     body.sub(/\A\u{FEFF}/, "").split(/\r?\n/, -1)
   end
 
-  # base と head の merge-base の OID。base を読めない (404) なら nil。OID どうしの結果は変わらないので、1 度だけ読む。
+  # base と head の merge-base の OID。base を読めない (404) なら nil。
   def merge_base(api, base_path, base, head)
-    known = api.merge_bases[[base, head]]
-    return known unless known.nil?
-
     obj = api.get("#{base_path}/compare/#{base}...#{head}?per_page=1", allow_404: true)
     return nil if obj.nil?
 
     commit = obj.is_a?(Hash) ? obj["merge_base_commit"] : nil
     raise RunError, "compare の応答の形が外れます" unless commit.is_a?(Hash) && commit["sha"].is_a?(String) && commit["sha"].match?(SHA_RE)
 
-    api.merge_bases[[base, head]] = commit["sha"]
+    commit["sha"]
   end
 
   # base の branch の今の先端の required_checks を、head の check-runs で確かめて report に足す。
@@ -571,21 +569,24 @@ module MergePreflight
   # 比べるだけで宣言が変わるかが分かる。含まない head では、file を見比べても merge の結果は分からない。Git は行ごとに混ぜ、
   # 移した file を追うので、両側が同じ file でも結果が変わることがある (docs/merge-preflight.md)。
   #
-  # 先端に宣言が無ければ、先端を含むことは求めず、PR が file に触れて宣言を足していないかだけを見る。
+  # 先端に宣言が無ければ、先端を含むことは求めず、head の file に宣言が無いことを求める。head が merge-base と同じでも通さない。
+  # merge-base が複数あるときは、同じでも PR が宣言を戻していることがある。
   def declaration_problem(api, base_path, entry, declared, tip, head_sha)
-    base = merge_base(api, base_path, tip, head_sha)
-    raise RunError, "base の branch の先端と head の merge-base を読めません" if base.nil?
-    return "behind-base (head が base の branch の先端を含まない。取り込んでから、手元の検査と review をやり直す)" if declared && base != tip
+    if declared
+      base = merge_base(api, base_path, tip, head_sha)
+      raise RunError, "base の branch の先端と head の merge-base を読めません" if base.nil?
+      return "behind-base (head が base の branch の先端を含まない。取り込んでから、手元の検査と review をやり直す)" if base != tip
+    end
 
     head_entry = baseline_entry(api, base_path, head_sha)
     return nil if head_entry == entry
     return "changed (宣言のある #{BASELINE_PATH} を PR が変えている。人が merge する)" if declared
-    return nil if head_entry == baseline_entry(api, base_path, base)
 
-    # PR が file を不正な形に変えたら判定できない (merge すると、後の PR がすべて判定できなくなる)。
+    # head の file が不正なら判定できない (merge すると、後の PR がすべて判定できなくなることがある)。
     return nil if parse_baseline(baseline_text(api, base_path, head_sha, head_entry))[:local_checks].nil?
 
-    "changed (PR が #{BASELINE_PATH} に local_checks を足している。人が merge する)"
+    "changed (head の #{BASELINE_PATH} に、base の branch に無い local_checks がある。PR が足したなら人が merge する。" \
+      "base の branch で外したものなら、取り込んでやり直す)"
   end
 
   # personal-local-checks verify を起動し、label を返す。出力の全体と exit が決まった組でなければ判定できない。
@@ -618,7 +619,10 @@ module MergePreflight
       raise RunError, "git/trees の応答の形が外れます"
     end
 
-    entries.find { |e| e["path"] == name }
+    entry = entries.find { |e| e["path"] == name }
+    return entry if entry.nil? || TREE_KINDS[entry["mode"]] == entry["type"]
+
+    raise RunError, "git/trees の応答の mode と type の組が外れます"
   end
 
   # sha の commit の BASELINE_PATH の本文。file が無ければ (entry が nil) nil。通常の file でなければ BaselineError。

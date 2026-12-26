@@ -15,7 +15,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:80afef1417d57db747e19359427052a00a27ace73b7d6c2f615eb8c18edc8024
+  approved_build_id: sha256:88be4cbe7c1739c798186310869dd3418b05a629e67a3c0c11c8c0413fd89d0e
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-merge-preflight.rb
@@ -32,10 +32,11 @@ summary: >-
   review の base OID と head の merge-base が base の branch の今の先端と head の merge-base と同じ / required_checks が
   head ですべて completed かつ success (file か key が無いと not ok、不正は exit 2)。同じ file に local_checks があれば手元の検査の
   結果も success (両方あれば両方。local_checks だけなら required_checks は無くてよい)。local_checks のある repo では、
-  head が base の先端を含まない PR と、この file を変える PR は not ok。local_checks を足す PR も not ok (symlink は exit 2) / 最後の pulls/<n> の
+  head が base の先端を含まない PR と、この file を変える PR は not ok。local_checks の無い repo では、head の file に
+  local_checks があれば not ok (base の file と違っていて不正か symlink なら exit 2) / 最後の pulls/<n> の
   mergeable_state が clean。最初と最後に pulls/<n> と base の先端を読み、動いていれば判定できない。branch と check の名前は
   規則のまま受け付け (check-runs の要素の名前が欠けた・違うときは exit 2)、規則の形の外の名前は出力に出さない。出力は
   閉じた label・OID・コメントの id・規則の形に合う名前だけで、コメントの本文と gh の stderr は出さない。--repo は必須。
-  API は 1 回の実行で 88 回まで。exit 0 = merge してよい (最後の 2 行が head: <OID> と merge-preflight: ok) / 1 = 条件を
+  API は 1 回の実行で 86 回まで。exit 0 = merge してよい (最後の 2 行が head: <OID> と merge-preflight: ok) / 1 = 条件を
   満たさない / 2 = usage・gh の失敗・判定できない (mergeable_state が unknown、隣の script が無い、を含む)。
   (docs/merge-preflight.md)
