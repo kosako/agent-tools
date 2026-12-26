@@ -90,10 +90,33 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
    同じ入力の組を当てる test で一致を固定しています。check の名前は baseline が受け付けるものをそのまま確かめます
    (日本語の名前なども。規則を狭めない)。`check-runs` の問い合わせは名前の完全一致なので、要素の名前が欠けている・違う
    ときは、黙って除かずに判定できない (exit 2) とします (#665 の review)。
-6. merge state: 最後に読んだ `pulls/<n>` の `mergeable_state` が `clean`。`unknown` は GitHub がまだ計算していない状態
+6. 手元の検査 (#1061。[local-checks](local-checks.md)): 5 と同じ file に `local_checks` があれば、同じ directory の
+   `personal-local-checks verify` を、base の branch の先端と head に固定して起動し、`success` のときだけ通します。label は
+   `local-checks:` の行に出します。`required_checks` もあれば両方を求め、`local_checks` だけなら `ci-undefined` にしません。
+   script が無い・exit 2・出力の形が外れるときは判定できない (exit 2) とします。
+   - 宣言のある repo では、head が base の branch の先端を含むことを求めます。含まなければ `local-checks-declaration: behind-base` で
+     not ok です。base の branch を取り込んで、手元の検査と review をやり直します。理由は下の「宣言のある repo で先端を含む head だけを
+     通す理由」にあります。
+   - 先端を含む head では、設定 file の Git の項目 (mode と OID) が先端と同じときだけ通します。違えば
+     `local-checks-declaration: changed` で not ok です。人が merge します。変えたのが書式や `required_checks` だけでも同じです。
+   - 宣言の無い repo では、先端を含むことは求めません。設定 file の項目が先端と違い、head の file に `local_checks` があれば、
+     `changed` で not ok です。PR が足した宣言なら人が merge します。base の branch で外した宣言が古い PR に残っているだけなら、
+     base の branch を取り込めば通ります。
+   - 宣言の無い repo で、設定 file の項目が先端と違い、head の file が不正な形や symlink なら、判定できない (exit 2) とします。
+     merge すると、後の PR がすべて判定できなくなることがあるためです。
+   - 先端の設定 file が通常の file でないときも、判定できない (exit 2) とします。symlink では、参照先を変える PR を見落とすためです。
+     GitHub の contents API は symlink でも `type` を `file` と返すので、種類は `git/trees` の mode で見ます。
+   - `git/trees` の一覧は、項目から tree の OID を計算し、`git/commits` と親の tree で読んだ OID と照合します。合わなければ、
+     判定できない (exit 2) とします。一覧の欠けや名前の違いを、設定 file が無いと読まないためです。設定 file の本文も、計算した
+     OID を tree の項目と照合し、`personal-local-checks` にも同じ OID を渡します。
+   - UTF-8 として読めない名前の項目が、repo のいちばん上か `.github` の直下にあると、設定 file と関係が無くても OID が合わず、
+     判定できない (exit 2) とします。JSON の応答からは、元の名前の byte に戻せないためです。
+   - `personal-local-checks` は github.com だけを読みます。宣言のある repo の PR を別の host から読んでいたら (`GH_HOST` など)、
+     判定できない (exit 2) とします。
+7. merge state: 最後に読んだ `pulls/<n>` の `mergeable_state` が `clean`。`unknown` は GitHub がまだ計算していない状態
    なので判定できない (exit 2。数秒おいてやり直す)。ほかの値 (`blocked`・`behind`・`dirty`・`draft`・`unstable`・
    `has_hooks`) は not ok で、表に無い値は `other` と出します。
-7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の
+8. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の
    有無などが変わっていれば判定できない (exit 2。やり直す)。
 
 PR の `base.sha` (GitHub の API の `baseRefOid` も同じ) は、PR を作ったときか最後に更新したときの base で、今の base の
@@ -101,6 +124,26 @@ branch の先端より古いことがあります。そのため 4 と 5 は、b
 使います。routing preflight には、`pulls/<n>` の値をそのまま渡します (preflight も同じ値と照合するため)。branch の名前は
 git の規則のまま受け付け (空・制御文字・不正な UTF-8 だけを判定できないとする)、URL には `/` で分けた部分ごとに
 percent-encode して埋めます。
+
+## 宣言のある repo で先端を含む head だけを通す理由
+
+守るのは、agent の merge で、base の branch の先端にある手元の検査の宣言が変わらないことです (#1061)。
+
+head が先端を含んでいれば、merge の結果は head の tree と同じです。設定 file の項目を先端と比べるだけで、宣言が変わるかが分かります。
+手元の検査も head で走らせているので、検査した内容がそのまま base の branch に入ります。
+
+含まない head では、先端・head・merge-base の file を見比べても、merge の結果は分かりません。Git は離れた行の変更を混ぜ、名前の変わった
+file を追って変更を当てます。無作為に作った履歴を Git で merge すると、競合しなかった 644 件のうち 20 件で、両側の file が同じなのに
+結果が違いました (2026-12-26 に実測)。GitHub が PR に付ける `merge_commit_sha` は、base の branch が進んだ後も古い先端の結果のことが
+あるので使いません。
+
+次の 2 つは見つけません。
+
+- 宣言の無い repo で、先端の file にも PR の file にも宣言が無いのに、merge で初めて宣言が現れる組み合わせ。base の branch が別の file を
+  設定 file の場所へ移し、PR が移す前の file に宣言を足していた場合などです。先端を含むことを求めれば見つかりますが、宣言の無い repo に
+  その手間をかけないと決めています。
+- この script が終わってから merge するまでの間に、base の branch が進んだ場合。merge は head だけを固定するので、終わったらすぐに merge
+  します。
 
 ## 人の確認を待つ PR の label
 
@@ -140,7 +183,7 @@ gh pr edit "$pr" --repo "$repo" --add-label merge-hold
   誰が review を実行したかという出所は保証しません。出所は `personal-review-request` の routing と、別の AI に
   review させる手順で守ります。同じ資格情報を持つ agent は preflight を通らずにも merge できるため、
   強制するには実行環境で資格情報を分離する必要があります。
-- API の呼び出しは 1 回の実行で 80 回までです (隣の script の分は数えません)。
+- API の呼び出しは 1 回の実行で 88 回までです (隣の script の分は数えません)。
 
 ## test
 

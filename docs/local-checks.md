@@ -6,8 +6,21 @@ CI を走らせられない private の repo で、宣言した検査を手元�
 対象は、Xcode の build のように、Linux の container で動く `personal-ci-runner` では走らない検査です。GitHub の macOS の runner は、
 private の repo では有料の枠を使います。
 
-今の `personal-merge-preflight` は、下の宣言を知らない key として止めます。結果を merge の条件に使う変更は、#1061 の 2 本目の PR で
-入れます。それまでは、宣言を置かないでください。
+宣言のある repo では、[`personal-merge-preflight`](merge-preflight.md) が、この結果を merge の条件に使います。
+
+## 流れ
+
+1. 宣言を `.github/repo-baseline.json` に書く PR を出します。宣言を足す PR と、宣言のある repo でこの file を変える PR は、人が
+   merge します。何を手元で走らせれば merge してよいかを、agent が自分で決めないためです。
+2. 宣言が base branch に入った後は、PR ごとに、base branch の先端を取り込んでから、head を checkout した作業ツリーで `run` を
+   走らせます。head に commit を足したときと、base branch が進んだときは、取り込みからやり直します。
+3. `personal-merge-preflight` が `verify` を呼びます。`required_checks` もある repo では、両方が success のときだけ通ります。先端を
+   含まない head は通しません ([理由](merge-preflight.md#宣言のある-repo-で先端を含む-head-だけを通す理由))。
+
+public の repo では使えません。宣言があると、`required_checks` が成功していても通らないので、公開に切り替える前に、宣言を
+消して `required_checks` に移します。
+
+Dependabot の PR では `run` が走らないので、人が merge します。
 
 ## 強度ラベル (偽らない)
 
@@ -40,13 +53,13 @@ base branch の先端にある `.github/repo-baseline.json` の `local_checks` �
 | `max_footprint_mb` | memory の上限 (MiB)。1〜1048576 の整数で、既定は 4096 |
 
 検査は 1〜20 件です。知らない key、key の重なり、`null`、小数の上限は不正で、どちらの subcommand も exit 2 で止まります。
-command が作る file は、`.gitignore` に入れておきます (下の 5 で止まるため)。
+command が作る file は、`.gitignore` に入れておきます (`run` の 5 で止まるため)。
 
 ## 使い方
 
 ```text
 usage: personal-local-checks run <PR番号> --repo owner/repo
-       personal-local-checks verify --repo owner/repo --base-oid <40 桁> --head-oid <40 桁>
+       personal-local-checks verify --repo owner/repo --base-oid <40 桁> --head-oid <40 桁> [--file-oid <40 桁>]
 ```
 
 ### run (検査を走らせる)
@@ -89,6 +102,9 @@ stdout には決まった形の行だけを出し、検査の出力は stderr �
 
 宣言が不正、gh の失敗、応答の形の外れ、知らない state、status の並びの乱れ、status が 1,000 件を超えて読み切れないときは、
 判定できない (exit 2) とします。
+
+`--file-oid` には、設定 file の blob の OID を渡します。読んだ本文から計算した OID と違えば、判定できない (exit 2) とします。
+`personal-merge-preflight` は、自分で確かめた設定 file の OID を必ず渡します。別の本文の宣言で判定しないためです。
 
 ## 結果の形
 

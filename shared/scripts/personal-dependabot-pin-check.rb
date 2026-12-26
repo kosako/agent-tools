@@ -75,7 +75,7 @@ module DependabotPinCheck
   # base の repo-baseline.json は personal-repo-baseline と同じ規則で読む (#573。script は 1 file ずつ配備されるので
   # code は共有せず、同じ fixture を両方に当てる test で一致を固定する)。外れたら RunError (判定できない)。
   BASELINE_MAX = 64 * 1024
-  BASELINE_KEYS = %w[skip required_checks].freeze
+  BASELINE_KEYS = %w[skip required_checks local_checks].freeze
   BASELINE_SKIPPABLE = %w[dependabot_yml].freeze
   class BaselineDuplicateKeyError < StandardError; end
   # 同じ key が重なったら、後の値で前の値を消さずに不正にする (JSON.parse は既定で後の値を残す)。
@@ -538,9 +538,10 @@ module DependabotPinCheck
     text
   end
 
-  # 本文 (JSON の text) から required_checks を返す (key が無ければ nil)。key は skip と required_checks だけで、書くなら
-  # 空でない配列 (null も不正)。skip は外せる項目だけ、check の名前は空白だけでない文字列で制御文字を含まない。値の
-  # 重なりも不正。理由に中身は出さない。
+  # 本文 (JSON の text) から required_checks を返す (key が無ければ nil)。key は skip・required_checks・local_checks だけで、
+  # 書くなら空でない配列 (null も不正)。local_checks (手元の検査。#1061) は空でない配列かだけを見る (結果は、merge 前に
+  # personal-merge-preflight が見る)。skip は外せる項目だけ、check の名前は空白だけでない文字列で制御文字を含まない。この
+  # 2 つは値の重なりも不正。理由に中身は出さない。
   def parse_baseline(text)
     text = text.dup.force_encoding(Encoding::UTF_8)
     raise RunError, "#{BASELINE_PATH} が UTF-8 として読めません" unless text.valid_encoding?
@@ -561,6 +562,9 @@ module DependabotPinCheck
         raise RunError, "#{BASELINE_PATH} の skip が外せる項目の空でない配列ではありません"
       end
       raise RunError, "#{BASELINE_PATH} の skip に重なった値があります" if skip.uniq.size != skip.size
+    end
+    unless !data.key?("local_checks") || (data["local_checks"].is_a?(Array) && !data["local_checks"].empty?)
+      raise RunError, "#{BASELINE_PATH} の local_checks が空でない配列ではありません"
     end
     return nil unless data.key?("required_checks")
 

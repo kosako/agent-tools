@@ -46,8 +46,9 @@ usage: personal-dependabot-pin-check <PR番号> [--repo owner/repo]
    版は `v` を除いた数値の tuple で比べ、前に進まなければ `version-not-forward` (同じ版で sha だけが変わるものを含む)。
 3. CI: base の `.github/repo-baseline.json` の `required_checks` を必要な集合とします。file が無い・key が無いときは
    `ci-undefined` で not ok です。file は `personal-repo-baseline` と同じ規則で読み ([repo-baseline](repo-baseline.md) の
-   「repo の設定 file」。UTF-8 の JSON の object で、key は `skip` と `required_checks` だけ、重なった key と値は不正、書いた
-   key の値は空でない配列、64 KiB まで、base64 と size を厳密に読む)、外れたら判定できない (exit 2) で止めます。空の
+   「repo の設定 file」。UTF-8 の JSON の object で、key は `skip`・`required_checks`・`local_checks` だけ、重なった key は不正、書いた
+   key の値は空でない配列、`skip` と `required_checks` は重なった値も不正、64 KiB まで、base64 と size を厳密に読む。`local_checks` の
+   中身は見ず、[local-checks](local-checks.md) の script が確かめる)、外れたら判定できない (exit 2) で止めます。空の
    `required_checks` もこの不正に当たり、成功にも `ci-undefined` にもしません。2 つの script は code を共有しないので、同じ
    本文の組を両方に当てる test で一致を固定しています (#573)。check の名前は出力に載せるので、さらに決まった文字だけに
    限ります (外れたら exit 2)。head の `check-runs` を check の名前ごとに page 単位で読み (1 page が

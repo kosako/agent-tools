@@ -15,7 +15,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:cc65e03f10e9a962a07c35899c7ea86c1c51bd6b8daef897d406549d9d2571f9
+  approved_build_id: sha256:6cbe945fae175238ce627b97065555a1e2a1955356b52326413cfee87759985e
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-dependabot-pin-check.rb

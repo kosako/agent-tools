@@ -170,10 +170,12 @@ default branch に入った時点で効きます。
   直さず、出力に外したことを出します。
 - `required_checks`: default branch の ruleset で必須にする check の名前の配列 (public の repo だけ。private では
   ruleset を確かめないので使いません)。
+- `local_checks`: 手元で走らせる検査の宣言です。`personal-merge-preflight` が、結果を merge の条件に使います
+  ([local-checks](local-checks.md)。#1061)。この script は空でない配列かだけを見て、ずれの判定には使いません。
 - 書く key は、空でない配列にします (`null` も不正。key を省くのとは区別する)。知らない key、型の外れ、外せない項目の
-  名前、空白だけの名前、制御文字、値や key の重なり、64 KiB を超える file、file でないもの (directory・symlink・
-  submodule)、壊れた base64、本文の byte 数と合わない `size` は不正で、その repo を「確かめられない」にします (設定
-  なしやずれ無しに倒さない)。理由に中身は出しません。
+  名前、空白だけの名前、制御文字、key の重なり、`skip` と `required_checks` の値の重なり、64 KiB を超える file、
+  file でないもの (directory・symlink・submodule)、壊れた base64、本文の byte 数と合わない `size` は不正で、
+  その repo を「確かめられない」にします (設定なしやずれ無しとは扱わない)。理由に中身は出しません。
 - 確かめる途中や `--apply` で止まった repo でも、repo の設定 file を読めていれば、外した項目の行を出します。
 
 ### 手元の設定 file

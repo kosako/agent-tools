@@ -102,6 +102,10 @@ texts = [
   '{"required_checks":["a","a"]}', '{"skip":["dependabot_yml"],"skip":["dependabot_yml"]}',
   '{"required_checks":["a"],"required_checks":["b"]}', "[]", '"x"', "null", "{", "",
   "{\"required_checks\":[\"\xff\"]}".b, "{\"required_checks\":[\"#{SURROGATE}\"]}", "{\"skip\":[\"#{SURROGATE}\"]}",
+  # local_checks (#1061)。空でない配列かだけを見て、中身の形は personal-local-checks に任せる。
+  '{"local_checks":[{"name":"a","command":["true"]}]}', '{"local_checks":["中身は見ない"],"required_checks":["a"]}',
+  '{"local_checks":[]}', '{"local_checks":null}', '{"local_checks":{}}', '{"local_checks":"a"}',
+  '{"local_checks":[1],"local_checks":[1]}', '{"local_checks":[{"name":"a","name":"b"}]}', '{"local_checks":[1],"required_checks":[]}',
 ]
 texts.each_with_index do |text, i|
   rb = outcome { RB.parse_repo_settings(text).required_checks }
@@ -250,6 +254,9 @@ expect_not_ok crlf "line-endings-unsupported"
 expect_not_ok annotated4 "tag-not-commit"
 expect_not_ok unknownstatus "not-modified (unknown)"
 expect_not_ok ciundef "ci-undefined"
+expect_not_ok cilocalonly "ci-undefined"
+# 手元の検査の宣言 (#1061) は受け付けるだけで、required_checks の判定は変えない (結果は merge 前の検査が見る)。
+run_check cilocal >/dev/null 2>&1 || fail "a declaration of local checks should not change the judgement"
 expect_not_ok ciskiponly "ci-undefined"
 expect_not_ok toolarge "file-too-large"
 
@@ -286,7 +293,7 @@ while IFS="$(printf "\t")" read -r sc reason; do
   [ "$rc" -eq 2 ] || fail "$sc: an invalid repo-baseline.json must be exit 2 (rc=$rc): $out"
   echo "$out" | grep -qF "$reason" || fail "$sc: the reason should include $reason: $out"
 done < "$fix/baseline-broken.tsv"
-[ "$(wc -l < "$fix/baseline-broken.tsv")" -eq 18 ] || fail "the broken repo-baseline.json table should have the 18 cases"
+[ "$(wc -l < "$fix/baseline-broken.tsv")" -eq 19 ] || fail "the broken repo-baseline.json table should have the 19 cases"
 
 # 判定できない -> exit 2: head が動いた / changed_files と数が合わない / file が多すぎる / gh の失敗 / usage
 set +e

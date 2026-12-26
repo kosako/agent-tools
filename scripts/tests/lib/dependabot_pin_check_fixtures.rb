@@ -305,9 +305,15 @@ FileUtils.rm(File.join(root, "ciundef", "contents/#{BASE_SHA}/.github/repo-basel
 s = Scenario.new(root, "ciskiponly")
 s.standard
 s.baseline_raw(BASE_SHA, content_json(JSON.generate("skip" => ["dependabot_yml"])))
+[["cilocal", { "required_checks" => CHECKS }], ["cilocalonly", {}]].each do |name, rest|
+  s = Scenario.new(root, name)
+  s.standard
+  s.baseline_raw(BASE_SHA, content_json(JSON.generate(rest.merge("local_checks" => [{ "name" => "a", "command" => ["true"] }]))))
+end
 body = JSON.generate("required_checks" => CHECKS)
 broken = [
   ["ciempty", content_json(JSON.generate("required_checks" => [])), "required_checks が空でない check の名前の配列ではありません"],
+  ["cioddname", content_json(JSON.generate("required_checks" => ["テスト"])), "required_checks の名前が規則の外です"],
   ["cibadjson", content_json("{"), "JSON として読めません"],
   ["ciunknownkey", content_json(JSON.generate("required_checks" => CHECKS, "extra" => 1)), "知らない key があります"],
   ["cidupkey", content_json(%({"required_checks":["x"],"required_checks":["self-tests (3.4)"]})), "重なった key があります"],

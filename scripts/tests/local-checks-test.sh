@@ -421,6 +421,16 @@ check "verify: a broken declaration", label.call(*pair) { |world| world.files[TI
 check "verify: a file whose size does not match", label.call(*pair) { |world|
   world.on_get = ->(path, _n) { path.include?("/contents/") ? content("{}").merge("size" => 3) : nil }
 }[0] == 2
+# --file-oid は、読んだ本文の blob の OID (git hash-object と同じ値) と照合する。
+file_oid = lambda do |oid|
+  w = world.call
+  pair.each { |state, description| w.add(state, description) }
+  oid ||= IO.popen(["git", "hash-object", "--stdin"], "r+") { |io| io.write(w.files[TIP]); io.close_write; io.read.strip }
+  verify_it(w, VERIFY.merge("--file-oid" => oid))
+end
+check "verify with the OID of the file", file_oid.call(nil)[0, 2] == [0, "local-checks: success\n"]
+code, out, err = file_oid.call("9" * 40)
+check "verify with the OID of another file cannot be judged", code == 2 && out.empty? && err.include?("--file-oid")
 
 exit(@failed.zero? ? 0 : 1)
 RUBY
@@ -471,8 +481,11 @@ cli run 12 --repo me/repo || fail "run through gh: $(cat "$tmp/out" "$tmp/err")"
 if grep -q CANARY "$tmp/out"; then fail "stdout must keep to the closed lines"; fi
 if grep -q "STDERR-CANARY\|TITLE-CANARY" "$tmp/err"; then fail "gh stderr or the title leaked"; fi
 cli verify --repo me/repo --base-oid $base --head-oid "$head" || fail "verify after a run: $(cat "$tmp/out" "$tmp/err")"
+rc=0
+cli verify --repo me/repo --base-oid $base --head-oid "$head" --file-oid $base || rc=$?
+[ "$rc" = 2 ] && [ ! -s "$tmp/out" ] || fail "verify with the OID of another file: exit $rc $(cat "$tmp/out" "$tmp/err")"
 for args in "" "run" "run x --repo me/repo" "run 0 --repo me/repo" "run 12" "run 12 --repo me" "run 12 --repo me/repo --repo me/repo" \
-  "run 12 --repo me/repo --base-oid $base" "verify --repo me/repo" "verify --repo me/repo --base-oid $base --head-oid abc" "verify 12 --repo me/repo" "check"; do
+  "run 12 --repo me/repo --base-oid $base" "run 12 --repo me/repo --file-oid $base" "verify --repo me/repo --base-oid $base --head-oid $base --file-oid abc" "verify --repo me/repo" "verify --repo me/repo --base-oid $base --head-oid abc" "verify 12 --repo me/repo" "check"; do
   : > "$tmp/log"
   rc=0
   # shellcheck disable=SC2086
