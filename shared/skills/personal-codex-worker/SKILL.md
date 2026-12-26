@@ -23,7 +23,7 @@ orchestrator が行います。
 - packet の更新は `personal-packet worker-update <issue> --stdin` の操作で行う。
   `branch`、`run-start`、`result`、`stop`、`round`、`review` 以外の更新口を作らない。
   毎回、置き場の検査と `expected_sha256` の照合を通す。失敗したら書かず、packet を読み直す。
-  書く予定だった内容は返却の draft に留める。入力の契約は `docs/agent-packets.md` を参照する。
+  書く予定だった内容は返却の draft に留める。入力の形は `LAUNCH.md` §4 の表に従う。
 - 組み合わせ: packet 規約は `docs/agent-packets.md` (worker 委譲との関係)、preflight は script
   asset `personal-codex-worker-preflight`、PR の review は `personal-review-request` →
   `personal-codex-review` ではなく Claude route (author=codex)、品質観点は `personal-production-rail`。
@@ -239,7 +239,7 @@ run dir の結果を確認し、短く書き直す修正 round を記録して l
 home-path だけの finding は script が path の区切りで置き換え、別 file を再検査する。
 原文は残し、転記には置き換えた旨を注記する。それ以外の finding は本文を転記しない。
 停止結果にも本文や secret を写さず、run dir の file と区分を示す。
-停止後の state と回復は `docs/codex-worker-run.md` の「停止後の state と回復 (正本)」の表に従う。
+停止後の state と回復は `RECOVERY.md` の表に従う。
 終了後の snapshot 照合失敗では元の state と run を保持する。
 人が必要な変更を保存して clone を退避し、起動記録の破棄を決めたら `LAUNCH.md` §3 の順で再開する。
 open の記録は stop で blocked にしてから launch。既に blocked なら再開の許可を確認して launch する。
@@ -258,7 +258,7 @@ exit 3 は指摘を読んで直すか、理由を持って `--style-reviewed` �
 検査が exit 0、または exit 1 の後に人が公開を認めた場合だけ、次の検査へ進む。
 `personal-codex-worker-run check` を題名と本文を渡して呼ぶ。
 `check` は、今の依頼が `last_run` の起動のときと同じと確かめられなければ止まる (`request-changed`、`request-unrecorded`)。
-依頼の誤字を直しただけでも止まる。記録を手で作らず、`docs/codex-worker-run.md` の「依頼の照合」に従う。
+依頼の誤字を直しただけでも止まる。記録を手で作らず、`RECOVERY.md` の表のその行に従う。
 `check` が snapshot、fetch、全 commit の Codex trailer、merge commit の不在を検査する。
 各 commit が追加・copy・rename した file 名を先に、累積差分・各 commit の差分・全 message・各 commit の author と committer・
 branch 名・題名と本文を続けて public-safety gate に通す。後から消した file 名も検査する。

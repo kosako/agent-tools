@@ -152,7 +152,7 @@ errors << "head_oid は READY の JSON から読む" unless lines.include?(%q{he
 packet = section.call(launch, "## 4. packet の更新")
 errors << "packet を worker-update で書く command が無い" unless MU.sh_blocks(packet).any? { |b| b.strip == '"$packet_cli" worker-update "$issue" --stdin < "$update_file"' }
 clause.call(packet, "毎回 packet を読み直し、その byte 列の SHA-256 を `expected_sha256` に指定する")
-doc = File.read(File.join(root, "docs/codex-worker-run.md"), encoding: "UTF-8")
+doc = File.read(File.join(dir, "RECOVERY.md"), encoding: "UTF-8")
 table = section.call(doc, "## 停止後の state と回復 (正本)")
 rows = MU.rows(table).drop(2).map { |line| line.split("|", -1)[1...-1].map(&:strip) }
 documented = rows.flat_map do |cells|
@@ -167,6 +167,30 @@ errors << "回復表の停止区分が重複" unless documented.uniq == document
 errors << "回復表の停止区分が source と不一致: missing=#{extracted - documented}, extra=#{documented - extracted}" unless documented.sort == extracted
 clause.call(table, "未回収の open / run なら、人が破棄を決めた後に上の stop、launch の順を使います")
 clause.call(recovery, "人手の hand-off で渡したまま起動しなかった run、終了後の snapshot 照合で止まった run")
+# 回復は、配備先で読めるもの (この skill の directory の file と、配備済みの script の --help と出力) だけで進められる (#1052)。
+# 配備されない docs/ を指すのは、背景を案内する 1 文と、手渡しの空の結果の節 (読めなければ人に返す) だけ。
+by_hand = section.call(doc, "## 人手実行だけの空の結果の回復")
+{ "RECOVERY.md の冒頭と表" => [doc.sub(by_hand) { "" }, ["docs/codex-worker-run.md"]], "手渡しの空の結果の節" => [by_hand, ["docs/codex-worker-run.md"]],
+  "LAUNCH.md の 3 節" => [recovery, []], "LAUNCH.md の 4 節" => [packet, ["docs/agent-packets.md"]] }.each do |name, (text, allowed)|
+  errors << "#{name} が、決めた案内のほかに配備されない docs/ を指す" unless text.scan(%r{docs/[\w.-]+}) == allowed
+end
+clause.call(by_hand, "その file を読めなければ、packet と clone を変えずに、止まった区分と run directory を人に返します")
+load File.join(root, "shared/scripts/personal-packet.rb")
+load File.join(root, "shared/scripts/personal-codex-worker-run.rb")
+inputs = MU.rows(packet).drop(2).to_h do |line|
+  cells = line.split("|", -1)[1...-1].map(&:strip)
+  [MU.code_spans(cells[0]).fetch(0), [MU.code_spans(cells[1]).sort, MU.code_spans(cells[2]).sort]]
+end
+expected = %w[run-start result stop round review].to_h do |op|
+  [op, [Packet::WORKER_INPUT_KEYS.fetch(op).sort, Packet::WORKER_OPTIONAL_KEYS.fetch(op, []).sort]]
+end
+errors << "LAUNCH.md の 4 節の表の key が personal-packet と違う: #{inputs}" unless inputs == expected
+errors << "共通の key が personal-packet と違う" unless Packet::WORKER_COMMON_KEYS.all? { |key| MU.code_spans(packet).include?(key) }
+clause.call(packet, "`stop` の `role` は #{Packet::WORKER_ROLES.fetch("stop").map { |role| "`#{role}`" }.join(" か ")}")
+errors << "入力の上限が personal-packet と違う" unless packet.include?("(65,536 byte)") && Packet::WORKER_INPUT_LIMIT == 65_536
+CodexWorkerRun::BACKUP_FILES.each do |file|
+  errors << "退避の file が script と違う: #{file}" unless doc.include?("`#{file}`")
+end
 abort "FAIL: codex-worker-wiring\n  #{errors.join("\n  ")}" unless errors.empty?
 puts "ok: codex-worker-wiring"
 RUBY

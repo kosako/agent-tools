@@ -70,7 +70,7 @@ stdout を file に保存し、exit と JSON を両方読む。
 
 ## 3. 停止後の回復
 
-停止後の state と回復の正本は、`docs/codex-worker-run.md` の「停止後の state と回復 (正本)」の表。
+停止後の state と回復の正本は、`RECOVERY.md` の表。
 subcommand、status、blocked_at、reason_code と packet の再読込結果を照合して次の手を選ぶ。
 `collect-required` は collect、1回目の空の結果だけ retry-empty を使う。
 `result-too-large` は run dir の結果を確認し、短く書き直す修正 round を記録して launch する。
@@ -118,13 +118,33 @@ frontmatter を手で書き換えず、clone の commit と未 commit の変更�
 
 packet は `personal-packet worker-update <issue> --stdin` の操作で書く。
 指揮役が使う `round`、`review`、起動記録を破棄するときの `stop` も、手で frontmatter を書き換えない。
-入力は `docs/agent-packets.md` の6操作の schema に従う。
 毎回 packet を読み直し、その byte 列の SHA-256 を `expected_sha256` に指定する。
 digest 不一致では書かない。読み直した状態と依頼を確認してからやり直す。
 
 ```sh
 "$packet_cli" worker-update "$issue" --stdin < "$update_file"
 ```
+
+`$update_file` は repo の外の一時 file で、UTF-8 の JSON object を 1 つ書く。全体の上限は 64 KiB (65,536 byte)。
+どの操作にも `schema` (整数の `1`)、`operation`、`expected_sha256` (64 桁の小文字の hex) を渡し、次の key を足す。
+表に無い key、重複した key、不足した key があると、`invalid_input` で拒まれる。`branch` の操作は script だけが使う。
+
+| operation | 必須の key | 省ける key | 前提 | 変わること |
+| --- | --- | --- | --- | --- |
+| `run-start` | `run`、`tab` | `expected_run` | state が open か blocked。`run` が無いか、state が blocked。`expected_run` を渡せば、今の `run` と同じときだけ、open でも差し替えられる | `run` と `tab` を保存して `last_run` を消し、blocked なら open にする |
+| `result` | `run`、`entry` | `next` | state が open で、`run` が今の記録と同じ | 結果に今日の `worker/codex` の entry を足し、`run` を `last_run` に移して `tab` を消す |
+| `stop` | `run`、`role`、`entry` | `next` | state が open で、`run` が今の `run` か `last_run` と同じ | 結果に今日の `role` の entry を足し、blocked にする。`run`、`tab`、`last_run` は残す |
+| `round` | `request`、`next` | `review_entry` | state が open、review、blocked のどれか | 依頼に `request` を足し、次の入口を `next` に置き換える。review なら open にする |
+| `review` | `pr` | なし | state が open で、`run` が無い | PR 番号を保存し、review にする |
+
+`result` と `stop` で `next` を渡せば次の入口を置き換え、省けば今の次の入口を残す。値の形は次のとおり。
+
+- `run` と `expected_run` は絶対 path で、制御文字、`"`、`\` を含めない。`tab` は `#<issue>`、`pr` は正の整数。
+- `stop` の `role` は `worker/codex` か `orchestrator/claude`。worker の本文を写すなら前者、固定の文だけを書くなら後者にする。
+- `entry`、`request`、`next`、`review_entry` は空でない本文。改行と tab 以外の制御文字、`<!--`、`-->`、`## ` で始まる行、
+  `### YYYY-MM-DD 役割/agent` の行、`**次の入口**` か `**結果 (最新節)**` だけの行を含めない。
+
+全操作の規約は agent-tools の `docs/agent-packets.md` にある (配備されない)。
 
 `round` は許可された修正内容を依頼に追記し、review なら state を `open` に戻す。
 blocked は保持し、次の `launch` の `run-start` で `open` に戻す。
@@ -165,7 +185,7 @@ worker に packet と GitHub を開けない。run dir は worker の書込先�
 `nonce-mismatch` では `result.md` を読まず、固定 entry と固定の次の入口を記録する。
 0 以外の終了と limit で結果を転記するときは、exit 値と完了未確認を先頭に注記する。
 停止理由が「なし」なら `result`、質問があれば `stop` 操作を使う。
-完了では `run` を `last_run` へ移す。停止では snapshot の照合後に変更を退避して記録を残す。
+完了では `run` を `last_run` へ移す。停止では `run` を残す。変更を退避する停止と退避しない停止 (質問など) は、`RECOVERY.md` の「退避した変更」で分ける。
 照合・退避の失敗は packet を更新せず返す。file の契約と置換の規則は `docs/codex-worker-run.md` を参照する。
 停止を記録した run に `collect` を重ねない。重ねると `already-stopped` で断られ、記録も退避も変わらない (#1034)。
 同じ run の `collect` を同時に 2 つ動かさない。2 つ目は `collect-running` で断られるので、1 つ目の返却を待つ。
@@ -227,8 +247,7 @@ ruby -ropen3 -e 'main, slug = ARGV' \
   pane が無い run は `launch.json` の `pane_id` が null。完了記録が無ければ `manual-completion-pending`。
   端末の sentinel や口頭報告だけで完了としない。
   人手実行の1回目も空なら、`retry-empty` は所有を確かめられず停止する。
-  `docs/codex-worker-run.md` の「人手実行だけの空の結果の回復」に従い、
-  新しい run dir と nonce の run script を人に1回だけ渡す。元の script は再実行しない。
+  `RECOVERY.md` の「人手実行だけの空の結果の回復」に従う。元の script は再実行しない。
 - 起動済み: run script を再実行させない。
   `Next step` は tab と pane を見て続行か中断かを決めること。
   続行なら pane を監視して `done.txt` を待ち、`collect` で回収する。

@@ -49,7 +49,7 @@ Blocked at: authorization | launch-record | preflight | launch-path | clone | ex
 Reason: <public-safe な停止理由>
 Packet: #<issue> — <state の扱い (下記)> / 結果 "### <日付> orchestrator/claude" (書いた場合) / 起動の記録は残す (§1 で起動を見送ったときは、この Issue の記録はまだ無い)
 Run dir: <path> / 退避: <path> (あれば)
-Next step: docs/codex-worker-run.md の「停止後の state と回復 (正本)」の該当行から、人の次の手を書く。
+Next step: RECOVERY.md の表の該当行から、人の次の手を書く。
 launch-record: 人が生存と記録を確かめ、回収か破棄を判断する。open の破棄は理由を entry に書き worker-update stop、続いて launch。
 clone: 人が停止の原因を確かめる。照合失敗なら変更を保存して clone 全体を退避する。終了後の open / run は破棄の判断後に stop、launch。既に blocked なら許可を確認して launch。退避の失敗だけなら原因を直して collect。
 transcription: 人が診断 file を確かめる。更新済みなら再転記しない。本文を返却に写さない。
@@ -64,7 +64,7 @@ transcription、終了後の snapshot 照合、退避の失敗では、その停
 書き込み後の読み直しで止まる場合もあるので、packet を確認して済んだ範囲を返す。
 記録前の停止、人手実行待ち、生存を確かめられない停止も state を保持する。
 run-start 後の停止なら open と新しい run が残る。branch の保存は packet.written に含まれない。
-JSON と exit の対応は `SKILL.md` §8、停止後の state と回復は `docs/codex-worker-run.md` の正本の表を参照する。
+JSON と exit の対応は `SKILL.md` §8、停止後の state と回復は `RECOVERY.md` の表を参照する。
 
 開始時に `GH_REPO` が空でなければ、`Blocked at: preflight`、`Reason: GH_REPO が空でない`、
 `Next step: GH_REPO を外して起動し直す` と返す。packet は書かず、今回は run dir と clone を作っていないと明記する。

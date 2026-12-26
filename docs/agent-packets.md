@@ -140,7 +140,7 @@ PR #124 の should 1 件を直して re-review を依頼する。
   orchestrator)。`blocked` は止まった worker が入れる。委譲した worker では、collect の stop が成功したときに入る。
   終了後の snapshot 照合失敗では、元の state と run を保持する。
   人が変更を保存して clone を退避し、記録の破棄を決めた場合は stop、launch の順で再開する。
-  停止後の state と回復の正本は [codex-worker-run](codex-worker-run.md) の表。
+  停止後の state と回復の正本は、委譲 skill の [RECOVERY.md](../shared/skills/personal-codex-worker/RECOVERY.md) の表。
   `done` は orchestrator が、merge か close の後に `worker-update` の `done` で入れる (#782)。
   - **review の修正 round** (#325): `review` → `open` → `review` と遷移させる。`open` に戻すのは、`依頼` に
     「修正 round N」の項を書く orchestrator (委譲せず自分で直す worker なら本人) で、書くのと同じ時点で
@@ -357,6 +357,8 @@ stdin は UTF-8 の JSON object 1 つで、上限は 64 KiB (65,536 byte)。
 {"schema":1,"operation":"review","expected_sha256":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","pr":123}
 ```
 
+委譲で使う 5 操作の抜粋を、委譲の skill の `LAUNCH.md` §4 にも置く。`docs/` は配備先に届かないため (#1052)。
+抜粋の key と role は、`scripts/tests/codex-worker-wiring-test.sh` が実装と照合する。
 上の digest は入力の形を示す例。実際の呼び出しでは現在の byte 列から計算する。
 各操作では、共通 key に加えて次の key をすべて渡す。
 
@@ -488,7 +490,7 @@ orchestrator (Claude) が packet を Codex の worker に委譲するときの�
 以下の更新は `worker-update` の検査を通った場合に行う。
 照合・退避・転記の更新前の失敗なら、state と起動記録を保持する。
 更新後の再読込で失敗する場合もあるため、packet を読み直して適用済みの操作を確かめる。
-停止後の state と回復は [codex-worker-run](codex-worker-run.md) の正本の表に従う。
+停止後の state と回復は、委譲 skill の [RECOVERY.md](../shared/skills/personal-codex-worker/RECOVERY.md) の表に従う。
 
 - **authorization と scope**: 起動 prompt が authorization、packet の `依頼` が scope (上の信頼
   モデルと同じ)。brief には `依頼` を要約せず verbatim で写す (orchestrator 著なので trusted。
