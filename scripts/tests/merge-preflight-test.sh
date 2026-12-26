@@ -263,24 +263,23 @@ end
 
 ROUTING_OK = "commit 0000003: claude\nreviewer: codex (author=claude, 1 commit(s))\n"
 @n = 0
-COUNTER = Mutex.new
-# 表の case を 4 つずつ並べて起動し、[名前, 値, run_case の結果] を表の順に返す。
+# 表の case を 4 つずつ並べて起動し、[名前, 値, run_case と同じ組] を表の順に返す。block は値と map を受け取る。thread は使わない
+# (Ruby 2.6 では、複数の thread が Digest::SHA256 を同時に初めて使うと、例外になることがある)。
 def each_case(table)
-  rest = table.each_with_index.to_a
-  out = []
-  Array.new(4) do
-    Thread.new do
-      while (entry = COUNTER.synchronize { rest.shift })
-        (name, value), i = entry
-        out[i] = [name, value, yield(value)]
-      end
-    end
-  end.each(&:join)
-  out
+  table.each_slice(4).flat_map do |slice|
+    slice.map { |name, value| [name, value, start_case { |m| yield value, m }] }.map { |name, value, finish| [name, value, finish.call] }
+  end
 end
+
 # map を作り変えて起動し、[stdout, stderr, exit, gh の argv の行, routing の argv の行] を返す。
-def run_case(routing_out: ROUTING_OK, routing_rc: 0, args: [PR, "--repo", REPO], deploy_dir: nil)
-  dir = File.join(ARGV[2], "case#{COUNTER.synchronize { @n += 1 }}")
+def run_case(**opts, &change)
+  start_case(**opts, &change).call
+end
+
+# 起動して、終わりを待って run_case の結果を返す lambda を返す。出力は pipe でなく file に受ける。
+def start_case(routing_out: ROUTING_OK, routing_rc: 0, args: [PR, "--repo", REPO], deploy_dir: nil)
+  @n += 1
+  dir = File.join(ARGV[2], "case#{@n}")
   FileUtils.mkdir_p(File.join(dir, "state"))
   map = base_map
   yield map if block_given?
@@ -291,10 +290,13 @@ def run_case(routing_out: ROUTING_OK, routing_rc: 0, args: [PR, "--repo", REPO],
           "FAKE_ROUTING_LOG" => File.join(dir, "routing.log"), "FAKE_ROUTING_OUT" => File.join(dir, "routing.out"),
           "FAKE_ROUTING_RC" => routing_rc.to_s }
   bin = File.join(deploy_dir || File.join(ARGV[2], "deploy"), "personal-merge-preflight")
-  o, e, s = Open3.capture3(env, bin, *args)
-  gh = File.exist?(env["FAKE_GH_LOG"]) ? File.read(env["FAKE_GH_LOG"]).lines.map(&:chomp) : []
-  rl = File.exist?(env["FAKE_ROUTING_LOG"]) ? File.read(env["FAKE_ROUTING_LOG"]).lines.map(&:chomp) : []
-  [o, e, s.exitstatus, gh, rl]
+  out, err = %w[stdout stderr].map { |name| File.join(dir, name) }
+  pid = Process.spawn(env, bin, *args, in: File::NULL, out: out, err: err)
+  lambda do
+    _, status = Process.wait2(pid)
+    gh, rl = %w[FAKE_GH_LOG FAKE_ROUTING_LOG].map { |key| File.exist?(env[key]) ? File.read(env[key]).lines.map(&:chomp) : [] }
+    [File.read(out), File.read(err), status.exitstatus, gh, rl]
+  end
 end
 
 def no_canary(label, out, err)
@@ -653,7 +655,7 @@ local_cases = {
                                                            1, ["local-checks: stale-declaration"], "local-checks-declaration"],
   "a declaration added on the base" => [{ tip: R_AND_L, mb: R_ONLY, head: R_ONLY }, 0, ["local-checks: success"], "local-checks-declaration"],
 }
-each_case(local_cases) { |setup, *| run_case { |m| local_map.call(m, **setup) } }.each do |name, (_setup, code, shown, hidden), (o, e, s, *)|
+each_case(local_cases) { |(setup, *), m| local_map.call(m, **setup) }.each do |name, (_setup, code, shown, hidden), (o, e, s, *)|
   check "#{name} exits #{code} (#{s}: #{o}#{e})", s == code && shown.all? { |line| o.lines.include?("#{line}\n") } && o.lines.none? { |l| l.start_with?("ci: ", hidden) }
   no_canary(name, o, e)
 end
@@ -674,7 +676,7 @@ changing = {
   "removes the file while the base adds a declaration" => { tip: R_AND_L, mb: R_ONLY, head: nil },
   "puts the declaration in a form that verify refuses" => { tip: L_ONLY, head: '{"local_checks":["x"]}' },
 }
-each_case(changing) { |setup| run_case { |m| local_map.call(m, **setup) } }.each do |name, _setup, (o, e, s, *)|
+each_case(changing) { |setup, m| local_map.call(m, **setup) }.each do |name, _setup, (o, e, s, *)|
   check "a PR that #{name} is left to a human (#{s}: #{o}#{e})", s == 1 && o.include?(changed) && !o.include?("head: #{HEAD}\nmerge-preflight")
 end
 keeping = {
@@ -683,7 +685,7 @@ keeping = {
   "only the required checks" => { tip: R_AND_L, head: R_AND_L.sub('"self-tests (3.4)"', '"self-tests (3.4)","x"') },
   "the file without a declaration anywhere" => { tip: R_ONLY, head: nil },
 }
-each_case(keeping) { |setup| run_case { |m| local_map.call(m, **setup) } }.each do |name, _setup, (o, e, s, *)|
+each_case(keeping) { |setup, m| local_map.call(m, **setup) }.each do |name, _setup, (o, e, s, *)|
   check "a PR that changes #{name} is not a change of the declaration (#{s}: #{o}#{e})", s == 0 && !o.include?(changed)
 end
 
@@ -695,7 +697,7 @@ unreadable = {
   "a head that breaks the file" => ->(m) { m["exact"][baseline_path(HEAD)] = file_body("{") },
   "a head whose file is a directory" => ->(m) { m["exact"][baseline_path(HEAD)] = ok_body([]) },
 }
-each_case(unreadable) { |change| run_case(&change) }.each do |name, _change, (o, e, s, *)|
+each_case(unreadable) { |change, m| change.call(m) }.each do |name, _change, (o, e, s, *)|
   check "#{name} cannot be judged (#{s}: #{o}#{e})", s == 2 && o.empty?
   no_canary(name, o, e)
 end
