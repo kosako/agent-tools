@@ -658,12 +658,16 @@ module MergePreflight
     obj = api.get("#{base_path}/contents/#{BASELINE_PATH}?ref=#{sha}")
     size = obj.is_a?(Hash) ? obj["size"] : nil
     unless obj.is_a?(Hash) && obj["type"] == "file" && obj["encoding"] == "base64" && obj["content"].is_a?(String) &&
-           size.is_a?(Integer) && size >= 0 && obj["sha"] == oid
+           size.is_a?(Integer) && size >= 0
       raise BaselineError, "#{BASELINE_PATH} を読めません (応答の形が想定外)"
     end
     raise BaselineError, "#{BASELINE_PATH} が大きすぎます" if size > BASELINE_MAX
 
-    decode_baseline(obj["content"], size)
+    text = decode_baseline(obj["content"], size)
+    # 応答の sha でなく、本文から計算した blob の OID を見る。本文だけが違う応答で、宣言を見落とさないため。
+    return text if Digest::SHA1.hexdigest("blob #{text.bytesize}\0".b + text.b) == oid
+
+    raise BaselineError, "#{BASELINE_PATH} の本文が、tree の項目の OID と合いません"
   end
 
   # contents API の base64 (60 文字ごとに改行が入る) を厳密に decode し、本文の byte 数が size と合うことを求める。

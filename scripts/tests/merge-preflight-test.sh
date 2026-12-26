@@ -820,6 +820,8 @@ check "the fixtures have the OID that Git gives",
 root_change = ->(&change) { ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); change.call(root_items(m["exact"], HEAD), m) } }
 github_change = ->(&change) { ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); change.call(github_items(m["exact"], HEAD), m) } }
 named = ->(items, name) { items.find { |i| i["path"] == name } }
+# R_AND_L の contents の応答の本文を、同じ長さで宣言の無い JSON に替える。
+hide_text = ->(m, sha) { m["exact"][baseline_path(sha)]["body"]["content"] = [R_ONLY.ljust(R_AND_L.bytesize)].pack("m") }
 unreadable = {
   "a declaration that verify refuses" => ->(m) { local_map.call(m, tip: '{"required_checks":["self-tests (3.4)"],"local_checks":["x"]}', statuses: []) },
   "a head that breaks the file" => ->(m) { local_map.call(m, tip: R_ONLY, head: "{") },
@@ -837,7 +839,10 @@ unreadable = {
   "a declared repo on another host" => ->(m) { local_map.call(m, tip: L_ONLY); set_pull(m, "url", "https://ghe.example.invalid/api/v3/repos/#{REPO}/pulls/#{PR}") },
   # tree と contents の応答がそろわない、読めない、形が外れるとき。
   "a file whose contents are missing" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][baseline_path(TIP)] = { "status" => 404 } },
-  "contents with another OID" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][baseline_path(HEAD)] = file_body(R_ONLY) },
+  "contents of another file" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][baseline_path(HEAD)] = file_body(R_ONLY) },
+  # 応答の sha と size は tree の項目と合い、本文だけが違う。気づかなければ、宣言が無いと読んで通す。
+  "a head's contents whose text hides the declaration" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); hide_text.call(m, HEAD) },
+  "a base's contents whose text hides the declaration" => ->(m) { local_map.call(m, tip: R_AND_L, head: R_ONLY); hide_text.call(m, TIP) },
   "a failure to read the head's commit" => ->(m) { local_map.call(m, tip: R_AND_L); m["exact"][commit_path(HEAD)] = failed },
   "a commit response for another commit" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][commit_path(HEAD)] = m["exact"][commit_path(TIP)] },
   "a commit without its tree" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][commit_path(HEAD)]["body"].delete("tree") },
@@ -866,6 +871,11 @@ unreadable = {
   "a list whose mode is a number" => github_change.call { |items, _m| named.call(items, "a b")["mode"] = 100755 },
   "a list whose OID is in upper case" => github_change.call { |items, _m| named.call(items, "a b")["sha"] = "6A" * 20 },
   "a list whose OID lacks the last zero" => github_change.call { |items, _m| named.call(items, "あ")["sha"] = "80" * 19 + "8" },
+  # UTF-8 として読めない名前 (Latin-1 の é) は、JSON の応答では元の byte に戻せない。設定と関係の無い file でも止まる (docs の限界)。
+  "a repo with a name that is not UTF-8" => lambda do |m|
+    put_root(m["exact"], HEAD, [*root_items(m["exact"], HEAD), item("caf\xE9.txt".b, "100644", "8" * 40)])
+    root_items(m["exact"], HEAD).last["path"] = "café.txt"
+  end,
   # OID の合う一覧でも、読み方が決まらない tree。
   "a head's directory of an unknown mode" => lambda do |m|
     local_map.call(m, tip: R_ONLY, head: R_AND_L)

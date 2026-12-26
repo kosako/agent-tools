@@ -15,7 +15,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:fcce182e1a63b64a011e9472be52cff34e878efa9c04b3264f8c667d9c4c5d16
+  approved_build_id: sha256:1f98585123f5fcd006afc05e7321e7fb286f12b08d2b9b5b671851ef0e95cbd4
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-merge-preflight.rb
@@ -37,6 +37,6 @@ summary: >-
   mergeable_state が clean。最初と最後に pulls/<n> と base の先端を読み、動いていれば判定できない。branch と check の名前は
   規則のまま受け付け (check-runs の要素の名前が欠けた・違うときは exit 2)、規則の形の外の名前は出力に出さない。出力は
   閉じた label・OID・コメントの id・規則の形に合う名前だけで、コメントの本文と gh の stderr は出さない。--repo は必須。
-  API は 1 回の実行で 86 回まで。exit 0 = merge してよい (最後の 2 行が head: <OID> と merge-preflight: ok) / 1 = 条件を
+  API は 1 回の実行で 88 回まで。exit 0 = merge してよい (最後の 2 行が head: <OID> と merge-preflight: ok) / 1 = 条件を
   満たさない / 2 = usage・gh の失敗・判定できない (mergeable_state が unknown、隣の script が無い、を含む)。
   (docs/merge-preflight.md)
