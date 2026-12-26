@@ -590,6 +590,15 @@ digest0=$(printf '%s\n' "$out" | digest_of)
 [ -n "$digest0" ] || fail "publish should show the digest to accept: $out"
 [ "$(gh_calls)" -eq 0 ] || fail "a warned publish must not call gh"
 grep -q "^published:" "$repo/.agent-packets/7.md" && fail "a warned publish must not mark published"
+# #1046: Ruby の警告を止める設定 (-W0) でも、gate の警告で止まる
+set +e
+out=$(cd "$repo" && with_gh env RUBYOPT="${RUBYOPT-} -W0" "$pkt" publish 7 2>&1)
+rc=$?
+set -e
+[ "$rc" -eq 1 ] || fail "a suspicious warning should stop publish under -W0 (rc=$rc): $out"
+echo "$out" | grep -q "credential-assignment" || fail "the gate warning should be relayed under -W0: $out"
+[ "$(gh_calls)" -eq 0 ] || fail "a warned publish must not call gh under -W0"
+grep -q "^published:" "$repo/.agent-packets/7.md" && fail "a warned publish must not mark published under -W0"
 cp "$repo/.agent-packets/7.md" "$tmp/7.warn"
 set +e
 (cd "$repo" && with_gh "$pkt" publish 7 --dry-run > "$tmp/warn.out" 2> "$tmp/warn.err")

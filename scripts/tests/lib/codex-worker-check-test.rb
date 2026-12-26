@@ -555,6 +555,12 @@ changed = warning_digest
 assert(changed != digest, "a changed body changes the digest")
 File.write(BODY, "PRIVATE-BODY\nCloses #7\n")
 failure("public-safety", "gate-warning", { "FAKE_GATE_WARNING" => "1" })
+# #1046: Ruby の警告を止める設定 (-W0) を gate が継いでも、本物の gate の警告で止まる。値は明らかに偽のものを組み立てる。
+plain_body = File.binread(BODY)
+File.write(BODY, ["token", "=", %("CHECK_ONLY_FAKE_VALUE")].join(" ") + "\n" + plain_body)
+failure("public-safety", "gate-warning", { "RUBYOPT" => "--disable-gems -W0" })
+assert(File.read(File.join(RUN, "gate-publish.err")).include?("public-safety-gate: warning: "), "real gate warning is saved under -W0")
+File.binwrite(BODY, plain_body)
 # 警告が無ければ digest を照合しない (受け入れる警告が無い)。
 result = invoke_check(0, {}, args: ["--accept-warnings", ANY_DIGEST])
 assert(result["status"] == "READY" && !result.key?("accepted_warnings"), "no warning was accepted when gate is clean")

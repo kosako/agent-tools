@@ -295,26 +295,32 @@ module PublicSafetyGate
     staged_local_only_files(paths).map { |path| Finding.new(path, 0, "local-only-file", :definite) }
   end
 
+  # 診断は $stderr へ直接書く。Kernel#warn は、Ruby の警告を止める設定 (-W0) の環境では何も出さない。警告の行は、呼び出し側が
+  # 公開を止めるかを決めるのに読む出力なので、設定で消えてはいけない (#1046)。
+  def diag(line)
+    $stderr.puts(line)
+  end
+
   # 判定と診断の共通部。retry_hint は mode ごとの再実行手順の文言。
   def report(findings, retry_hint, paths: false, pragma: true)
     blocked = findings.select { |f| f.severity == :definite }
     warned = findings.select { |f| f.severity == :suspicious }
 
     warned.each do |f|
-      warn "public-safety-gate: warning: #{f.file}:#{f.line}: [#{f.name}] " \
+      diag "public-safety-gate: warning: #{f.file}:#{f.line}: [#{f.name}] " \
            "credential らしき代入があります。意図した内容か確認してください (block はしません)。"
     end
     unless blocked.empty?
       blocked.each do |f|
-        warn "public-safety-gate: blocked: #{f.file}:#{f.line}: [#{f.name}]"
+        diag "public-safety-gate: blocked: #{f.file}:#{f.line}: [#{f.name}]"
       end
       if paths
-        warn "public-safety-gate: #{blocked.size} finding(s)。file 名を直して#{retry_hint}。"
+        diag "public-safety-gate: #{blocked.size} finding(s)。file 名を直して#{retry_hint}。"
       elsif !pragma
-        warn "public-safety-gate: #{blocked.size} finding(s)。値は表示しません。該当行を直して#{retry_hint} " \
+        diag "public-safety-gate: #{blocked.size} finding(s)。値は表示しません。該当行を直して#{retry_hint} " \
              "(公開する本文では `#{ALLOW_PRAGMA}` は効きません)。"
       else
-        warn "public-safety-gate: #{blocked.size} finding(s)。値は表示しません。該当行を直すか、" \
+        diag "public-safety-gate: #{blocked.size} finding(s)。値は表示しません。該当行を直すか、" \
              "レビュー済みの誤検知なら該当行に `#{ALLOW_PRAGMA}` を書いて#{retry_hint}。"
       end
       return 1
@@ -326,7 +332,7 @@ module PublicSafetyGate
     # 未知の引数で黙って staged mode に倒さない (dispatcher は pre-commit に引数を渡さない)。
     # 引数の判定は local pattern の読み込みより前に置く (壊れた regex があっても usage を出す)。
     unless [[], ["--stdin"], ["--paths"]].include?(argv) || (argv.size == 2 && argv[0] == "--commit-msg")
-      warn "usage: personal-public-safety-gate [--stdin | --paths | --commit-msg <file>]"
+      diag "usage: personal-public-safety-gate [--stdin | --paths | --commit-msg <file>]"
       return 2
     end
 
@@ -341,12 +347,12 @@ module PublicSafetyGate
       report(stdin_findings(extra), "再実行してください", pragma: false)
     end
   rescue ArgumentError => e
-    warn "public-safety-gate: error: #{e.message}"
+    diag "public-safety-gate: error: #{e.message}"
     2
   rescue StandardError => e
     # 想定外も入力・構成エラーの exit 2 に倒す (fail-closed)。内容を含みうる message は
     # 出さず class 名のみ。
-    warn "public-safety-gate: unexpected error (#{e.class})"
+    diag "public-safety-gate: unexpected error (#{e.class})"
     2
   end
 end

@@ -614,6 +614,38 @@ rm "$tmp/home/.config/agent-tools/public-safety-patterns.local"
 [ "$rc" -eq 2 ] || fail "unknown argument with broken local pattern should still be exit 2 (rc=$rc)"
 echo "$out" | grep -q "^usage:" || fail "unknown argument should print usage even with broken local pattern: $out"
 
+# ---- #1046: Ruby の警告を止める設定 (-W0) でも、診断の行と exit は変わらない -------------
+# mode ごとに、RUBYOPT に -W0 を足した起動と足さない起動の、stdout・stderr・exit を比べる。比べる前に、足さない起動が期待した
+# 接頭辞の行を出していることを見る (両方とも空、を一致と読まない)。
+w0_case() { # $1=名前 $2=期待する exit $3=stderr の行の接頭辞 $4=cwd $5=stdin の file、残り=gate の引数
+  w0_name=$1 w0_rc=$2 w0_mark=$3 w0_cwd=$4 w0_in=$5
+  shift 5
+  for w0_opt in "" "-W0"; do
+    set +e
+    (cd "$w0_cwd" && as_human env RUBYOPT="${RUBYOPT-} $w0_opt" ruby "$pubsafe_src" "$@" < "$w0_in" \
+      > "$tmp/w0.out$w0_opt" 2> "$tmp/w0.err$w0_opt")
+    rc=$?
+    set -e
+    [ "$rc" -eq "$w0_rc" ] || fail "-W0 $w0_name ($w0_opt): exit $rc, expected $w0_rc: $(cat "$tmp/w0.err$w0_opt")"
+  done
+  grep -q "^$w0_mark" "$tmp/w0.err" || fail "-W0 $w0_name: fixture should print a line starting with $w0_mark: $(cat "$tmp/w0.err")"
+  cmp -s "$tmp/w0.err" "$tmp/w0.err-W0" || fail "-W0 $w0_name: stderr should not change: $(cat "$tmp/w0.err-W0")"
+  cmp -s "$tmp/w0.out" "$tmp/w0.out-W0" || fail "-W0 $w0_name: stdout should not change"
+}
+printf 'password = "%s"\n' hunter2secret > "$tmp/w0.warned"
+printf 'x = "%s"\n' "$gh_token" > "$tmp/w0.token"
+printf '.agent-packets/1.md\0' > "$tmp/w0.path"
+w0_case "stdin mode の警告" 0 "public-safety-gate: warning: stdin:1: " "$tmp/nogit" "$tmp/w0.warned" --stdin
+w0_case "stdin mode の停止" 1 "public-safety-gate: blocked: stdin:1: " "$tmp/nogit" "$tmp/w0.token" --stdin
+w0_case "commit-msg mode の警告" 0 "public-safety-gate: warning: commit-msg:1: " "$tmp/nogit" /dev/null --commit-msg "$tmp/w0.warned"
+w0_case "path mode の停止" 1 "public-safety-gate: blocked: " "$tmp/nogit" "$tmp/w0.path" --paths
+w0_case "未知の引数" 2 "usage: " "$tmp/nogit" /dev/null --bogus
+w0_case "git の外の pre-commit mode" 2 "public-safety-gate: error: " "$tmp/nogit" /dev/null
+cp "$tmp/w0.warned" "$repo/w0.txt"
+(cd "$repo" && git add w0.txt)
+w0_case "pre-commit mode の警告" 0 "public-safety-gate: warning: w0.txt:1: " "$repo" /dev/null
+(cd "$repo" && git rm -q --cached w0.txt && rm w0.txt)
+
 # ---- #413: commit-msg mode (commit message の本文の検査口) ---------------------------
 # message の file 全体を見る。comment 行や scissors 行より後も除かない (cleanup の mode によっては commit に残るため)。
 msgf="$tmp/commit-msg.txt"

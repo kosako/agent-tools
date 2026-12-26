@@ -162,7 +162,8 @@ path 判定 (`local-only-file`) は対象外。finding は `stdin:<line>` で報
 text を stdin で渡し、exit 0 で、stderr に `public-safety-gate: warning:` で始まる行が無いときだけ公開 (投稿・push)
 へ進む (1 = definite あり、2 = 検査できていない。どちらも公開しない。exit 0 でも警告の行 (suspicious) があれば
 公開せず、本文と結果を人に見せる。#413)。この接頭辞は、呼び出し側が警告の有無を判定するのに使う出力の契約である
-(変えるときは、警告の行で止める呼び出し側も合わせて直す)。
+(変えるときは、警告の行で止める呼び出し側も合わせて直す)。gate の診断は、Ruby の警告を止める設定 (`-W0`) の環境でも同じ行が
+出る (#1046)。
 
 **path mode (`--paths`)** (#845): stdin から NUL 区切りの path 一覧を読む。
 staged mode と同じ名前規則を各 path に当てる。`*.local`、`*.local.md`、

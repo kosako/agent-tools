@@ -123,6 +123,9 @@ check "a short title gets no long-title note", s == 0 && !o.include?("[long-titl
     check "#{label}: the gate lines are shown indented", extra.empty? || o.include?("  public-safety-gate: ")
   end
 end
+# #1046: Ruby の警告を止める設定 (-W0) を子が継いでも、gate の警告で止まる。
+s, o, = post(BODY, body: CLEAN + WARNING, env: ENVIRONMENT.merge("RUBYOPT" => "--disable-gems -W0"))
+check "a gate warning stops under -W0", s == 1 && last_line(o) == "post-check: stop (gate-warning)" && o.include?("  public-safety-gate: warning: ")
 # #1009: 投稿する本文では allow pragma が効かない。印と private key の block が同じ行なら止める (題名でも本文でも)。
 PRAGMA = ["public-safety", "allow"].join(": ")
 s, o, = post(BODY + ["--style-reviewed"], body: CLEAN + BLOCKED.chomp + " # " + PRAGMA + "\n")
