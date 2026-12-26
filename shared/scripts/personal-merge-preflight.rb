@@ -24,8 +24,9 @@
 #    各 check が completed かつ success (file か key が無ければ not ok。file が不正なら判定できない。読み方は
 #    personal-repo-baseline と personal-dependabot-pin-check と同じで、test で一致を固定する)。
 #    同じ file に `local_checks` があれば、同じ directory の personal-local-checks verify も success であることを求める
-#    (#1061)。両方あれば両方を求め、`local_checks` だけなら `required_checks` は無くてよい。file に触れる PR は、base の branch の
-#    先端か head に `local_checks` があれば not ok (人が merge する)。中身の形は personal-local-checks だけが見る。
+#    (#1061)。両方あれば両方を求め、`local_checks` だけなら `required_checks` は無くてよい。宣言のある repo では、
+#    head が base の branch の先端を含まない PR と、この file を変える PR は not ok。宣言を足す PR も not ok (file を変える PR と
+#    宣言を足す PR は、人が merge する)。中身の形は personal-local-checks だけが見る。
 # 6. merge state: 最後に読んだ `pulls/<n>` の mergeable_state が clean。unknown (GitHub がまだ計算していない) は判定できない。
 # 7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の有無が
 #    動いていないこと。
@@ -38,11 +39,10 @@
 # 出力: 条件ごとの label の行 (stdout)。merge してよいときは、最後の 2 行が `head: <full の OID>` と
 # `merge-preflight: ok`。merge の `--match-head-commit` には、この head を渡す。
 # 依存: gh (認証済み)。読み取りは REST の GET だけ (user、repos/<r>、pulls/<n>、issues/<n>/comments、git/ref/heads/<ref>、
-# compare、contents、commits/<sha>/check-runs)。API の呼び出しは 1 回の実行で 84 回まで (隣の script の分は数えない)。
+# compare、git/trees、contents、commits/<sha>/check-runs)。API の呼び出しは 1 回の実行で 88 回まで (隣の script の分は数えない)。
 # exit: 0 = merge してよい / 1 = 条件を満たさない (理由は stdout の label。merge しない) / 2 = usage・gh の失敗・判定できない
 # (応答の形が外れる、検査の途中で PR が動いた、mergeable_state が unknown、隣の script が無いか判定できない)。
 
-require "digest"
 require "erb"
 require "json"
 require "open3"
@@ -72,7 +72,7 @@ module MergePreflight
   # 出力にそのまま載せてよい base の branch の名前 (外れる名前も受け付けるが、出力では名前を出さない。URL には
   # percent-encode して埋める)。
   SAFE_BRANCH_RE = %r{\A[A-Za-z0-9_][A-Za-z0-9_./-]{0,99}\z}.freeze
-  MAX_API_CALLS = 84
+  MAX_API_CALLS = 88
   PER_PAGE = 100
   MAX_COMMENT_BODY = 1024 * 1024
 
@@ -124,6 +124,8 @@ module MergePreflight
   # 1 file ずつ配備されるので code は共有せず、同じ本文の組を当てる test で一致を固定する。
   BASELINE_PATH = ".github/repo-baseline.json"
   BASELINE_MAX = 64 * 1024
+  # Git の tree の項目のうち、通常の file の mode。
+  REGULAR_MODES = %w[100644 100755].freeze
   BASELINE_KEYS = %w[skip required_checks local_checks].freeze
   BASELINE_SKIPPABLE = %w[dependabot_yml].freeze
   # 出力にそのまま載せてよい check の名前 (personal-dependabot-pin-check と同じ形)。外れる名前も、baseline が受け付けるなら
@@ -277,10 +279,10 @@ module MergePreflight
       report.add(false, "review: skipped (routing が確定していない)")
     end
 
-    tip_file = fetch_baseline(api, base_path, tip)
-    baseline = parse_baseline(baseline_text(tip_file))
+    entry = baseline_entry(api, base_path, tip)
+    baseline = parse_baseline(baseline_text(api, base_path, tip, entry))
     check_ci(api, base_path, report, baseline, pull[:head_sha])
-    check_local(api, base_path, dir, report, repo, tip_file, baseline, tip, pull)
+    check_local(api, base_path, dir, report, repo, entry, baseline, tip, pull)
 
     after = read_pull(api, base_path, pr_number)
     after_tip = read_branch_tip(api, base_path, pull[:base_ref])
@@ -548,10 +550,12 @@ module MergePreflight
   end
 
   # 手元の検査 (#1061)。PR が宣言を変えるなら not ok にし、base の branch の先端に宣言があれば結果を確かめる。
-  def check_local(api, base_path, dir, report, repo, tip_file, baseline, tip, pull)
-    change = declaration_change(api, base_path, tip_file, tip, pull[:head_sha])
-    report.add(false, "local-checks-declaration: #{change}") unless change.nil?
-    return if baseline[:local_checks].nil?
+  def check_local(api, base_path, dir, report, repo, entry, baseline, tip, pull)
+    declared = !baseline[:local_checks].nil?
+    problem = declaration_problem(api, base_path, entry, declared, tip, pull[:head_sha])
+    report.add(false, "local-checks-declaration: #{problem}") unless problem.nil?
+    return unless declared
+
     # personal-local-checks は github.com だけを読む。別の host の同じ名前の repo の PR に、その結果を使わない。
     unless pull[:url].is_a?(String) && pull[:url].start_with?(GITHUB_API_URL)
       raise RunError, "手元の検査は github.com の repo でだけ使えます (GH_HOST を確認)"
@@ -561,70 +565,27 @@ module MergePreflight
     report.add(label == "success", "local-checks: #{label}")
   end
 
-  # PR を merge すると、base の branch の先端の宣言が変わりうるか。変わらないと言えれば nil、言えなければ出力の文。
-  # 値を比べて「変わらない」とはしない。Git は行ごとに混ぜるので、head の値が merge-base や先端と同じでも、merge の結果は変わりうる。
-  def declaration_change(api, base_path, tip_file, tip, head_sha)
-    after = fetch_baseline(api, base_path, head_sha)
-    # head と先端が同じ file なら、merge の結果も同じ。
-    return nil if same_file?(after, tip_file)
-
+  # 手元の検査の宣言について、agent が merge しない理由 (出力の文)。無ければ nil。
+  #
+  # 先端に宣言があれば、head が先端を含むことを求める。含んでいれば、merge の結果は head の tree と同じになり、file の項目を
+  # 比べるだけで宣言が変わるかが分かる。含まない head では、file を見比べても merge の結果は分からない。Git は行ごとに混ぜ、
+  # 移した file を追うので、両側が同じ file でも結果が変わることがある (docs/merge-preflight.md)。
+  #
+  # 先端に宣言が無ければ、先端を含むことは求めず、PR が file に触れて宣言を足していないかだけを見る。
+  def declaration_problem(api, base_path, entry, declared, tip, head_sha)
     base = merge_base(api, base_path, tip, head_sha)
     raise RunError, "base の branch の先端と head の merge-base を読めません" if base.nil?
+    return "behind-base (head が base の branch の先端を含まない。取り込んでから、手元の検査と review をやり直す)" if declared && base != tip
 
-    before = fetch_baseline(api, base_path, base)
-    # base の branch が別の file をここへ移していると、PR が移す前の file に加えた変更が、merge でここへ入る。
-    if !tip_file.nil? && !before.is_a?(Hash) && !added_in_place?(api, base_path, base, tip)
-      return "moved-on-base (base の branch が #{BASELINE_PATH} を別の file から移したか、経緯を確かめられない。" \
-             "base の branch を PR に取り込んで review からやり直すか、人が merge する)"
-    end
-    # PR が file に触れていなければ、merge の結果は先端の file のまま。
-    return nil if same_file?(after, before)
+    head_entry = baseline_entry(api, base_path, head_sha)
+    return nil if head_entry == entry
+    return "changed (宣言のある #{BASELINE_PATH} を PR が変えている。人が merge する)" if declared
+    return nil if head_entry == baseline_entry(api, base_path, base)
 
-    # 触れているときは、先端と head のどちらにも宣言が無いときだけ変わらないとする。PR が file を不正な形に変えたら判定できない
-    # (merge すると、後の PR がすべて判定できなくなる)。
-    texts = [tip_file, after].compact.map { |file| baseline_text(file) }
-    texts.each { |text| parse_baseline(text) }
-    return nil if texts.none? { |text| declares_local_checks?(text) }
+    # PR が file を不正な形に変えたら判定できない (merge すると、後の PR がすべて判定できなくなる)。
+    return nil if parse_baseline(baseline_text(api, base_path, head_sha, head_entry))[:local_checks].nil?
 
-    "changed (PR が #{BASELINE_PATH} に触れていて、local_checks がある。人が merge する)"
-  end
-
-  # Git の中で同じものか (どちらも無いときを含む)。directory のときは、中の OID を比べる。
-  def same_file?(one, other)
-    one, other = [one, other].map do |obj|
-      case obj
-      when Hash then [obj["type"], obj["sha"], regular_file?(obj)]
-      when Array then obj.map { |entry| entry.is_a?(Hash) ? entry["sha"] : raise(RunError, "contents の応答の形が外れます") }
-      end
-    end
-    one == other
-  end
-
-  # 通常の file か。contents API は、symlink でも type を file とし、本文に参照先の中身を、sha に symlink 自身の OID を返す
-  # (2026-12-26 に実測)。本文から計算した blob の OID が sha と合うものだけを、通常の file とする。
-  def regular_file?(obj)
-    return false unless obj["content"].is_a?(String)
-
-    text = decode_baseline(obj["content"], obj["size"])
-    Digest::SHA1.hexdigest("blob #{text.bytesize}\0".b + text) == obj["sha"]
-  rescue BaselineError
-    false
-  end
-
-  # 本文に local_checks の key になりうる文字列があるか。merge の結果の行は、先端か head のどちらかの行なので、両方に無ければ
-  # 結果にも無い。ASCII の \u の表記は元の文字に戻してから見る。
-  def declares_local_checks?(text)
-    text.gsub(/\\u00([0-7]\h)/i) { Regexp.last_match(1).hex.chr }.include?('"local_checks"')
-  end
-
-  # merge-base から先端までの間に、BASELINE_PATH の file がその場所で足されたか (別の file から移したのではないか)。
-  # GitHub が返す file は 300 件までなので、載っていなければ分からない (false)。
-  def added_in_place?(api, base_path, base, tip)
-    obj = api.get("#{base_path}/compare/#{base}...#{tip}?per_page=1")
-    files = obj.is_a?(Hash) ? obj["files"] : nil
-    raise RunError, "compare の応答の形が外れます" unless files.is_a?(Array) && files.all? { |f| f.is_a?(Hash) }
-
-    files.any? { |f| f["filename"] == BASELINE_PATH && f["status"] == "added" }
+    "changed (PR が #{BASELINE_PATH} に local_checks を足している。人が merge する)"
   end
 
   # personal-local-checks verify を起動し、label を返す。出力の全体と exit が決まった組でなければ判定できない。
@@ -638,31 +599,44 @@ module MergePreflight
     label
   end
 
-  # sha の commit の repo-baseline.json の応答。無ければ (404) nil、directory なら配列。
-  def fetch_baseline(api, base_path, sha)
-    obj = api.get("#{base_path}/contents/#{BASELINE_PATH}?ref=#{sha}", allow_404: true)
-    unless obj.nil? || obj.is_a?(Array) || (obj.is_a?(Hash) && obj["sha"].is_a?(String) && obj["sha"].match?(SHA_RE))
-      raise RunError, "contents の応答の形が外れます"
-    end
+  # sha の commit の Git の tree にある BASELINE_PATH の項目 [mode, OID]。無ければ nil。contents API は symlink も file と
+  # 返す (2026-12-26 に実測) ので、有無と種類は tree で見る。
+  def baseline_entry(api, base_path, sha)
+    dir, name = BASELINE_PATH.split("/")
+    parent = tree_entry(api, base_path, sha, dir)
+    return nil if parent.nil? || parent["type"] != "tree"
 
-    obj
+    entry = tree_entry(api, base_path, parent["sha"], name)
+    entry.nil? ? nil : entry.values_at("mode", "sha")
   end
 
-  # fetch_baseline の応答の本文。file が無ければ nil。通常の file でなければ BaselineError。
-  def baseline_text(obj)
-    return nil if obj.nil?
+  # tree (commit の OID でもよい) の直下にある name の項目。無ければ nil。
+  def tree_entry(api, base_path, sha, name)
+    obj = api.get("#{base_path}/git/trees/#{sha}")
+    entries = obj.is_a?(Hash) && obj["truncated"] == false ? obj["tree"] : nil
+    unless entries.is_a?(Array) && entries.all? { |e| e.is_a?(Hash) && e.values_at("path", "mode", "type", "sha").all?(String) }
+      raise RunError, "git/trees の応答の形が外れます"
+    end
 
+    entries.find { |e| e["path"] == name }
+  end
+
+  # sha の commit の BASELINE_PATH の本文。file が無ければ (entry が nil) nil。通常の file でなければ BaselineError。
+  def baseline_text(api, base_path, sha, entry)
+    return nil if entry.nil?
+
+    mode, oid = entry
+    raise BaselineError, "#{BASELINE_PATH} が通常の file ではありません (symlink など)" unless REGULAR_MODES.include?(mode)
+
+    obj = api.get("#{base_path}/contents/#{BASELINE_PATH}?ref=#{sha}")
     size = obj.is_a?(Hash) ? obj["size"] : nil
     unless obj.is_a?(Hash) && obj["type"] == "file" && obj["encoding"] == "base64" && obj["content"].is_a?(String) &&
-           size.is_a?(Integer) && size >= 0
+           size.is_a?(Integer) && size >= 0 && obj["sha"] == oid
       raise BaselineError, "#{BASELINE_PATH} を読めません (応答の形が想定外)"
     end
     raise BaselineError, "#{BASELINE_PATH} が大きすぎます" if size > BASELINE_MAX
 
-    text = decode_baseline(obj["content"], size)
-    raise BaselineError, "#{BASELINE_PATH} が通常の file ではありません (symlink など)" unless regular_file?(obj)
-
-    text
+    decode_baseline(obj["content"], size)
   end
 
   # contents API の base64 (60 文字ごとに改行が入る) を厳密に decode し、本文の byte 数が size と合うことを求める。

@@ -168,8 +168,9 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   - 必要な check (base の `.github/repo-baseline.json` の `required_checks`) が、head ですべて success で、merge state が
     `CLEAN`。必要な check の一覧が無い・空・読めないとき、check の状態を取れないときは、agent は merge しない。
     同じ file に手元の検査 (`local_checks`) があれば、その結果も success であることを求め、`required_checks` の一覧は無くても
-    よい。使えるのは private の repo だけで、宣言のある public の repo では agent は merge しない。宣言を足す PR と、宣言の
-    ある repo で同じ file に触れる PR は、人が merge する (`docs/local-checks.md`。#1061)。
+    よい。使えるのは private の repo だけで、宣言のある public の repo では agent は merge しない。宣言のある repo では、head が
+    base branch の先端を含むことも求める。宣言を足す PR と、宣言のある repo で同じ file を変える PR は、人が merge する
+    (`docs/local-checks.md`。#1061)。
   - squash の本文を `personal-ja-style-check` と public-safety の gate に通した。merge は `--match-head-commit` に full
     SHA を渡して head に固定し、squash で行う。
 - 上の条件は、squash の本文の検査を除いて、配備済みの `personal-merge-preflight <PR番号> --repo <owner/repo>`

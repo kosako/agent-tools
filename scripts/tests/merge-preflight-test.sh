@@ -21,6 +21,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 ruby -r"$script_dir/lib/check_helper" -rjson -ropen3 -rfileutils - "$src" "$repo_root" "$tmp" <<'RUBY'
 src, root, tmp = ARGV
+require "digest"
 require src
 require File.join(root, "shared/scripts/personal-work-marker-check.rb")
 require File.join(root, "shared/scripts/personal-repo-baseline.rb")
@@ -225,24 +226,51 @@ def ok_body(value)
   { "status" => 0, "body" => value }
 end
 
-# contents API の応答 (text が nil なら 404)。
 def blob_oid(text)
   Digest::SHA1.hexdigest("blob #{text.bytesize}\0".b + text.b)
 end
 
-# symlink の応答。GitHub は type を file とし、本文に参照先の中身を、sha に symlink 自身の OID を返す。
-def symlink_body(target, text)
-  file_body(text).tap { |response| response["body"]["sha"] = blob_oid(target) }
-end
-
+# contents API が file に返す応答。
 def file_body(text)
-  return { "status" => 404 } if text.nil?
-
   ok_body("type" => "file", "encoding" => "base64", "size" => text.bytesize, "content" => [text].pack("m"), "sha" => blob_oid(text))
 end
 
 def baseline_path(sha)
   "api repos/#{REPO}/contents/.github/repo-baseline.json?ref=#{sha}"
+end
+
+def tree_path(sha)
+  "api repos/#{REPO}/git/trees/#{sha}"
+end
+
+def github_dir_oid(sha)
+  Digest::SHA1.hexdigest("dir #{sha}")
+end
+
+# 設定 file の置き方。symlink では、GitHub は contents の type を file とし、本文に参照先の中身を、sha に symlink 自身の OID を返す。
+def symlink(target, text)
+  contents = file_body(text)
+  contents["body"]["sha"] = blob_oid(target)
+  { "mode" => "120000", "type" => "blob", "sha" => blob_oid(target), "contents" => contents }
+end
+def executable(text)
+  { "mode" => "100755", "type" => "blob", "sha" => blob_oid(text), "contents" => file_body(text) }
+end
+DIRECTORY = { "mode" => "040000", "type" => "tree", "sha" => "7" * 40, "contents" => { "status" => 0, "body" => [] } }.freeze
+SUBMODULE = { "mode" => "160000", "type" => "commit", "sha" => "5" * 40,
+              "contents" => { "status" => 0, "body" => { "type" => "submodule", "size" => 0, "sha" => "5" * 40 } } }.freeze
+
+# sha の commit の設定 file を、git/trees と contents の応答にする。file は、本文、nil (file が無い)、:no_dir (directory も無い)、
+# :dir_is_link (.github が symlink)、上の置き方の Hash のどれか。
+def put_baseline(exact, sha, file)
+  other = { "path" => "a", "mode" => "100644", "type" => "blob", "sha" => "8" * 40 }
+  dir = { "path" => ".github", "mode" => "040000", "type" => "tree", "sha" => github_dir_oid(sha) }
+  dir.merge!("mode" => "120000", "type" => "blob") if file == :dir_is_link
+  exact[tree_path(sha)] = ok_body("sha" => sha, "truncated" => false, "tree" => file == :no_dir ? [other] : [dir, other])
+  file = { "mode" => "100644", "type" => "blob", "sha" => blob_oid(file), "contents" => file_body(file) } if file.is_a?(String)
+  item = file.is_a?(Hash) ? [file.reject { |key, _| key == "contents" }.merge("path" => "repo-baseline.json")] : []
+  exact[tree_path(github_dir_oid(sha))] = file == :dir_is_link ? { "status" => 1 } : ok_body("sha" => github_dir_oid(sha), "truncated" => false, "tree" => [other] + item)
+  exact[baseline_path(sha)] = file.is_a?(Hash) ? file["contents"] : { "status" => 404 }
 end
 
 def base_map
@@ -261,7 +289,7 @@ def base_map
     "api repos/#{REPO}/compare/#{PR_BASE}...#{HEAD}?per_page=1" => ok_body("merge_base_commit" => { "sha" => MB }),
     "api repos/#{REPO}/compare/#{TIP}...#{HEAD}?per_page=1" => ok_body("merge_base_commit" => { "sha" => MB }),
   }
-  [TIP, MB, HEAD, OTHER].each { |sha| exact[baseline_path(sha)] = file_body(baseline) }
+  [TIP, MB, HEAD, OTHER].each { |sha| put_baseline(exact, sha, baseline) }
   CHECKS.each do |name|
     q = URI.encode_www_form("check_name" => name, "per_page" => 100, "page" => 1)
     exact["api repos/#{REPO}/commits/#{HEAD}/check-runs?#{q}"] =
@@ -604,12 +632,12 @@ ci_path = ->(name) { "api repos/#{REPO}/commits/#{HEAD}/check-runs?#{URI.encode_
 end
 o, _e, s, = run_case { |m| m["exact"][ci_path.call("self-tests (system)")] = ok_body("total_count" => 0, "check_runs" => []) }
 check "ci missing is not ok", s == 1 && o.include?("ci self-tests (system): missing")
-o, _e, s, = run_case { |m| m["exact"]["api repos/#{REPO}/contents/.github/repo-baseline.json?ref=#{TIP}"] = { "status" => 404 } }
+o, _e, s, = run_case { |m| put_baseline(m["exact"], TIP, nil) }
 check "no repo-baseline.json is not ok", s == 1 && o.include?("ci: ci-undefined")
 # baseline が受け付ける名前は、出力の形の外でも確かめる (規則を狭めない。#665 の review の F3)。出力には名前を出さない。
 o, _e, s, gh, = run_case do |m|
   text = '{"required_checks":["テスト","self-tests (3.4)"]}'
-  m["exact"][baseline_path(TIP)] = file_body(text)
+  put_baseline(m["exact"], TIP, text)
   m["exact"][ci_path.call("テスト")] = ok_body("total_count" => 1, "check_runs" => [{ "name" => "テスト", "status" => "completed", "conclusion" => "success" }])
 end
 check "a non-ASCII required check is checked (#{s}: #{o})", s == 0 && o.include?("ci required_checks の 1 番目 (規則の形の外の名前): success") &&
@@ -617,7 +645,7 @@ check "a non-ASCII required check is checked (#{s}: #{o})", s == 0 && o.include?
 check "a non-ASCII check name is encoded in the query", gh.include?(ci_path.call("テスト"))
 o, _e, s, = run_case do |m|
   text = '{"required_checks":[]}'
-  m["exact"][baseline_path(TIP)] = file_body(text)
+  put_baseline(m["exact"], TIP, text)
 end
 check "an empty required_checks cannot be judged", s == 2
 o, _e, s, gh, = run_case
@@ -632,12 +660,15 @@ R_ONLY = '{"required_checks":["self-tests (3.4)"]}'
 require File.join(root, "shared/scripts/personal-local-checks.rb")
 check "the labels of verify are the closed table",
       File.read(File.join(root, "docs/local-checks.md"), encoding: "UTF-8")[/^### verify.*?(?=^## )/m].lines.grep(/\A\| `/).flat_map { |l| l.split("|")[1].scan(/`([a-z-]+)`/).flatten }.sort == MP::LOCAL_CHECKS_LABELS.sort
-# tip・merge-base・head の本文と、head の commit の status を置く。status は [state, 宣言の本文] を古い順に渡す。省くと、tip の宣言の
-# 成功 (宣言が無ければ空)。
-local_map = lambda do |m, tip:, mb: tip, head: tip, statuses: nil, private_repo: true, on_base: nil|
+# 先端 (tip) と head の設定 file と、head の commit の status を置く。mb を渡すと、head は先端を含まず、mb の file の commit で
+# 分かれた形になる。省くと、head は先端を含む。status は [state, 宣言の本文] を古い順に渡す。省くと、tip の宣言の成功 (宣言が
+# 無ければ空)。
+local_map = lambda do |m, tip:, mb: :up_to_date, head: tip, statuses: nil, private_repo: true|
   statuses ||= tip.to_s.include?("local_checks") ? [["pending", tip], ["success", tip]] : []
-  { TIP => tip, MB => mb, HEAD => head }.each { |sha, text| m["exact"][baseline_path(sha)] = text.is_a?(Hash) ? text : file_body(text) }
-  m["exact"]["api repos/#{REPO}/compare/#{MB}...#{TIP}?per_page=1"] = ok_body("files" => on_base) unless on_base.nil?
+  put_baseline(m["exact"], TIP, tip)
+  put_baseline(m["exact"], HEAD, head)
+  put_baseline(m["exact"], MB, mb) unless mb == :up_to_date
+  [PR_BASE, TIP].each { |base| m["exact"]["api repos/#{REPO}/compare/#{base}...#{HEAD}?per_page=1"] = ok_body("merge_base_commit" => { "sha" => mb == :up_to_date ? TIP : MB }) }
   m["exact"]["api --hostname github.com user"] = ok_body("login" => "me")
   m["exact"]["api --hostname github.com repos/#{REPO}"] =
     ok_body("full_name" => REPO, "private" => private_repo, "owner" => { "login" => "me", "type" => "User" })
@@ -648,8 +679,6 @@ local_map = lambda do |m, tip:, mb: tip, head: tip, statuses: nil, private_repo:
   end
   m["exact"]["api --hostname github.com repos/#{REPO}/commits/#{HEAD}/statuses?per_page=100&page=1"] = ok_body(list.reverse)
 end
-in_place = ->(status) { { "filename" => ".github/repo-baseline.json", "status" => status } }
-moved = "local-checks-declaration: moved-on-base"
 # 名前 => [local_map の引数, 期待する exit, 出る行 (括弧の説明は除く), 出ない行の頭]
 local_cases = {
   "local checks alone (M03)" => [{ tip: L_ONLY }, 0, ["local-checks: success"], "ci"],
@@ -659,109 +688,144 @@ local_cases = {
   "both but no local result (M07)" => [{ tip: R_AND_L, statuses: [] }, 1, ["ci self-tests (3.4): success", "local-checks: missing"], "local-checks-declaration"],
   "a rerun that has not finished" => [{ tip: L_ONLY, statuses: [["pending", L_ONLY], ["success", L_ONLY], ["pending", L_ONLY]] }, 1, ["local-checks: pending"], "local-checks-declaration"],
   "a failure" => [{ tip: L_ONLY, statuses: [["pending", L_ONLY], ["failure", L_ONLY]] }, 1, ["local-checks: failure"], "local-checks-declaration"],
-  # base の branch だけが宣言を変えたときは、PR の変更と数えず、今の宣言の結果を求める。
-  "a declaration changed only on the base (M10)" => [{ tip: L_ONLY, mb: L_ONLY.sub("60", "61"), head: L_ONLY.sub("60", "61") }, 0, ["local-checks: success"], "local-checks-declaration"],
-  "a result for the declaration before the base moved" => [{ tip: L_ONLY, mb: L_ONLY.sub("60", "61"), head: L_ONLY.sub("60", "61"), statuses: [["pending", L_ONLY.sub("60", "61")], ["success", L_ONLY.sub("60", "61")]] },
-                                                           1, ["local-checks: stale-declaration"], "local-checks-declaration"],
-  "a declaration added on the base" => [{ tip: R_AND_L, mb: R_ONLY, head: R_ONLY }, 0, ["local-checks: success"], "local-checks-declaration"],
-  "a declared file added on the base" => [{ tip: R_AND_L, mb: nil, head: nil, on_base: [{ "filename" => "x" }, in_place.call("added")] }, 0, ["local-checks: success"], "local-checks-declaration"],
-  # base の branch が別の file をここへ移していると、PR が移す前の file に加えた変更が、merge で入ることがある。
-  "a declared file moved into place on the base" => [{ tip: L_ONLY, mb: nil, head: nil, on_base: [in_place.call("renamed")] }, 1, [moved], "local-checks-declaration: changed"],
-  "a file without a declaration moved into place on the base" => [{ tip: R_ONLY, mb: nil, head: nil, on_base: [in_place.call("renamed")] }, 1, [moved], "local-checks:"],
-  "a file whose history on the base is not listed" => [{ tip: R_ONLY, mb: nil, head: nil, on_base: [{ "filename" => "x", "status" => "added" }] }, 1, [moved], "local-checks:"],
+  "a result for an older declaration" => [{ tip: L_ONLY, statuses: [["pending", L_ONLY.sub("60", "61")], ["success", L_ONLY.sub("60", "61")]] }, 1, ["local-checks: stale-declaration"], "local-checks-declaration"],
 }
 each_case(local_cases) { |(setup, *), m| local_map.call(m, **setup) }.each do |name, (_setup, code, shown, hidden), (o, e, s, *)|
-  check "#{name} exits #{code} (#{s}: #{o}#{e})", s == code && shown.all? { |line| o.lines.any? { |l| l.sub(/ \(.*/, "") == "#{line}\n" || l == "#{line}\n" } } && o.lines.none? { |l| l.start_with?("ci: ", hidden) }
+  check "#{name} exits #{code} (#{s}: #{o}#{e})", s == code && shown.all? { |line| o.include?("#{line}\n") } && o.lines.none? { |l| l.start_with?("ci: ", hidden) }
   no_canary(name, o, e)
 end
 o, _e, s, = run_case { |m| local_map.call(m, tip: R_AND_L); m["exact"][ci_path.call("self-tests (3.4)")] = ok_body("total_count" => 0, "check_runs" => []) }
 check "a missing CI is not covered by the local checks (M06)", s == 1 && o.include?("ci self-tests (3.4): missing") && o.include?("local-checks: success")
 
-# 宣言を変えうる PR は、ほかの条件をすべて満たしても not ok (M09)。設定 file に触れていて、先端か head に宣言があれば、値が
-# 同じでも止める。Git は行ごとに混ぜるので、値の比較では merge の結果が分からない。
-changed = "local-checks-declaration: changed"
+# 宣言のある repo では、head が先端を含まない PR を止める。含まないと、両側の file を見比べても merge の結果は分からない。
+# ほかの条件と手元の検査は、すべて満たしている。
 lines = ->(*items) { items.join("\n") }
 required = ->(*names) { lines.call('{"required_checks":[', *names, "]}") }
 command = ->(*args) { lines.call('{"local_checks":[{"name":"all","command":[', *args, "]}]}") }
-# 名前 => { mb: 分かれたときの本文 (省くと tip), tip: 先端の本文, head: PR の本文 }
+behind = {
+  "the same file on both sides" => { tip: L_ONLY, mb: L_ONLY },
+  "a declaration changed only on the base (M10)" => { tip: L_ONLY, mb: L_ONLY.sub("60", "61"), head: L_ONLY.sub("60", "61") },
+  "a declaration added on the base" => { tip: R_AND_L, mb: R_ONLY, head: R_ONLY },
+  "a declared file added or moved into place on the base" => { tip: L_ONLY, mb: nil, head: nil },
+  "the same declaration added on both sides" => { tip: L_ONLY, mb: R_ONLY, head: L_ONLY },
+  "a declaration changed only by the PR" => { tip: L_ONLY, mb: L_ONLY, head: R_ONLY },
+  # Git は、離れた行の変更を競合なしに混ぜる。前者は head と merge-base の値が、後者は head と先端の値が同じなのに、結果が変わる。
+  "a line that the base turned into a command" => {
+    mb: required.call('"check",', '"unit",', '"ui"'), tip: command.call('"check",', '"unit",', '"ui"'),
+    head: required.call('"check",', '"lint",', '"ui"')
+  },
+  "the same arguments removed on other lines" => {
+    mb: command.call('"make",', '"clean", "test",', '"clean",', '"test", "clean",', '"package"'), tip: command.call('"make",', '"clean",', '"test", "clean",', '"package"'),
+    head: command.call('"make",', '"clean", "test",', '"clean",', '"package"')
+  },
+  "a head that breaks the file" => { tip: L_ONLY, mb: R_ONLY, head: "{" },
+}
+each_case(behind) { |setup, m| local_map.call(m, **setup) }.each do |name, _setup, (o, e, s, *)|
+  check "a declared repo with #{name} needs the base tip in the head (#{s}: #{o}#{e})",
+        s == 1 && o.include?("local-checks: success\n") && o.scan(/^local-checks-declaration: \S+/) == ["local-checks-declaration: behind-base"] && !o.include?("merge-preflight: ok")
+end
+
+# 宣言を変える PR と足す PR は、ほかの条件をすべて満たしても止める (M09)。
 changing = {
-  "adds the first declaration" => { tip: R_ONLY, head: R_AND_L },
-  "adds the first file" => { tip: nil, head: L_ONLY },
   "changes a command" => { tip: L_ONLY, head: L_ONLY.sub("check.sh", "other.sh") },
   "changes a limit" => { tip: L_ONLY, head: L_ONLY.sub("60", "61") },
   "removes the key" => { tip: R_AND_L, head: R_ONLY },
   "removes the file" => { tip: R_AND_L, head: nil },
+  "removes the directory" => { tip: R_AND_L, head: :no_dir },
   "changes only the required checks of a declared file" => { tip: R_AND_L, head: R_AND_L.sub('"self-tests (3.4)"', '"self-tests (3.4)","x"') },
   "changes only the format of a declared file (M11)" => { tip: L_ONLY, head: JSON.pretty_generate(JSON.parse(L_ONLY)) },
-  # base の branch が file に宣言を足した後に、PR が file を消す・移す・直す。
-  "removes the file while the base adds a declaration" => { tip: R_AND_L, mb: R_ONLY, head: nil },
-  "edits the file while the base adds a declaration" => { tip: R_AND_L, mb: R_ONLY, head: "#{R_ONLY} " },
-  # Git は、離れた行の変更を競合なしに混ぜる。前者は head と merge-base の値が、後者は head と先端の値が同じなのに、結果が変わる。
-  "edits a line that the base turned into a command" => {
-    mb: required.call('"check",', '"unit",', '"ui"'), tip: command.call('"check",', '"unit",', '"ui"'),
-    head: required.call('"check",', '"lint",', '"ui"')
-  },
-  "removes the same arguments on other lines" => {
-    mb: command.call('"make",', '"clean", "test",', '"clean",', '"test", "clean",', '"package"'), tip: command.call('"make",', '"clean",', '"test", "clean",', '"package"'),
-    head: command.call('"make",', '"clean", "test",', '"clean",', '"package"')
-  },
-  "adds the key in an escaped form" => { tip: R_ONLY, head: R_AND_L.sub("local_checks", 'loc\\u0061l\\u005Fchecks') },
   "puts the declaration in a form that verify refuses" => { tip: L_ONLY, head: '{"local_checks":["x"]}' },
+  "breaks a declared file" => { tip: L_ONLY, head: "{" },
+  # contents API の応答は、本文も OID も先端と同じになる。
+  "turns a declared file into a symlink to a file named like its text" => { tip: L_ONLY, head: symlink(L_ONLY, L_ONLY) },
+  "makes a declared file executable" => { tip: L_ONLY, head: executable(L_ONLY) },
+  "adds the first declaration" => { tip: R_ONLY, head: R_AND_L },
+  "adds the first file" => { tip: nil, head: L_ONLY },
+  "adds the first declaration from an older base" => { tip: R_ONLY, mb: R_ONLY, head: R_AND_L },
+  "adds a declaration to a file that the base has changed" => { tip: "#{R_ONLY} ", mb: R_ONLY, head: R_AND_L },
+  "adds the key in an escaped form" => { tip: R_ONLY, head: R_AND_L.sub("local_checks", 'loc\\u0061l\\u005Fchecks') },
 }
-each_case(changing) { |setup, m| local_map.call(m, **setup) }.each do |name, _setup, (o, e, s, *)|
-  check "a PR that #{name} is left to a human (#{s}: #{o}#{e})", s == 1 && o.include?(changed) && !o.include?("head: #{HEAD}\nmerge-preflight")
+# 標準の JSON に無い書き方も、この Ruby の JSON が key として読むなら止める。読めないなら、判定できない。
+odd = R_AND_L.sub("local_checks", 'local\\_checks')
+odd_is_read = begin
+  JSON.parse(odd).key?("local_checks")
+rescue JSON::ParserError
+  false
 end
-submodule = ok_body("type" => "submodule", "size" => 0, "sha" => "5" * 40)
+changing["adds the key with an escape outside the standard"] = { tip: R_ONLY, head: odd } if odd_is_read
+each_case(changing) { |setup, m| local_map.call(m, **setup) }.each do |name, _setup, (o, e, s, *)|
+  check "a PR that #{name} is left to a human (#{s}: #{o}#{e})",
+        s == 1 && o.scan(/^local-checks-declaration: \S+/) == ["local-checks-declaration: changed"] && !o.include?("merge-preflight: ok")
+end
+
+# 宣言の無い repo では、head が先端を含むことを求めない。PR が file に触れていなければ、file が不正でも判定する。
+broken = '{"required_checks":[]}'
 big = JSON.generate("required_checks" => ["x" * (70 * 1024)])
 keeping = {
-  "only the required checks of a file without a declaration" => { tip: R_ONLY, head: R_ONLY.sub('"self-tests (3.4)"', '"self-tests (3.4)","x"') },
-  "nothing but the existence of a file without a declaration" => { tip: R_ONLY, head: nil },
-  "the file to the same one as on the base" => { tip: L_ONLY, mb: R_ONLY, head: L_ONLY },
-  # merge-base の file が不正でも、PR が触れていないか、head で直っていれば判定する。
-  "a broken file to another valid one" => { tip: R_ONLY, mb: '{"required_checks":[]}', head: "#{R_ONLY} " },
-  "nothing while the base repairs the file" => { tip: R_ONLY, mb: '{"required_checks":[]}', head: '{"required_checks":[]}' },
-  "nothing while the base shrinks the file" => { tip: L_ONLY, mb: big, head: big },
-  "nothing while the base replaces a submodule" => { tip: L_ONLY, mb: submodule, head: submodule },
-  "nothing while the base replaces a symlink" => { tip: L_ONLY, mb: symlink_body("a.json", R_ONLY), head: symlink_body("a.json", L_ONLY) },
+  "leaves the file alone" => { tip: R_ONLY },
+  "leaves the file alone on an older base" => { tip: R_ONLY, mb: R_ONLY },
+  "changes only the required checks" => { tip: R_ONLY, head: R_ONLY.sub('"self-tests (3.4)"', '"self-tests (3.4)","x"') },
+  "names a required check local_checks" => { tip: R_ONLY, head: '{"required_checks":["self-tests (3.4)","local_checks"]}' },
+  "removes the file" => { tip: R_ONLY, head: nil },
+  "removes the directory" => { tip: R_ONLY, head: :no_dir },
+  "replaces the directory with a symlink" => { tip: R_ONLY, head: :dir_is_link },
+  "makes the file executable" => { tip: R_ONLY, head: executable(R_ONLY) },
+  "adds the file that the base has added" => { tip: R_ONLY, mb: nil, head: R_ONLY },
+  "is older than the file" => { tip: R_ONLY, mb: nil, head: nil },
+  "is older than the end of the local checks" => { tip: R_ONLY, mb: R_AND_L, head: R_AND_L },
+  "repairs the file" => { tip: R_ONLY, mb: broken, head: "#{R_ONLY} " },
+  "is older than the repair of the file" => { tip: R_ONLY, mb: broken, head: broken },
+  "is older than the cut of a big file" => { tip: R_ONLY, mb: big, head: big },
+  "is older than the replacement of a symlink" => { tip: R_ONLY, mb: symlink("a.json", R_ONLY), head: symlink("a.json", L_ONLY) },
+  "is older than the replacement of a submodule" => { tip: R_ONLY, mb: SUBMODULE, head: SUBMODULE },
+  "is older than the replacement of a directory" => { tip: R_ONLY, mb: DIRECTORY, head: DIRECTORY },
 }
 each_case(keeping) { |setup, m| local_map.call(m, **setup) }.each do |name, _setup, (o, e, s, *)|
-  check "a PR that changes #{name} is not a change of the declaration (#{s}: #{o}#{e})", s == 0 && !o.include?("local-checks-declaration")
+  check "a PR that #{name} passes in a repo without a declaration (#{s}: #{o}#{e})", s == 0 && !o.include?("local-checks")
 end
-o, e, s, = run_case { |m| local_map.call(m, tip: R_ONLY, head: nil, on_base: [in_place.call("added")]); m["exact"][baseline_path(MB)] = ok_body([]) }
-check "a directory in the merge-base does not stop the judgement (#{s}: #{o}#{e})", s == 0
 
 # 判定できないとき (M12・M13)。required_checks が成功していても、省いて通さない。
+failed = { "status" => 1 }
 unreadable = {
   "a declaration that verify refuses" => ->(m) { local_map.call(m, tip: '{"required_checks":["self-tests (3.4)"],"local_checks":["x"]}', statuses: []) },
-  "a failure to read the head's file" => ->(m) { local_map.call(m, tip: R_AND_L); m["exact"][baseline_path(HEAD)] = { "status" => 1 } },
-  "a failure to read the merge-base's file" => ->(m) { local_map.call(m, tip: R_AND_L, head: R_ONLY, on_base: [in_place.call("added")]); m["exact"][baseline_path(MB)] = { "status" => 1 } },
-  "a head that breaks the file" => ->(m) { m["exact"][baseline_path(HEAD)] = file_body("{") },
-  "a head that breaks a declared file" => ->(m) { local_map.call(m, tip: L_ONLY, head: "{") },
-  "a broken compare for a new file on the base" => ->(m) { local_map.call(m, tip: R_ONLY, mb: nil, head: nil, on_base: {}) },
+  "a head that breaks the file" => ->(m) { local_map.call(m, tip: R_ONLY, head: "{") },
+  "a head that turns the file into a symlink" => ->(m) { local_map.call(m, tip: R_ONLY, head: symlink("a.json", R_ONLY)) },
+  "a head that turns the file into a symlink to a file named like its text" => ->(m) { local_map.call(m, tip: R_ONLY, head: symlink(R_ONLY, R_ONLY)) },
+  "a head that turns a symlink into a file with its target" => ->(m) { local_map.call(m, tip: R_ONLY, mb: symlink("a.json", R_ONLY), head: "a.json") },
+  "a head that turns the file into a directory" => ->(m) { local_map.call(m, tip: R_ONLY, head: DIRECTORY) },
+  "a declared base whose file is a symlink" => ->(m) { local_map.call(m, tip: symlink("a.json", L_ONLY), statuses: [["pending", L_ONLY], ["success", L_ONLY]]) },
+  "a base whose file is a symlink" => ->(m) { local_map.call(m, tip: symlink("a.json", R_ONLY)) },
+  "a base whose file is a directory" => ->(m) { local_map.call(m, tip: DIRECTORY, head: R_ONLY) },
   # personal-local-checks は github.com だけを読む。別の host の同じ名前の repo に、その結果を使わない。
   "a declared repo on another host" => ->(m) { local_map.call(m, tip: L_ONLY); set_pull(m, "url", "https://ghe.example.invalid/api/v3/repos/#{REPO}/pulls/#{PR}") },
-  # symlink は、参照先の変更が merge で入りうるので、本文が同じでも通さない。
-  "a head whose file is a symlink" => ->(m) { local_map.call(m, tip: R_ONLY, head: symlink_body("template.json", R_ONLY)) },
-  # symlink と、参照先の path を本文にした通常の file は、OID が同じ。
-  "a head that turns a symlink into a file with its target" => ->(m) { local_map.call(m, tip: R_ONLY, mb: symlink_body("a.json", R_ONLY), head: "a.json") },
-  "a base whose file is a symlink" => ->(m) { local_map.call(m, tip: symlink_body("template.json", L_ONLY), statuses: [["pending", L_ONLY], ["success", L_ONLY]]) },
-  "files without an OID" => ->(m) { local_map.call(m, tip: R_ONLY, mb: "{}", head: R_AND_L); [MB, HEAD].each { |sha| m["exact"][baseline_path(sha)]["body"].delete("sha") } },
-  "a base whose file is a directory" => ->(m) { m["exact"][baseline_path(TIP)] = ok_body([]) },
-  "a head whose file is a directory" => ->(m) { m["exact"][baseline_path(HEAD)] = ok_body([]) },
+  # tree と contents の応答がそろわない、読めない、形が外れるとき。
+  "a file whose contents are missing" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][baseline_path(TIP)] = { "status" => 404 } },
+  "contents with another OID" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][baseline_path(HEAD)] = file_body(R_ONLY) },
+  "a failure to read the head's tree" => ->(m) { local_map.call(m, tip: R_AND_L); m["exact"][tree_path(HEAD)] = failed },
+  "a failure to read the head's file" => ->(m) { local_map.call(m, tip: R_ONLY, head: "#{R_ONLY} "); m["exact"][baseline_path(HEAD)] = failed },
+  "a failure to read the merge-base's tree" => ->(m) { local_map.call(m, tip: R_ONLY, mb: R_ONLY, head: "#{R_ONLY} "); m["exact"][tree_path(MB)] = failed },
+  "a tree that is cut short" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][tree_path(github_dir_oid(HEAD))]["body"].merge!("truncated" => true, "tree" => []) },
+  "a tree without the mark of a cut" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(TIP)]["body"].delete("truncated") },
+  "a tree whose item has no mode" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(github_dir_oid(TIP))]["body"]["tree"].last.delete("mode") },
+  # 項目を見つけられないだけなら「file が無い」と読めてしまう。
+  "a head's tree whose item has no path" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][tree_path(github_dir_oid(HEAD))]["body"]["tree"].last.delete("path") },
+  "a tree that is not a list" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(TIP)]["body"]["tree"] = {} },
 }
+unreadable["an escape that is not read"] = ->(m) { local_map.call(m, tip: R_ONLY, head: odd) } unless odd_is_read
 each_case(unreadable) { |change, m| change.call(m) }.each do |name, _change, (o, e, s, *)|
   check "#{name} cannot be judged (#{s}: #{o}#{e})", s == 2 && o.empty?
   no_canary(name, o, e)
 end
-# API の上限 (84 回)。宣言を足す前の上限 (80 回) で判定できた 70 件の check は、宣言の比較の呼び出しが最も多いときも判定できる。
+# API の上限 (88 回)。宣言を足す前の上限 (80 回) で判定できた 70 件の check は、設定 file を最も多く読むときも判定できる。
 many = lambda do |m, count|
   names = Array.new(count) { |i| "check-#{i}" }
-  local_map.call(m, tip: JSON.generate("required_checks" => names), mb: nil, head: nil, on_base: [in_place.call("added")])
+  text = JSON.generate("required_checks" => names)
+  local_map.call(m, tip: text, mb: R_ONLY, head: "#{text} ")
   names.each { |name| m["exact"][ci_path.call(name)] = ok_body("total_count" => 1, "check_runs" => [{ "name" => name, "status" => "completed", "conclusion" => "success" }]) }
 end
 fits, over = each_case("70 checks" => 70, "72 checks" => 72) { |count, m| many.call(m, count) }.map(&:last)
-check "seventy checks fit in the limit (#{fits[2]}: #{fits[1]} #{fits[3].size})", fits[2] == 0 && fits[3].size == 83
-check "more calls than the limit cannot be judged (#{over[2]} #{over[3].size})", over[2] == 2 && over[0].empty? && over[3].size == 84
+check "seventy checks fit in the limit (#{fits[2]}: #{fits[1]} #{fits[3].size})", fits[2] == 0 && fits[3].size == 87
+check "more calls than the limit cannot be judged (#{over[2]} #{over[3].size})", over[2] == 2 && over[0].empty? && over[3].size == 88
 # personal-local-checks の出力と exit の組が決まった形でなければ判定できない。
 stubbed = File.join(tmp, "stubbed")
 FileUtils.cp_r(deploy, stubbed)

@@ -10,11 +10,12 @@ private の repo では有料の枠を使います。
 
 ## 流れ
 
-1. 宣言を `.github/repo-baseline.json` に書く PR を出します。宣言を足す PR と、宣言のある repo でこの file に触れる PR は、人が
+1. 宣言を `.github/repo-baseline.json` に書く PR を出します。宣言を足す PR と、宣言のある repo でこの file を変える PR は、人が
    merge します。何を手元で走らせれば merge してよいかを、agent が自分で決めないためです。
-2. 宣言が base branch に入った後は、PR ごとに、head を checkout した作業ツリーで `run` を走らせます。head に commit を足したときと、
-   base branch の宣言が変わったときは、走らせ直します。
-3. `personal-merge-preflight` が `verify` を呼びます。`required_checks` もある repo では、両方が success のときだけ通ります。
+2. 宣言が base branch に入った後は、PR ごとに、base branch の先端を取り込んでから、head を checkout した作業ツリーで `run` を
+   走らせます。head に commit を足したときと、base branch が進んだときは、取り込みからやり直します。
+3. `personal-merge-preflight` が `verify` を呼びます。`required_checks` もある repo では、両方が success のときだけ通ります。先端を
+   含まない head は通しません ([理由](merge-preflight.md#宣言のある-repo-で先端を含む-head-だけを通す理由))。
 
 public の repo では使えません。宣言があると、`required_checks` が成功していても通らないので、公開に切り替える前に、宣言を
 消して `required_checks` に移します。
