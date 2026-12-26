@@ -55,10 +55,19 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
 2. PR の状態: `state` が `open` で、merge されていない (`pr: not-open`)。label `merge-hold` が付いていれば `hold: labeled` で
    not ok、付いていなければ `hold: none` です (下の「人の確認を待つ PR の label」)。`labels` が無い、または形が外れるときは
    判定できない (exit 2) とします。
+   - 作者 (#1091): `pulls/<n>` の `user` が、gh で認証している user 自身 (数値の id の一致) なら `author: self`、表の bot
+     (login・id・type の一致) なら `author: bot(dependabot)` です。どちらでもなければ `author: other` で not ok です。
+     作者が合っても、head が base と別の repository にあるか、head の repository が無ければ、`author: other-repository` で
+     not ok です。どちらの PR も、人が review して merge します。残りの条件は、理由をまとめて出すために最後まで調べます。
+   - routing preflight も同じ条件で止めます。ここでもう一度見るのは、routing の結果だけに merge の可否を任せないためです。
+     2 つの script の見方が同じことは、同じ入力の組を当てる test で固定しています。
+   - 作者の login・id・type、認証している user の id、base の repository を読めないときは、判定できない (exit 2) とします。id は
+     正の整数だけを受け付けます。
 3. routing: `personal-review-routing-preflight` を、`pulls/<n>` で読んだ base と head に固定して起動します
    (`--expect-base` / `--expect-head`)。exit 0 なら最後の行から author と reviewer を読みます。author と reviewer の組が
    `personal-review-request` の表に無いとき、commit が 0 のときは判定できない (exit 2) とします。exit 1 は
-   `routing: fail-closed` で not ok (人が review する)、exit 2 と出力の形の外れは判定できない (exit 2)。
+   `routing: fail-closed` で not ok (人が review する)、exit 2 と出力の形の外れは判定できない (exit 2)。bot の PR かどうかが
+   routing の author と 2 の作者で食い違うときは、`routing: author-mismatch` で not ok とし、review の結果を読みません。
 4. review の結果: コメントを全件読み (数が `pulls/<n>` の `comments` と合わない、id が重なりなく増える順でないときは
    判定できない)、gh で認証している user の最後の結果コメントを使います。結果コメントの候補は、決まった 3 行 (見出し・
    verdict・Finding summary) のどれかに近い行を持つコメントです。近い行とは、行の頭 (空白・引用・list・番号・太字や
@@ -116,14 +125,21 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
 7. merge state: 最後に読んだ `pulls/<n>` の `mergeable_state` が `clean`。`unknown` は GitHub がまだ計算していない状態
    なので判定できない (exit 2。数秒おいてやり直す)。ほかの値 (`blocked`・`behind`・`dirty`・`draft`・`unstable`・
    `has_hooks`) は not ok で、表に無い値は `other` と出します。
-8. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の
-   有無などが変わっていれば判定できない (exit 2。やり直す)。
+8. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・作者・repository・コメントの数・label
+   `merge-hold` の有無などが変わっていれば判定できない (exit 2。やり直す)。
 
 PR の `base.sha` (GitHub の API の `baseRefOid` も同じ) は、PR を作ったときか最後に更新したときの base で、今の base の
 branch の先端より古いことがあります。そのため 4 と 5 は、base の branch の先端を `git/ref/heads/<ref>` で読み直して
 使います。routing preflight には、`pulls/<n>` の値をそのまま渡します (preflight も同じ値と照合するため)。branch の名前は
 git の規則のまま受け付け (空・制御文字・不正な UTF-8 だけを判定できないとする)、URL には `/` で分けた部分ごとに
 percent-encode して埋めます。
+
+## 作者の条件で見分けないもの
+
+2 の作者の条件は、PR を作った account と、head のある repository だけを見ます (#1091)。次の 2 つは見分けません。
+
+- 同じ repository に push できる人が、自分の PR の branch に足した commit。write 権限を渡した相手は信頼する前提です。
+- 自分がほかの人の変更を取り込んで作った PR。自分の PR として扱うので、取り込む前に中身を見ます。
 
 ## 宣言のある repo で先端を含む head だけを通す理由
 
@@ -188,5 +204,5 @@ gh pr edit "$pr" --repo "$repo" --add-label merge-hold
 ## test
 
 `scripts/tests/merge-preflight-test.sh`。決まった行の形が `personal-work-marker-check` と同じこと、`repo-baseline.json`
-と `check-runs` の読み方が隣の script と同じことを require して確かめます。判定の全体は PATH 上の fake gh と routing
+と `check-runs`、PR の作者と repository の読み方が隣の script と同じことを require して確かめます。判定の全体は PATH 上の fake gh と routing
 preflight の stub で、条件ごとに満たす場合と満たさない場合を確かめます (network には触れません)。

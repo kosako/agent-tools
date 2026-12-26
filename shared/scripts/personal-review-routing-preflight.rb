@@ -15,6 +15,9 @@
 # - fail-closed (exit 1・自動で片側に倒さない): 1 commit に複数 AI トレーラ (1 commit に model の
 #   異なる OpenCode トレーラを含む) / 複数 AI の commit 混在 / トレーラ欠落 commit (人間・不明) /
 #   AI トレーラ皆無 / OpenCode トレーラの形が不正か系列が曖昧 / 表に無い分類。
+# - trailer で判定するのは、PR の作者が gh で認証している user 自身で (数値の id の一致)、head が base と同じ repository にある
+#   PR だけ (#1091)。commit を読む前に見て、外れれば fail-closed (人の review)。作者の id・認証している user の id・base の
+#   repository を読めなければ exit 2。同じ repository に push できる人が足した commit は、作者では見分けない。
 # - fail-closed 後の扱い (元の author を確かめられる trailer の付け直し・分割・human review。reviewer の上書きは無い。#415) は skill の領分。
 # - bot の PR (#553): PR の author (`pulls/<n>` の user) が閉じた表 BOTS の bot なら、trailer ではなく GitHub の API の
 #   印で判定する。全 commit が「author が同じ bot (login / id / type)、committer が GitHub (web-flow)、GitHub の署名が
@@ -23,7 +26,7 @@
 #   route では `head: <検証済みの head の OID>` の行も出す (personal-dependabot-pin-check の対象と照合するため)。
 #   1 つでも外れれば fail-closed で、trailer の route へは戻さない (表に無い bot の PR も fail-closed)。表は github.com の
 #   account に対するもので、GH_HOST が別の host なら当てない。この印は「GitHub が bot として作った commit」の確認で、
-#   変更を生成した主体の証明ではない。PR の author が bot でなければ従来どおり trailer だけで判定する (出力は不変)。
+#   変更を生成した主体の証明ではない。PR の author が bot でなければ、上の条件を見てから trailer で判定する。
 # - 系列の判定は provider/model の文字列への regex で、alias で系列が隠れた model は「それ以外」
 #   (reviewer = Claude) に倒れる (honest-label)。
 #
@@ -36,14 +39,14 @@
 # OPENCODE_NAME_RE)。単一ファイル配布のため
 # require で共有できない。**変更するときは両方を同時に直す**。
 #
-# 依存: gh (認証済み)。読み取りは pulls/<n> (PR の author と head / base) と pulls/<n>/commits の REST のみ。`gh pr view --json
-# commits` は先頭 100 commit しか返さない (pagination なし) ため使わない — 全件を
+# 依存: gh (認証済み)。読み取りは pulls/<n> (PR の author と head / base)、user (bot でない PR だけ)、pulls/<n>/commits の
+# REST のみ。`gh pr view --json commits` は先頭 100 commit しか返さない (pagination なし) ため使わない — 全件を
 # `gh api --paginate --slurp` で取る (plain --paginate は array endpoint でページ境界に
 # `][` を挟み不正 JSON になる既知の落とし穴があるため --slurp + flatten。#160 の前例)。
 # - 対象の固定 (#576): `--expect-base <OID>` / `--expect-head <OID>` (40 桁の hex) を渡すと、PR の base / head がその OID と
 #   一致し、取得した commit が PR の commits の数と head に一致するとき (取得の途中で head が動いていない) だけ判定する
-#   (どの route でも)。commit を取った後にも PR を読み直し、base / head が変わっていないことを確かめる (取る途中で base が
-#   変わると、commit の数と末尾が同じまま列だけが変わりうる)。外れれば exit 2 (対象が動いた。review の対象の取得から
+#   (どの route でも)。commit を取った後にも PR を読み直し、base / head と作者・repository が変わっていないことを確かめる
+#   (取る途中で base が変わると、commit の数と末尾が同じまま列だけが変わりうる)。外れれば exit 2 (対象が動いた。review の対象の取得から
 #   やり直す)。author を判定した commit の列と、
 #   caller が review する base / head を同じものにするため。渡さなければ今までどおり (bot の route だけ commit の列を照合する)。
 # exit: 0 = routing 確定 / 1 = fail-closed / 2 = usage・入力・gh エラー・対象の不一致。
@@ -240,6 +243,21 @@ module ReviewRoutingPreflight
     raise ArgumentError, "gh の応答を JSON として解釈できません"
   end
 
+  # GitHub の数値の id (account と repository) として受け付ける値か。文字列や小数を数に直さない。
+  def github_id?(value)
+    value.is_a?(Integer) && value.positive?
+  end
+
+  # gh で認証している user の数値の id。login は変わりうるので使わない。
+  def fetch_own_id
+    user = JSON.parse(gh_api(%w[gh api user]))
+    raise ArgumentError, "gh で認証している user の id を読めません" unless user.is_a?(Hash) && github_id?(user["id"])
+
+    user["id"]
+  rescue JSON::ParserError
+    raise ArgumentError, "gh の応答を JSON として解釈できません"
+  end
+
   # user object が閉じた表の bot (login・numeric id・type の 3 つ) に一致するか。id は Integer に限る (Ruby の == は 49699333.0
   # を同じとみなす。#553 round 2)。
   def bot_user?(user, login, id)
@@ -268,7 +286,7 @@ module ReviewRoutingPreflight
   # head / base の repository の identity (numeric id と full_name)。形が外れれば nil。
   def repo_identity(side)
     repo = side.is_a?(Hash) ? side["repo"] : nil
-    return nil unless repo.is_a?(Hash) && repo["id"].is_a?(Integer) && repo["full_name"].is_a?(String)
+    return nil unless repo.is_a?(Hash) && github_id?(repo["id"]) && repo["full_name"].is_a?(String) && !repo["full_name"].empty?
 
     [repo["id"], repo["full_name"]]
   end
@@ -277,6 +295,17 @@ module ReviewRoutingPreflight
     head = repo_identity(pull["head"])
     base = repo_identity(pull["base"])
     !head.nil? && head == base
+  end
+
+  # bot でない PR を trailer で判定してよいか (#1091)。よければ nil、だめなら fail-closed の理由。作者の id か base の repository
+  # を読めないときは判定できない (ArgumentError = exit 2)。head の repository が無い・読めないときは、別の repository とする。
+  def origin_problem(pull, own_id)
+    raise ArgumentError, "PR の作者の id を読めません" unless github_id?(pull["user"]["id"])
+    raise ArgumentError, "PR の base の repository を読めません" if repo_identity(pull["base"]).nil?
+    return "PR の作者が gh で認証している user ではない (trailer では routing しない。人が review する)" unless pull["user"]["id"] == own_id
+    return "PR の head が base と別の repository (trailer では routing しない。人が review する)" unless same_repository?(pull)
+
+    nil
   end
 
   # 取得した commit の列が PR の状態 (commits の数と head.sha) と一致するか (取得の途中で head が動いていない)。
@@ -365,9 +394,11 @@ module ReviewRoutingPreflight
     [positional, values, nil]
   end
 
-  # PR の今の base / head の OID の組 (形が外れれば nil を含む)。
+  # PR の今の対象: base / head の OID と repository、作者 (形が外れれば nil を含む)。
   def pull_target(pull)
-    %w[base head].map { |side| pull[side].is_a?(Hash) ? pull[side]["sha"] : nil }
+    sides = %w[base head].map { |side| [pull[side].is_a?(Hash) ? pull[side]["sha"] : nil, repo_identity(pull[side])] }
+    user = pull["user"].is_a?(Hash) ? pull["user"].values_at("id", "login", "type") : nil
+    [sides, user]
   end
 
   # PR の base / head が期待した OID と一致するか (渡されたものだけを見る)。
@@ -410,6 +441,12 @@ module ReviewRoutingPreflight
     when :foreign_host_bot
       warn "review-routing-preflight: fail-closed: bot の PR だが GH_HOST が github.com でない (bot の表は github.com の account のもの。人が review する)"
       return 1
+    when :human
+      problem = origin_problem(pull, fetch_own_id)
+      unless problem.nil?
+        warn "review-routing-preflight: fail-closed: #{problem}"
+        return 1
+      end
     end
 
     commits = fetch_commits(pr_number, repo)
@@ -418,12 +455,12 @@ module ReviewRoutingPreflight
       warn "review-routing-preflight: error: 取得した commit が PR の状態 (commits の数と head) と一致しません (やり直す)"
       return 2
     end
-    # 対象を固定したときは、commit を取った後にも PR を読み直し、base / head が取る前と同じで期待した OID のままかを
-    # 確かめる。取る途中で base が変わると、commit の数と末尾が同じまま、commit の列 (と author) だけが変わりうる (#576 review)。
+    # 対象を固定したときは、commit を取った後にも PR を読み直し、base / head と作者・repository が取る前と同じで、期待した OID の
+    # ままかを確かめる。取る途中で base が変わると、commit の数と末尾が同じまま、commit の列 (と author) だけが変わりうる (#576 review)。
     if expecting
       after = fetch_pull(pr_number, repo)
       unless pull_target(after) == pull_target(pull) && target_matches?(after, expect)
-        warn "review-routing-preflight: error: commit の取得の途中で PR の base / head が変わりました (対象が動いた。review の対象の取得からやり直す)"
+        warn "review-routing-preflight: error: commit の取得の途中で PR の base / head か作者・repository が変わりました (対象が動いた。review の対象の取得からやり直す)"
         return 2
       end
     end
