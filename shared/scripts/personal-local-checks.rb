@@ -205,7 +205,8 @@ module LocalChecks
   end
 
   # head の status のうち、context が CONTEXT のものを新しい順に 2 件まで返す。応答は id の大きい順に並ぶ。作成者や state で
-  # 絞る前に最新を選ぶ (古い成功に戻らないため)。並びが乱れたとき (読む途中で足されたときを含む) は判定しない。
+  # 絞る前に最新を選ぶ (古い成功に戻らないため)。並びが乱れたとき (読む途中で足されたときを含む) は判定しない。読んだ page は、
+  # 2 件が見つかった後の要素も見る (後ろに新しい status があれば、古い成功を最新と取り違えるため)。
   def read_statuses(api, repo, head)
     found = []
     last_id = nil
@@ -220,9 +221,8 @@ module LocalChecks
 
         last_id = id
         found << status if status["context"].casecmp?(CONTEXT)
-        return found if found.size == 2
       end
-      return found if list.size < PER_PAGE
+      return found.first(2) if found.size >= 2 || list.size < PER_PAGE
     end
     raise Stop, "status が多すぎて、最新の結果を読み切れません"
   end
@@ -330,12 +330,13 @@ module LocalChecks
     safe_run = File.join(File.dirname(File.realpath(__FILE__)), SAFE_RUN_NAME)
     raise Stop, "#{SAFE_RUN_NAME} が同じ directory にありません (配備を確認)" unless File.file?(safe_run) && File.executable?(safe_run)
 
+    install_traps
     head, tip, declaration = read_run_target(api, repo, options[:number])
     root = git("rev-parse", "--show-toplevel").chomp
     require_clean(root, head)
     $stdout.puts "target: base #{tip} / head #{head}"
 
-    install_traps
+    stop_if_interrupted
     description = "v1 run=#{SecureRandom.hex(8)} decl=#{declaration.digest}"
     post_status(api, repo, head, "pending", description)
     results = declaration.checks.map { |check| run_one(safe_run, root, head, check) }
@@ -414,17 +415,19 @@ module LocalChecks
     raise Stop, "status を付けた応答の形が外れます"
   end
 
-  # 検査を 1 つ走らせる。成功なら true、失敗なら false。結果と読めないときと、検査が HEAD か作業ツリーを変えたときは Stop。
+  # 検査を 1 つ走らせる。成功なら true、失敗なら false。結果と読めないときと、HEAD か作業ツリーが変わっていたときは Stop。
+  # 起動の直前にも見るのは、status を付けている間などに、別の process が別の commit を checkout しうるため。
   def run_one(safe_run, root, head, check)
+    require_clean(root, head)
     stop_if_interrupted
     $stderr.puts "#{NAME}: #{check.name} を走らせます"
     reason = Dir.mktmpdir("personal-local-checks-") do |dir|
       report = File.join(dir, "report.json")
-      wait_child(Process.spawn([safe_run, safe_run], "--max-footprint-mb", check.max_footprint_mb.to_s, "--max-seconds",
-                               check.max_seconds.to_s, "--report", report, "--", *check.command,
-                               chdir: root, in: File::NULL, out: 2, err: 2))
+      status = wait_child(Process.spawn([safe_run, safe_run], "--max-footprint-mb", check.max_footprint_mb.to_s, "--max-seconds",
+                                        check.max_seconds.to_s, "--report", report, "--", *check.command,
+                                        chdir: root, in: File::NULL, out: 2, err: 2))
       stop_if_interrupted
-      failure_reason(load_report(report), check)
+      failure_reason(load_report(report), status, check)
     end
     $stdout.puts "check #{check.name}: #{reason.nil? ? 'success' : "failure (#{reason})"}"
     $stdout.flush
@@ -434,10 +437,13 @@ module LocalChecks
     raise Stop, "#{SAFE_RUN_NAME} を起動できません"
   end
 
-  # safe-run の終わりを待つ。中断を受けたら TERM を 1 回送り、safe-run が検査を止め終えるまで待つ。
+  # safe-run の終わりを待ち、終わり方を返す。中断を受けたら TERM を 1 回送り、safe-run が検査を止め終えるまで待つ。
   def wait_child(pid)
     sent = false
-    until Process.waitpid(pid, Process::WNOHANG)
+    loop do
+      _, status = Process.waitpid2(pid, Process::WNOHANG)
+      return status if status
+
       if @interrupted && !sent
         Process.kill("TERM", pid)
         sent = true
@@ -466,8 +472,10 @@ module LocalChecks
     raise Stop, "#{SAFE_RUN_NAME} の report がありません (上限を付けて起動できない環境かもしれない)"
   end
 
-  # 成功なら nil、検査の失敗なら理由。検査の結果と読めないときは Stop。
-  def failure_reason(report, check)
+  # 成功なら nil、検査の失敗なら理由。検査の結果と読めないときは Stop。status は safe-run 自身の終わり方で、report と食い違えば
+  # 結果と読まない (safe-run が report を書いた後に異常終了したときなど)。
+  def failure_reason(report, status, check)
+    raise Stop, "#{SAFE_RUN_NAME} の終わり方が report と合いません" unless status.exited? && report["exit_status"] == status.exitstatus
     raise Stop, "検査 #{check.name} を起動できません" unless report["command_started"]
     raise Stop, "検査 #{check.name} の後始末が終わりませんでした" unless report["cleanup_complete"]
 
@@ -478,8 +486,8 @@ module LocalChecks
     end
     code = report["command_exit"]
     signal = report["command_signal"]
-    return code.zero? ? nil : "exit #{code}" if code.is_a?(Integer) && signal.nil?
-    return "signal #{signal}" if signal.is_a?(Integer) && code.nil?
+    return code.zero? ? nil : "exit #{code}" if code.is_a?(Integer) && signal.nil? && status.exitstatus == code
+    return "signal #{signal}" if signal.is_a?(Integer) && code.nil? && status.exitstatus == 128 + signal
 
     raise Stop, "#{SAFE_RUN_NAME} の report の形が外れます"
   end

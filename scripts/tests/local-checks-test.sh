@@ -150,8 +150,9 @@ def reset_work
 end
 
 LOG = File.join(TMP, "order.log")
-def logged(name, script = "true")
-  one(name, "sh", "-c", "echo #{name} >> '#{LOG}'; #{script}")
+# 走ったことを LOG に残す検査。script は sh の本文で、args は $1 から渡す (path を sh の本文に埋め込まない)。
+def logged(name, script = "true", *args)
+  one(name, "sh", "-c", "printf '%s\\n' \"$1\" >> \"$2\"; shift 2; #{script}", "sh", name, LOG, *args)
 end
 
 def order
@@ -238,7 +239,7 @@ check "an inherited git variable stops", run_it(w)[0] == 2 && w.posts.empty? && 
 ENV.delete("GIT_DIR")
 
 # ---- run の結果 (R03〜R07・R10) と、verify で読んだときの区分 ----
-w = world.call(logged("a", "echo from-a; [ \"$(pwd)\" = '#{WORK}' ]"), logged("b"))
+w = world.call(logged("a", 'echo from-a; [ "$(pwd)" = "$1" ]', WORK), logged("b"))
 code, out, err = run_it(w)
 check "all pass (#{code} #{out} #{err})", code == 0 && out == "target: base #{TIP} / head #{HEAD}\ncheck a: success\ncheck b: success\nlocal-checks: success\n"
 check "the declared order, at the root", order == %w[a b]
@@ -290,6 +291,9 @@ order
   check "#{label} made by a check stops the rest (#{out})", code == 2 && order == %w[a] && w.states == %w[pending]
   reset_work
 end
+w = world.call(logged("a"), logged("b", "echo x > new"))
+check "the last check that leaves a file posts no result", run_it(w)[0] == 2 && order == %w[a b] && w.states == %w[pending]
+reset_work
 w = world.call(logged("a", "echo x > new; exit 1"), logged("b"))
 check "a failing check that leaves a file also stops", run_it(w)[0] == 2 && order == %w[a] && w.states == %w[pending]
 reset_work
@@ -308,19 +312,50 @@ w.tips = [TIP, TIP2]
 w.files[TIP2] = w.files[TIP].sub("{", "{ ")
 check "a base that moved without changing the declaration is fine", run_it(w)[0] == 0 && order == %w[a]
 
+# pending を付けている間に、別の commit が checkout されたら、その中身を 1 つも走らせない。
+w = world.call(logged("a"), logged("b"))
+w.on_post = ->(_n) { system("git", "commit", "-q", "--allow-empty", "-m", "other", exception: true) }
+check "a checkout while posting the start runs nothing", run_it(w)[0] == 2 && order.empty? && w.states == %w[pending]
+reset_work
+
+# ---- safe-run の終わり方と report の食い違い ----
+REPORT = { "version" => 1, "command_started" => true, "reason" => nil, "exit_status" => 0, "command_exit" => 0, "command_signal" => nil, "cleanup_complete" => true }.freeze
+ended = ->(script) { Process.wait2(Process.spawn("sh", "-c", script))[1] }
+reason = ->(status, **change) { begin; [:ok, LC.failure_reason(REPORT.merge(change.map { |k, v| [k.to_s, v] }.to_h), status, LC::Check.new("a", ["x"], 1, 1))]; rescue LC::Stop; :stop; end }
+check "the report that agrees is read", reason.call(ended.call("exit 0")) == [:ok, nil] && reason.call(ended.call("exit 3"), exit_status: 3, command_exit: 3) == [:ok, "exit 3"] &&
+                                        reason.call(ended.call("exit 137"), exit_status: 137, command_exit: nil, command_signal: 9) == [:ok, "signal 9"]
+{
+  "safe-run failed after a good report" => [ended.call("exit 1"), {}], "safe-run died by a signal" => [ended.call("kill -KILL $$"), {}],
+  "a signal and no exit_status" => [ended.call("kill -KILL $$"), { exit_status: nil, reason: "time" }],
+  "no exit_status" => [ended.call("exit 0"), { exit_status: nil }], "another command exit" => [ended.call("exit 3"), { exit_status: 3, command_exit: 0 }],
+  "another signal" => [ended.call("exit 137"), { exit_status: 137, command_exit: nil, command_signal: 15 }],
+  "both an exit and a signal" => [ended.call("exit 0"), { command_signal: 9 }], "neither" => [ended.call("exit 0"), { command_exit: nil }],
+  "no cleanup" => [ended.call("exit 0"), { cleanup_complete: false }], "a lost monitor" => [ended.call("exit 0"), { reason: "monitor" }],
+}.each { |name, (status, change)| check "a report with #{name} is not a result", reason.call(status, **change) == :stop }
+
 # ---- 中断 (R08) ----
 flag = File.join(TMP, "started")
-w = world.call(logged("a", "touch '#{flag}'; sleep 30"), logged("b"))
+w = world.call(logged("a", 'echo $$ > "$1.new"; mv "$1.new" "$1"; exec sleep 30', flag), logged("b"))
+# 検査が始まらなければ 20 秒で諦める (signal を送らず、下の check が落ちる)。
 killer = Thread.new do
-  sleep 0.05 until File.exist?(flag)
-  Process.kill("TERM", Process.pid)
+  200.times { File.exist?(flag) ? break : sleep(0.1) }
+  Process.kill("TERM", Process.pid) if File.exist?(flag)
 end
 started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 code, out, = run_it(w)
 killer.join
 elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
 check "an interrupt stops the check and the rest (#{code} #{out} #{elapsed.round(1)})", code == 2 && order == %w[a] && w.states == %w[pending] && elapsed < 15
-# 検査の process が無い間に届いた signal。pending を付けるときと、終わった後の見直しのとき。
+alive = begin
+  Process.kill(0, Integer(File.read(flag)))
+rescue Errno::ESRCH, Errno::ENOENT => e
+  e.class
+end
+check "the interrupted check is gone (#{alive})", alive == Errno::ESRCH
+# 検査の process が無い間に届いた signal。最初の読み取りのとき、pending を付けるとき、終わった後の見直しのとき。
+w = world.call
+w.on_get = ->(path, n) { Process.kill("TERM", Process.pid) if path == "user" && n == 1; nil }
+check "an interrupt during the first reads posts nothing", run_it(w)[0] == 2 && order.empty? && w.posts.empty?
 w = world.call
 w.on_post = ->(_n) { Process.kill("TERM", Process.pid) }
 code, _, err = run_it(w)
@@ -371,6 +406,11 @@ check "verify gives up after ten pages", label.call(*pair, *others.call(1000))[0
 check "a page that shifted while reading cannot be judged", label.call(*pair, *others.call(99)) { |world|
   world.on_get = ->(path, _n) { path.end_with?("page=2") ? copy(world.statuses[99, 2]) : nil }
 }[0] == 2
+# 見つけた 2 件の後ろにある並びの乱れ。A の成功と開始の後に、新しい B の開始が並ぶ。
+check "a newer start after the found pair cannot be judged", label.call(*pair) { |world|
+  world.statuses << world.statuses[0].merge("id" => 900, "state" => "pending", "description" => mark.("b"))
+}[0] == 2
+check "a broken entry after the found pair cannot be judged", label.call(*pair) { |world| world.statuses << { "id" => 1 } }[0] == 2
 check "a creator that is gone cannot be judged", label.call(*pair) { |world| world.statuses[0]["creator"] = nil }[0] == 2
 check "an id that is not a number cannot be judged", label.call(*pair) { |world| world.statuses[0]["id"] = "1" }[0] == 2
 check "a failed read cannot be judged (V09)", label.call(*pair) { |world| world.on_get = ->(path, _n) { raise LC::Stop, "x" if path.include?("/statuses?") } }[0] == 2
