@@ -64,8 +64,8 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
    - routing preflight も同じ条件で止めます。ここでもう一度見るのは、routing の結果だけに merge の可否を任せないためです。
      2 つの script の見方が同じことは、同じ入力の組を当てる test で固定しています。
    - 作者の login・id・type、認証している user の id、base の repository、PR の url (どの host から読んだか) を読めないときは、
-     判定できない (exit 2) とします。id は正の整数だけ、ほかは空でない
-     文字列だけを受け付けます。
+     判定できない (exit 2) とします。id は正の整数だけ、ほかは空白の
+     無い ASCII の文字列だけを受け付けます。
 3. routing: `personal-review-routing-preflight` を、`pulls/<n>` で読んだ base と head に固定して起動します
    (`--expect-base` / `--expect-head`)。exit 0 なら最後の行から author と reviewer を読みます。author と reviewer の組が
    `personal-review-request` の表に無いとき、commit が 0 のときは判定できない (exit 2) とします。exit 1 は

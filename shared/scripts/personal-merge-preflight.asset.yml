@@ -15,7 +15,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:f10267c6c1db40eeb936a1fcedcffa6b6ca0be4387a1cd2b51fdecaf08809211
+  approved_build_id: sha256:5d55b8f15d78575df1fdb2bc974683d7f1c501592f0e1683a04b216e99a89839
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-merge-preflight.rb

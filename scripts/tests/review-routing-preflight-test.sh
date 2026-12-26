@@ -717,7 +717,7 @@ own_id = "gh で認証している user の id を読めません"
 end
 # 作者の login と type を読めなければ、bot かどうかを決められない。bot でない PR でも bot の PR でも、認証している user を読む前に止まる。
 %w[login type].each do |key|
-  { "無い" => :delete, "null" => nil, "空" => "", "空白だけ" => " ", "数" => 1, "配列" => ["User"] }.each do |label, value|
+  { "無い" => :delete, "null" => nil, "空" => "", "空白だけ" => " ", "全角の空白だけ" => "\u{3000}", "改行つき" => "User\n", "数" => 1, "配列" => ["User"] }.each do |label, value|
     { "自分の PR" => OWN_PULL, "bot の PR" => BOT_PULL }.each do |name, pull|
       cases["#{name}の作者の #{key} が#{label}"] = [{ pull: with(pull, "user.#{key}" => value) }, nil, 2, "P", "PR の author を読めません"]
     end

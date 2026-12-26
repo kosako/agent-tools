@@ -319,9 +319,10 @@ module MergePreflight
     value.is_a?(Integer) && value.positive?
   end
 
-  # GitHub が返す名前や種類として読める文字列か。空と空白だけの文字列は、読めない値として扱う。
+  # GitHub の login・type・repository の名前・url として読める文字列か。どれも空白の無い ASCII なので、その文字だけの 1 文字以上を
+  # 受け付ける (除く文字を並べると、Unicode の空白などが残る)。
   def text?(value)
-    value.is_a?(String) && value.valid_encoding? && !value.strip.empty?
+    value.is_a?(String) && value.ascii_only? && value.match?(/\A[!-~]+\z/)
   end
 
   # gh で認証している user の [login, 数値の id]。login は owner と結果コメントの照合に、id は PR の作者の照合に使う。

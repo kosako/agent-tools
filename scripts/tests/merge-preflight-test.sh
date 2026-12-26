@@ -163,8 +163,10 @@ check "the bot accounts equal the routing table",
       MP::BOT_ACCOUNTS == RP::BOTS.map { |login, entry| [RP.label(entry[:kind]), [login, entry[:id], "Bot"]] }.to_h
 ids = [7, 8, 0, -7, 7.0, "7", nil, true, [7]]
 check "the accepted ids equal the routing preflight", ids.all? { |id| MP.github_id?(id) == RP.github_id?(id) } && ids.select { |id| MP.github_id?(id) } == [7, 8]
-texts = [nil, "", " ", "\n", "\xFF", "me", 1, ["me"]]
-check "the accepted strings equal the routing preflight", texts.all? { |s| MP.text?(s) == RP.text?(s) } && texts.select { |s| MP.text?(s) } == ["me"]
+good = ["me", "x[bot]", "User", "me/re.po_1-x", "https://api.github.com/repos/me/repo/pulls/12"]
+blanks = [" ", "\t", "\n", "\r", "\0", "\x7f", "\u{a0}", "\u{200b}", "\u{3000}", "\u{feff}"]
+texts = good + [nil, "", 1, ["me"], "\xFF", "me\xFF", "\u{e9}", "\u{ff4d}\u{ff45}"] + blanks.flat_map { |b| [b, "me#{b}", "#{b}me", "m#{b}e"] }
+check "the accepted strings equal the routing preflight", texts.all? { |s| MP.text?(s) == RP.text?(s) } && texts.select { |s| MP.text?(s) } == good
 repos = [nil, "me/repo", {}, *[10, 11, 0, "10", 10.0].flat_map { |id| ["me/repo", "me/other", "", " ", nil].map { |name| { "id" => id, "full_name" => name } } }]
 check "the repository identity equals the routing preflight", repos.all? { |r| MP.repo_identity({ "repo" => r }) == RP.repo_identity({ "repo" => r }) }
 # 作者 (login・type・id)、host、repository の全部の組で、通す・止める・判定できない、が同じ。login と type を読めなければ、どちらも
@@ -609,7 +611,7 @@ unreadable_origin = {}
   unreadable_origin["the bot author id is #{label}"] = ->(m) { set_pull(m, "user", change.call(DEPENDABOT)) }
   unreadable_origin["the own id is #{label}"] = ->(m) { m["exact"]["api user"] = ok_body(change.call(OWN)) }
 end
-%w[login type].product({ "missing" => :delete, "null" => nil, "empty" => "", "blank" => " ", "a number" => 1 }.to_a, [["own", OWN], ["Dependabot", DEPENDABOT]]).each do |key, (label, value), (who, user)|
+%w[login type].product({ "missing" => :delete, "null" => nil, "empty" => "", "blank" => " ", "a wide space" => "\u{3000}", "a number" => 1 }.to_a, [["own", OWN], ["Dependabot", DEPENDABOT]]).each do |key, (label, value), (who, user)|
   unreadable_origin["the author #{key} of the #{who} PR is #{label}"] = ->(m) { set_pull(m, "user", value == :delete ? user.reject { |k, _| k == key } : user.merge(key => value)) }
 end
 { "null" => nil, "a string" => "me" }.each do |label, user|
@@ -618,7 +620,7 @@ end
 { "null" => nil, "without an id" => { "full_name" => REPO }, "without a name" => { "id" => 10 } }.each do |label, repo|
   unreadable_origin["the base repository is #{label}"] = ->(m) { set_pull(m, "base.repo", repo) }
 end
-{ "missing" => :delete, "null" => nil, "empty" => "", "blank" => " ", "a number" => 1 }.each do |label, url|
+{ "missing" => :delete, "null" => nil, "empty" => "", "blank" => " ", "a wide space" => "\u{3000}", "a number" => 1 }.each do |label, url|
   { "own" => OWN, "Dependabot" => DEPENDABOT }.each do |who, user|
     unreadable_origin["the url of the #{who} PR is #{label}"] = lambda do |m|
       set_pull(m, "user", user)
