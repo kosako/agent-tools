@@ -17,10 +17,10 @@
 #    週の設定が出ない。
 #
 # 見ないもの: 上の単位の外の文 (番号 1〜3 の項目、SKILL.md のほかの項目、maintenance-sweep-catalog-test.sh が全文で見る
-# 比較の単位の段落)、項目と段落の数、節の全体。別の文で
-# 上の条件を打ち消す変更も見ない (差分の review で見る)。
-# 単位は、段落を行頭の `- ` と `N. ` で切ったもの (字下げした続きの行と子の項目は、親の単位に入る)。対象は書き出しや位置で
-# 探さず、守る文と同じ単位が節の中にちょうど 1 つあることを見る。
+# 比較の単位の段落)、項目と段落の数、節の全体。別の文や、子を含む別の項目で上の条件を打ち消す変更も見ない (差分の review で見る)。
+# 単位は、段落を `- ` と `N. ` の行で切ったもの。子の項目は親と分け、それだけで見る。続きの行は、それより浅い字下げの項目のうち
+# いちばん近いものに付ける (子の項目の後ろにある親の続きは、親に付く)。対象は書き出しや位置で探さず、守る文と同じ単位が節の中に
+# ちょうど 1 つあることを見る。
 # 比べる前に、空白と改行の並びを 1 つの空白にまとめる。文言の検知で、振る舞いの保証ではない。
 # 引数で repo root を差し替えられる (変異での確認用)。
 set -eu
@@ -90,9 +90,23 @@ def section(rel, heading)
   body.to_s
 end
 
-# 節 (または文書) を単位に分け、norm の形で返す。head は、新しい単位を始める行の形。
-def units_of(text, head = /\A(?:[-*+]|\d+\.)[ \t]/)
-  MU.paragraphs(text).flat_map { |para| para.lines.slice_before(head).map { |lines| norm(lines.join) } }
+# 節 (または文書) を単位に分け、norm の形で返す。切り方は、頭の説明の「単位は」のとおり。
+def units_of(text)
+  MU.paragraphs(text).flat_map do |para|
+    units = []
+    open = []
+    para.each_line do |line|
+      depth = line[/\A[ \t]*/].size
+      open.pop while open.any? && open.last[0] >= depth
+      if units.empty? || line.match?(/\A[ \t]*(?:[-*+]|\d+\.)[ \t]/)
+        units << line.dup
+        open << [depth, units.last]
+      else
+        (open.any? ? open.last[1] : units.last) << line
+      end
+    end
+    units.map { |unit| norm(unit) }
+  end
 end
 
 def sentences(unit)
@@ -137,9 +151,8 @@ TEXTS.each do |rel, text|
   squashed = MU.squash(text)
   count = squashed.scan("personal-usage-plan").size
   ERRORS << "#{rel} に、`personal-usage-plan` が #{count} 回出る (1 回だけのはず)" if count != 1
-  # 週の設定に触れる項目と段落の中だけを見る (shell の `set` などの説明は当たらない)。子の項目は、親と分けて見る。
-  spans = units_of(text, /\A[ \t]*(?:[-*+]|\d+\.)[ \t]/).select { |unit| MU.squash(unit).match?(/週の設定|personal-usage-plan/) }
-                                                          .flat_map { |unit| MU.code_spans(unit) }
+  # 週の設定に触れる単位の中だけを見る (shell の `set` などの説明は当たらない)。
+  spans = units_of(text).select { |unit| MU.squash(unit).match?(/週の設定|personal-usage-plan/) }.flat_map { |unit| MU.code_spans(unit) }
   %w[set clear].each do |sub|
     next unless spans.include?(sub) || squashed.include?("personal-usage-plan#{sub}")
 
