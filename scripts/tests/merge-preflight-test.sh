@@ -243,33 +243,63 @@ def tree_path(sha)
   "api repos/#{REPO}/git/trees/#{sha}"
 end
 
-def github_dir_oid(sha)
-  Digest::SHA1.hexdigest("dir #{sha}")
+def commit_path(sha)
+  "api repos/#{REPO}/git/commits/#{sha}"
+end
+
+def item(path, mode, sha)
+  { "path" => path, "mode" => mode, "type" => { "040000" => "tree", "160000" => "commit" }.fetch(mode, "blob"), "sha" => sha }
+end
+
+# Git の tree の OID。実物の Git の値とは、下の check で比べる。
+def tree_oid(items)
+  body = items.map { |i| "#{i["mode"].sub(/\A0/, "")} #{i["path"]}\0".b + [i["sha"]].pack("H*") }.join
+  Digest::SHA1.hexdigest("tree #{body.bytesize}\0".b + body)
+end
+
+# 項目の並びを tree の応答にして置き、その OID を返す。
+def put_tree(exact, items)
+  oid = tree_oid(items)
+  exact[tree_path(oid)] = ok_body("sha" => oid, "truncated" => false, "tree" => items.map(&:dup))
+  oid
+end
+
+# sha の commit に、いちばん上の tree を置く。
+def put_root(exact, sha, items)
+  exact[commit_path(sha)] = ok_body("sha" => sha, "tree" => { "sha" => put_tree(exact, items) })
+end
+
+# sha の commit の、いちばん上の tree と .github の tree の応答の一覧 (書き換えて、応答と OID をずらすため)。
+def root_items(exact, sha)
+  exact[tree_path(exact[commit_path(sha)]["body"]["tree"]["sha"])]["body"]["tree"]
+end
+
+def github_items(exact, sha)
+  exact[tree_path(root_items(exact, sha).find { |i| i["path"] == ".github" }["sha"])]["body"]["tree"]
 end
 
 # 設定 file の置き方。symlink では、GitHub は contents の type を file とし、本文に参照先の中身を、sha に symlink 自身の OID を返す。
 def symlink(target, text)
   contents = file_body(text)
   contents["body"]["sha"] = blob_oid(target)
-  { "mode" => "120000", "type" => "blob", "sha" => blob_oid(target), "contents" => contents }
+  { "mode" => "120000", "sha" => blob_oid(target), "contents" => contents }
 end
 def executable(text)
-  { "mode" => "100755", "type" => "blob", "sha" => blob_oid(text), "contents" => file_body(text) }
+  { "mode" => "100755", "sha" => blob_oid(text), "contents" => file_body(text) }
 end
-DIRECTORY = { "mode" => "040000", "type" => "tree", "sha" => "7" * 40, "contents" => { "status" => 0, "body" => [] } }.freeze
-SUBMODULE = { "mode" => "160000", "type" => "commit", "sha" => "5" * 40,
+DIRECTORY = { "mode" => "040000", "sha" => "7" * 40, "contents" => { "status" => 0, "body" => [] } }.freeze
+SUBMODULE = { "mode" => "160000", "sha" => "5" * 40,
               "contents" => { "status" => 0, "body" => { "type" => "submodule", "size" => 0, "sha" => "5" * 40 } } }.freeze
 
-# sha の commit の設定 file を、git/trees と contents の応答にする。file は、本文、nil (file が無い)、:no_dir (directory も無い)、
+# ほかの項目。名前に空白と ASCII の外の字を含む形、すべての種類、今の Git が作らない mode も、OID の計算に入れる。
+OTHERS = [item("1 2", "160000", "5" * 40), item("a b", "100755", "6a" * 20), item("c", "100664", "63" * 20), item("あ", "120000", "80" * 20)].freeze
+# sha の commit の設定 file を、git/commits・git/trees・contents の応答にする。file は、本文、nil (file が無い)、:no_dir (directory も無い)、
 # :dir_is_link (.github が symlink)、上の置き方の Hash のどれか。
 def put_baseline(exact, sha, file)
-  other = { "path" => "a", "mode" => "100644", "type" => "blob", "sha" => "8" * 40 }
-  dir = { "path" => ".github", "mode" => "040000", "type" => "tree", "sha" => github_dir_oid(sha) }
-  dir.merge!("mode" => "120000", "type" => "blob") if file == :dir_is_link
-  exact[tree_path(sha)] = ok_body("sha" => sha, "truncated" => false, "tree" => file == :no_dir ? [other] : [dir, other])
-  file = { "mode" => "100644", "type" => "blob", "sha" => blob_oid(file), "contents" => file_body(file) } if file.is_a?(String)
-  item = file.is_a?(Hash) ? [file.reject { |key, _| key == "contents" }.merge("path" => "repo-baseline.json")] : []
-  exact[tree_path(github_dir_oid(sha))] = file == :dir_is_link ? { "status" => 1 } : ok_body("sha" => github_dir_oid(sha), "truncated" => false, "tree" => [other] + item)
+  file = { "mode" => "100644", "sha" => blob_oid(file), "contents" => file_body(file) } if file.is_a?(String)
+  items = [*OTHERS, *(file.is_a?(Hash) ? [item("repo-baseline.json", file["mode"], file["sha"])] : [])].sort_by { |i| i["path"].b }
+  dir = { :no_dir => [], :dir_is_link => [item(".github", "120000", "9" * 40)] }.fetch(file) { [item(".github", "040000", put_tree(exact, items))] }
+  put_root(exact, sha, dir + OTHERS)
   exact[baseline_path(sha)] = file.is_a?(Hash) ? file["contents"] : { "status" => 404 }
 end
 
@@ -782,8 +812,14 @@ end
 
 # 判定できないとき (M12・M13)。required_checks が成功していても、省いて通さない。
 failed = { "status" => 1 }
-root_dir = ->(m, sha) { m["exact"][tree_path(sha)]["body"]["tree"].find { |e| e["path"] == ".github" } }
-github_dir = ->(m, sha) { m["exact"][tree_path(github_dir_oid(sha))]["body"]["tree"] }
+# 応答の一覧から計算する OID の、実物の Git (git mktree --missing) の値。
+check "the fixtures have the OID that Git gives",
+      tree_oid([item(".github", "040000", "7" * 40), item("1 2", "160000", "5" * 40), item("a b", "100755", "6a" * 20), item("あ", "120000", "8" * 40)]) == "c246a20447b08f28b32295937b9f52158d019260"
+# 先端に宣言が無く、head が宣言を足した形で、head の応答の一覧を書き換える。書き換えに気づかなければ、「file が無い」か「先端と同じ」と
+# 読んで通すか、読めないはずの一覧で判定する。
+root_change = ->(&change) { ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); change.call(root_items(m["exact"], HEAD), m) } }
+github_change = ->(&change) { ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); change.call(github_items(m["exact"], HEAD), m) } }
+named = ->(items, name) { items.find { |i| i["path"] == name } }
 unreadable = {
   "a declaration that verify refuses" => ->(m) { local_map.call(m, tip: '{"required_checks":["self-tests (3.4)"],"local_checks":["x"]}', statuses: []) },
   "a head that breaks the file" => ->(m) { local_map.call(m, tip: R_ONLY, head: "{") },
@@ -802,34 +838,54 @@ unreadable = {
   # tree と contents の応答がそろわない、読めない、形が外れるとき。
   "a file whose contents are missing" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][baseline_path(TIP)] = { "status" => 404 } },
   "contents with another OID" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][baseline_path(HEAD)] = file_body(R_ONLY) },
-  "a failure to read the head's tree" => ->(m) { local_map.call(m, tip: R_AND_L); m["exact"][tree_path(HEAD)] = failed },
+  "a failure to read the head's commit" => ->(m) { local_map.call(m, tip: R_AND_L); m["exact"][commit_path(HEAD)] = failed },
+  "a commit response for another commit" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][commit_path(HEAD)] = m["exact"][commit_path(TIP)] },
+  "a commit without its tree" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][commit_path(HEAD)]["body"].delete("tree") },
+  "a commit whose tree OID has one more character" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][commit_path(HEAD)]["body"]["tree"]["sha"] += "?" },
+  "a failure to read the head's tree" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][tree_path(m["exact"][commit_path(HEAD)]["body"]["tree"]["sha"])] = failed },
   "a failure to read the head's file" => ->(m) { local_map.call(m, tip: R_ONLY, head: "#{R_ONLY} "); m["exact"][baseline_path(HEAD)] = failed },
-  "a tree that is cut short" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][tree_path(github_dir_oid(HEAD))]["body"].merge!("truncated" => true, "tree" => []) },
-  "a tree without the mark of a cut" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(TIP)]["body"].delete("truncated") },
-  "a tree whose item has no mode" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(github_dir_oid(TIP))]["body"]["tree"].last.delete("mode") },
-  # 項目を見つけられないだけなら「file が無い」と読めてしまう。
-  "a head's tree whose item has no path" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][tree_path(github_dir_oid(HEAD))]["body"]["tree"].last.delete("path") },
-  # 先に出る項目だけを見れば、先端と同じ file に読めてしまう。
-  "a head's tree that has the file twice" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); github_dir.call(m, HEAD).unshift(github_dir.call(m, TIP).last.dup) },
-  # 読む path が変わると、先端と同じ tree を読んでしまう。
-  "a head's directory whose OID has one more character" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["sha"] = "#{github_dir_oid(TIP)}?"; m["exact"][tree_path("#{github_dir_oid(TIP)}?")] = m["exact"][tree_path(github_dir_oid(TIP))] },
-  # 「directory でない」「file でない」と読めば、宣言が無いことになってしまう。
-  "a head's directory of an unknown type" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["type"] = "unknown" },
-  "a head's directory whose type does not fit the mode" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["type"] = "blob" },
-  "a head's directory of an unknown mode" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); root_dir.call(m, HEAD)["mode"] = "040755" },
-  "a tree that is not a list" => ->(m) { local_map.call(m, tip: R_ONLY); m["exact"][tree_path(TIP)]["body"]["tree"] = {} },
+  "a tree that is not a list" => ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); m["exact"][tree_path(m["exact"][commit_path(HEAD)]["body"]["tree"]["sha"])]["body"]["tree"] = "x" },
+  # 一覧が、読んだ tree のものでないとき。
+  "a list that is cut short" => github_change.call { |items, _m| items.clear },
+  "a list with an item that is not an object" => github_change.call { |items, _m| items << "x" },
+  "a list whose item has no path" => github_change.call { |items, _m| named.call(items, "repo-baseline.json").delete("path") },
+  "a list whose item has another name" => github_change.call { |items, _m| named.call(items, "repo-baseline.json")["path"] = "git~1" },
+  "a list whose directory has another name" => root_change.call { |items, _m| named.call(items, ".github")["path"] = ".GitHub" },
+  "a list whose directory has another mode" => root_change.call { |items, _m| named.call(items, ".github")["mode"] = "120000" },
+  "a list whose item has the OID of the base's file" => github_change.call { |items, _m| named.call(items, "repo-baseline.json")["sha"] = blob_oid(R_ONLY) },
+  "a list that begins with the base's file" => github_change.call { |items, m| items.unshift(named.call(github_items(m["exact"], TIP), "repo-baseline.json")) },
+  # 別の一覧でも、項目をつないだ中身は、読んだ tree と同じになる形。
+  "a list that hides the file in the name before it" => github_change.call do |items, _m|
+    file = items.delete(named.call(items, "repo-baseline.json"))
+    before = named.call(items, "c")
+    before["path"] = "c\0#{[before["sha"]].pack("H*").force_encoding("UTF-8")}100644 repo-baseline.json"
+    before["sha"] = file["sha"]
+  end,
+  "a list whose mode has a part of the name" => github_change.call { |items, _m| named.call(items, "a b").merge!("mode" => "100755 a", "path" => "b") },
+  "a list whose mode has one more zero" => github_change.call { |items, _m| named.call(items, "a b")["mode"] = "0100755" },
+  "a list whose mode is a number" => github_change.call { |items, _m| named.call(items, "a b")["mode"] = 100755 },
+  "a list whose OID is in upper case" => github_change.call { |items, _m| named.call(items, "a b")["sha"] = "6A" * 20 },
+  "a list whose OID lacks the last zero" => github_change.call { |items, _m| named.call(items, "あ")["sha"] = "80" * 19 + "8" },
+  # OID の合う一覧でも、読み方が決まらない tree。
+  "a head's directory of an unknown mode" => lambda do |m|
+    local_map.call(m, tip: R_ONLY, head: R_AND_L)
+    put_root(m["exact"], HEAD, root_items(m["exact"], HEAD).map { |i| i["path"] == ".github" ? i.merge("mode" => "040755") : i })
+  end,
+  "a head's tree that has the directory twice" => lambda do |m|
+    local_map.call(m, tip: R_ONLY, head: R_AND_L)
+    put_root(m["exact"], HEAD, [named.call(root_items(m["exact"], TIP), ".github"), *root_items(m["exact"], HEAD)])
+  end,
 }
-# Git の tree に置けない名前 (git fsck の規則)。項目を見つけられず、「file が無い」と読めてしまう。
-["", "/repo-baseline.json", ".github/repo-baseline.json", ".", "..", ".git", "repo-baseline.json\0"].each do |path|
-  unreadable["a head's tree whose item is named #{path.inspect}"] = ->(m) { local_map.call(m, tip: R_ONLY, head: R_AND_L); github_dir.call(m, HEAD).last["path"] = path }
-end
 unreadable["an escape that is not read"] = ->(m) { local_map.call(m, tip: R_ONLY, head: odd) } unless odd_is_read
 each_case(unreadable) { |change, m| change.call(m) }.each do |name, _change, (o, e, s, *)|
   # 想定外の error でも exit 2 になるので、決まった理由で止まったことも見る。
   check "#{name} cannot be judged (#{s}: #{o}#{e})", s == 2 && o.empty? && !e.include?("unexpected error")
   no_canary(name, o, e)
 end
-# API の上限 (86 回)。宣言を足す前の上限 (80 回) で判定できた 70 件の check は、設定 file を最も多く読むときも判定できる。
+# commit の応答の OID は、形が外れていれば API の path に使わない。
+_o, _e, s, gh, = run_case { |m| m["exact"][commit_path(TIP)]["body"]["tree"]["sha"] = "x?y" }
+check "a tree OID of another form is not read", s == 2 && gh.none? { |l| l.include?("x?y") }
+# API の上限 (88 回)。宣言を足す前の上限 (80 回) で判定できた 70 件の check は、設定 file を最も多く読むときも判定できる。
 many = lambda do |m, count|
   names = Array.new(count) { |i| "check-#{i}" }
   text = JSON.generate("required_checks" => names)
@@ -837,8 +893,8 @@ many = lambda do |m, count|
   names.each { |name| m["exact"][ci_path.call(name)] = ok_body("total_count" => 1, "check_runs" => [{ "name" => name, "status" => "completed", "conclusion" => "success" }]) }
 end
 fits, over = each_case("70 checks" => 70, "72 checks" => 72) { |count, m| many.call(m, count) }.map(&:last)
-check "seventy checks fit in the limit (#{fits[2]}: #{fits[1]} #{fits[3].size})", fits[2] == 0 && fits[3].size == 85
-check "more calls than the limit cannot be judged (#{over[2]} #{over[3].size})", over[2] == 2 && over[0].empty? && over[3].size == 86
+check "seventy checks fit in the limit (#{fits[2]}: #{fits[1]} #{fits[3].size})", fits[2] == 0 && fits[3].size == 87
+check "more calls than the limit cannot be judged (#{over[2]} #{over[3].size})", over[2] == 2 && over[0].empty? && over[3].size == 88
 # personal-local-checks の出力と exit の組が決まった形でなければ判定できない。
 stubbed = File.join(tmp, "stubbed")
 FileUtils.cp_r(deploy, stubbed)

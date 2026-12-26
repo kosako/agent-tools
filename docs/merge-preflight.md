@@ -106,6 +106,8 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
      merge すると、後の PR がすべて判定できなくなることがあるためです。
    - 先端の設定 file が通常の file でないときも、判定できない (exit 2) とします。symlink では、参照先を変える PR を見落とすためです。
      GitHub の contents API は symlink でも `type` を `file` と返すので、種類は `git/trees` の mode で見ます。
+   - `git/trees` の一覧は、項目から tree の OID を計算し、`git/commits` と親の tree で読んだ OID と照合します。合わなければ、
+     判定できない (exit 2) とします。一覧の欠けや名前の違いを、設定 file が無いと読まないためです。
    - `personal-local-checks` は github.com だけを読みます。宣言のある repo の PR を別の host から読んでいたら (`GH_HOST` など)、
      判定できない (exit 2) とします。
 7. merge state: 最後に読んだ `pulls/<n>` の `mergeable_state` が `clean`。`unknown` は GitHub がまだ計算していない状態
@@ -178,7 +180,7 @@ gh pr edit "$pr" --repo "$repo" --add-label merge-hold
   誰が review を実行したかという出所は保証しません。出所は `personal-review-request` の routing と、別の AI に
   review させる手順で守ります。同じ資格情報を持つ agent は preflight を通らずにも merge できるため、
   強制するには実行環境で資格情報を分離する必要があります。
-- API の呼び出しは 1 回の実行で 86 回までです (隣の script の分は数えません)。
+- API の呼び出しは 1 回の実行で 88 回までです (隣の script の分は数えません)。
 
 ## test
 

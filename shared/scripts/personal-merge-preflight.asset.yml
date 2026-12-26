@@ -15,7 +15,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:41b421535d914174b9d8b9151906677e0523b6f403d8fa02911657d1ebbbd40e
+  approved_build_id: sha256:fcce182e1a63b64a011e9472be52cff34e878efa9c04b3264f8c667d9c4c5d16
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-merge-preflight.rb
@@ -23,7 +23,7 @@ source:
 summary: >-
   個人 project の PR を agent が merge してよいかを、運用 instruction の「個人 project の GitHub の操作と merge」(#563) の
   条件で確かめる (#662)。判定だけで、merge も書き込みもしない。gh api (GET) で user、repos/<r>、pulls/<n>、
-  issues/<n>/comments、git/ref/heads/<base>、compare、git/trees、.github/repo-baseline.json (base の先端と head)、head の check-runs を読み、
+  issues/<n>/comments、git/ref/heads/<base>、compare、git/commits、git/trees、.github/repo-baseline.json (base の先端と head)、head の check-runs を読み、
   同じ directory の personal-review-routing-preflight (PR の base / head に固定) と personal-work-marker-check
   (--kind review-result) を起動し、手元の検査の宣言があれば personal-local-checks verify も起動する (#1061)。ok の条件: owner の type が User で login が gh の user と一致する / PR が open で label merge-hold が付いていない (#1031) /
   routing が exit 0 (author と reviewer が表の組) / gh の user の最後の結果コメント (決まった 3 行に近い行、つまり行の頭の見出しの印か label とコロンで見分ける) の形が合い、見出しの reviewer が routing の

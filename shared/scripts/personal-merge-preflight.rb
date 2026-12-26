@@ -39,10 +39,11 @@
 # 出力: 条件ごとの label の行 (stdout)。merge してよいときは、最後の 2 行が `head: <full の OID>` と
 # `merge-preflight: ok`。merge の `--match-head-commit` には、この head を渡す。
 # 依存: gh (認証済み)。読み取りは REST の GET だけ (user、repos/<r>、pulls/<n>、issues/<n>/comments、git/ref/heads/<ref>、
-# compare、git/trees、contents、commits/<sha>/check-runs)。API の呼び出しは 1 回の実行で 86 回まで (隣の script の分は数えない)。
+# compare、git/commits、git/trees、contents、commits/<sha>/check-runs)。API の呼び出しは 1 回の実行で 88 回まで (隣の script の分は数えない)。
 # exit: 0 = merge してよい / 1 = 条件を満たさない (理由は stdout の label。merge しない) / 2 = usage・gh の失敗・判定できない
 # (応答の形が外れる、検査の途中で PR が動いた、mergeable_state が unknown、隣の script が無いか判定できない)。
 
+require "digest"
 require "erb"
 require "json"
 require "open3"
@@ -72,7 +73,7 @@ module MergePreflight
   # 出力にそのまま載せてよい base の branch の名前 (外れる名前も受け付けるが、出力では名前を出さない。URL には
   # percent-encode して埋める)。
   SAFE_BRANCH_RE = %r{\A[A-Za-z0-9_][A-Za-z0-9_./-]{0,99}\z}.freeze
-  MAX_API_CALLS = 86
+  MAX_API_CALLS = 88
   PER_PAGE = 100
   MAX_COMMENT_BODY = 1024 * 1024
 
@@ -126,8 +127,10 @@ module MergePreflight
   BASELINE_MAX = 64 * 1024
   # Git の tree の項目のうち、通常の file の mode。
   REGULAR_MODES = %w[100644 100755].freeze
-  # tree の項目の mode と type の組。ほかの組は、GitHub の応答として受け付けない。
-  TREE_KINDS = { "100644" => "blob", "100755" => "blob", "120000" => "blob", "040000" => "tree", "160000" => "commit" }.freeze
+  # Git の tree の項目の mode (GitHub の 6 桁の書き方)。設定 file とその directory で、ほかの mode は受け付けない。
+  DIRECTORY_MODE = "040000"
+  TREE_MODES = [*REGULAR_MODES, "120000", DIRECTORY_MODE, "160000"].freeze
+  MODE_RE = /\A[0-7]{6}\z/.freeze
   BASELINE_KEYS = %w[skip required_checks local_checks].freeze
   BASELINE_SKIPPABLE = %w[dependabot_yml].freeze
   # 出力にそのまま載せてよい check の名前 (personal-dependabot-pin-check と同じ形)。外れる名前も、baseline が受け付けるなら
@@ -604,33 +607,45 @@ module MergePreflight
   # 返す (2026-12-26 に実測) ので、有無と種類は tree で見る。
   def baseline_entry(api, base_path, sha)
     dir, name = BASELINE_PATH.split("/")
-    parent = tree_entry(api, base_path, sha, dir)
-    return nil if parent.nil? || parent["type"] != "tree"
+    parent = tree_entry(api, base_path, commit_tree(api, base_path, sha), dir)
+    return nil if parent.nil? || parent["mode"] != DIRECTORY_MODE
 
     entry = tree_entry(api, base_path, parent["sha"], name)
     entry.nil? ? nil : entry.values_at("mode", "sha")
   end
 
-  # tree (commit の OID でもよい) の直下にある name の項目。無ければ nil。形の外れた応答を「項目が無い」と読むと、宣言が
-  # 無いことになるので、すべての項目の形を見る。名前の規則は、Git が tree の項目に当てるもの (git fsck の emptyName・
-  # fullPathname・hasDot・hasDotdot・hasDotgit・duplicateEntries) と、名前を終わらせる NUL。
-  def tree_entry(api, base_path, sha, name)
-    obj = api.get("#{base_path}/git/trees/#{sha}")
-    entries = obj.is_a?(Hash) && obj["truncated"] == false ? obj["tree"] : nil
-    unless entries.is_a?(Array) &&
-           entries.all? { |e| e.is_a?(Hash) && e.values_at("path", "mode", "type", "sha").all?(String) && e["sha"].match?(SHA_RE) }
-      raise RunError, "git/trees の応答の形が外れます"
+  # sha の commit の、いちばん上の tree の OID。
+  def commit_tree(api, base_path, sha)
+    obj = api.get("#{base_path}/git/commits/#{sha}")
+    oid = obj.is_a?(Hash) && obj["sha"] == sha && obj["tree"].is_a?(Hash) ? obj["tree"]["sha"] : nil
+    raise RunError, "git/commits の応答の形が外れます" unless oid.is_a?(String) && oid.match?(SHA_RE)
+
+    oid
+  end
+
+  # OID が oid の tree の直下にある name の項目。無ければ nil。一覧の欠けや名前の違いを「項目が無い」と読むと、宣言が無いことに
+  # なる。欄ごとに形を見ても残るので、一覧から tree の OID を計算し、読んだ tree と同じことを確かめる。
+  def tree_entry(api, base_path, oid, name)
+    obj = api.get("#{base_path}/git/trees/#{oid}")
+    entries = obj.is_a?(Hash) ? obj["tree"] : nil
+    raise RunError, "git/trees の一覧が、tree の OID と合いません" unless entries.is_a?(Array) && tree_oid(entries) == oid
+
+    found = entries.select { |e| e["path"] == name }
+    return found.first if found.empty? || (found.size == 1 && TREE_MODES.include?(found.first["mode"]))
+
+    raise RunError, "tree の #{name} が重なるか、mode が想定外です"
+  end
+
+  # git/trees の一覧 (Git の tree の順に並ぶ) から計算した tree の OID。形の外れた項目があれば nil。mode が 6 桁で、名前に NUL が
+  # 無く、OID が 40 桁なら、一覧と Git の tree の中身は 1 対 1 になり、別の一覧から同じ OID はできない。
+  def tree_oid(entries)
+    items = entries.map { |e| e.is_a?(Hash) ? e.values_at("mode", "path", "sha") : [] }
+    return nil unless items.all? do |mode, path, sha|
+      [mode, path, sha].all?(String) && mode.match?(MODE_RE) && !path.include?("\0") && sha.match?(SHA_RE)
     end
 
-    paths = entries.map { |e| e["path"] }
-    if paths.uniq.size != paths.size || paths.any? { |path| path.match?(%r{\A(?:|\.|\.\.|\.git)\z|[/\0]}) }
-      raise RunError, "git/trees の応答の項目の名前が外れます"
-    end
-
-    entry = entries.find { |e| e["path"] == name }
-    return entry if entry.nil? || TREE_KINDS[entry["mode"]] == entry["type"]
-
-    raise RunError, "git/trees の応答の mode と type の組が外れます"
+    body = items.map { |mode, path, sha| "#{mode.delete_prefix("0")} #{path}\0".b + [sha].pack("H*") }.join
+    Digest::SHA1.hexdigest("tree #{body.bytesize}\0".b + body)
   end
 
   # sha の commit の BASELINE_PATH の本文。file が無ければ (entry が nil) nil。通常の file でなければ BaselineError。
