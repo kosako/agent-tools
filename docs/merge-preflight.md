@@ -108,7 +108,7 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
      GitHub の contents API は symlink でも `type` を `file` と返すので、種類は `git/trees` の mode で見ます。
    - `git/trees` の一覧は、項目から tree の OID を計算し、`git/commits` と親の tree で読んだ OID と照合します。合わなければ、
      判定できない (exit 2) とします。一覧の欠けや名前の違いを、設定 file が無いと読まないためです。設定 file の本文も、計算した
-     OID を tree の項目と照合します。
+     OID を tree の項目と照合し、`personal-local-checks` にも同じ OID を渡します。
    - UTF-8 として読めない名前の項目が、repo のいちばん上か `.github` の直下にあると、設定 file と関係が無くても OID が合わず、
      判定できない (exit 2) とします。JSON の応答からは、元の名前の byte に戻せないためです。
    - `personal-local-checks` は github.com だけを読みます。宣言のある repo の PR を別の host から読んでいたら (`GH_HOST` など)、

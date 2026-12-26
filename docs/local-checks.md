@@ -59,7 +59,7 @@ command が作る file は、`.gitignore` に入れておきます (`run` の 5 
 
 ```text
 usage: personal-local-checks run <PR番号> --repo owner/repo
-       personal-local-checks verify --repo owner/repo --base-oid <40 桁> --head-oid <40 桁>
+       personal-local-checks verify --repo owner/repo --base-oid <40 桁> --head-oid <40 桁> [--file-oid <40 桁>]
 ```
 
 ### run (検査を走らせる)
@@ -102,6 +102,9 @@ stdout には決まった形の行だけを出し、検査の出力は stderr �
 
 宣言が不正、gh の失敗、応答の形の外れ、知らない state、status の並びの乱れ、status が 1,000 件を超えて読み切れないときは、
 判定できない (exit 2) とします。
+
+`--file-oid` には、設定 file の blob の OID を渡します。読んだ本文から計算した OID と違えば、判定できない (exit 2) とします。
+`personal-merge-preflight` は、自分で確かめた設定 file の OID を必ず渡します。別の本文の宣言で判定しないためです。
 
 ## 結果の形
 

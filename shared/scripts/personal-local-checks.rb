@@ -121,7 +121,7 @@ module LocalChecks
 
   def usage
     "usage: #{NAME} run <PR番号> --repo owner/repo\n" \
-      "       #{NAME} verify --repo owner/repo --base-oid <40 桁> --head-oid <40 桁>"
+      "       #{NAME} verify --repo owner/repo --base-oid <40 桁> --head-oid <40 桁> [--file-oid <40 桁>]"
   end
 
   def main(argv)
@@ -154,7 +154,8 @@ module LocalChecks
 
       options[:number] = number
     end
-    allowed = mode == "run" ? { "--repo" => REPO_RE } : { "--repo" => REPO_RE, "--base-oid" => OID_RE, "--head-oid" => OID_RE }
+    required = mode == "run" ? { "--repo" => REPO_RE } : { "--repo" => REPO_RE, "--base-oid" => OID_RE, "--head-oid" => OID_RE }
+    allowed = mode == "run" ? required : required.merge("--file-oid" => OID_RE)
     until rest.empty?
       key = rest.shift
       value = rest.shift
@@ -163,7 +164,7 @@ module LocalChecks
 
       options[key] = value
     end
-    missing = allowed.keys.reject { |key| options.key?(key) }
+    missing = required.keys.reject { |key| options.key?(key) }
     raise UsageError, "#{missing.join('、')} を付けてください" unless missing.empty?
 
     options
@@ -174,7 +175,7 @@ module LocalChecks
   def verify(api, options)
     repo = options["--repo"]
     target = read_target(api, repo)
-    declaration = target[:refusal] ? nil : read_declaration(api, repo, options["--base-oid"])
+    declaration = target[:refusal] ? nil : read_declaration(api, repo, options["--base-oid"], options["--file-oid"])
     label = target[:refusal]
     label ||= "undeclared" if declaration.nil?
     label ||= classify(read_statuses(api, repo, options["--head-oid"]), target[:login], declaration.digest)
@@ -249,8 +250,9 @@ module LocalChecks
 
   # ---- 宣言 -------------------------------------------------------------------------------------------------------------
 
-  # oid の commit の宣言。file か key が無ければ nil、不正なら Stop。
-  def read_declaration(api, repo, oid)
+  # oid の commit の宣言。file か key が無ければ nil、不正なら Stop。file_oid (設定 file の blob の OID) があれば、本文から
+  # 計算した OID と同じことも求める (呼び出し側が確かめた本文と、別の本文の宣言で判定しないため)。
+  def read_declaration(api, repo, oid, file_oid = nil)
     obj = api.get("repos/#{repo}/contents/#{BASELINE_PATH}?ref=#{oid}", allow_404: true)
     return nil if obj.nil?
 
@@ -265,6 +267,9 @@ module LocalChecks
       raise Stop, "#{BASELINE_PATH} を読めません (base64 が壊れている)"
     end
     raise Stop, "#{BASELINE_PATH} を読めません (size が本文と合わない)" unless text.bytesize == size
+    unless file_oid.nil? || Digest::SHA1.hexdigest("blob #{text.bytesize}\0".b + text) == file_oid
+      raise Stop, "#{BASELINE_PATH} の本文が、--file-oid の blob と違います"
+    end
 
     parse_declaration(text)
   end

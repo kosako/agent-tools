@@ -871,6 +871,12 @@ unreadable = {
   "a list whose mode is a number" => github_change.call { |items, _m| named.call(items, "a b")["mode"] = 100755 },
   "a list whose OID is in upper case" => github_change.call { |items, _m| named.call(items, "a b")["sha"] = "6A" * 20 },
   "a list whose OID lacks the last zero" => github_change.call { |items, _m| named.call(items, "あ")["sha"] = "80" * 19 + "8" },
+  # verify が読み直した本文だけが、古い成功と合う前の宣言になっている。
+  "a declaration that verify reads in another form" => lambda do |m|
+    old = L_ONLY.sub("60", "61")
+    local_map.call(m, tip: L_ONLY, statuses: [["pending", old], ["success", old]])
+    m["exact"]["api --hostname github.com repos/#{REPO}/contents/.github/repo-baseline.json?ref=#{TIP}"] = file_body(old)
+  end,
   # UTF-8 として読めない名前 (Latin-1 の é) は、JSON の応答では元の byte に戻せない。設定と関係の無い file でも止まる (docs の限界)。
   "a repo with a name that is not UTF-8" => lambda do |m|
     put_root(m["exact"], HEAD, [*root_items(m["exact"], HEAD), item("caf\xE9.txt".b, "100644", "8" * 40)])
@@ -915,7 +921,7 @@ stub = File.join(stubbed, "personal-local-checks")
   o, e, s, = run_case(deploy_dir: stubbed) { |m| local_map.call(m, tip: R_AND_L) }
   check "verify that says #{text.inspect} with exit #{code} cannot be judged (#{s})", s == 2 && o.empty? && e.include?("personal-local-checks")
 end
-check "verify is pinned to the base tip and the head", File.read("#{stub}.args") == "verify --repo #{REPO} --base-oid #{TIP} --head-oid #{HEAD}\n"
+check "verify is pinned to the base tip, the head, and the file", File.read("#{stub}.args") == "verify --repo #{REPO} --base-oid #{TIP} --head-oid #{HEAD} --file-oid #{blob_oid(R_AND_L)}\n"
 FileUtils.rm_f(stub)
 o, _e, s, = run_case(deploy_dir: stubbed) { |m| local_map.call(m, tip: R_AND_L) }
 check "a declared repo without the script cannot be judged", s == 2 && o.empty?

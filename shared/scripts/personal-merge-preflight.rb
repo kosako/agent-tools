@@ -562,7 +562,7 @@ module MergePreflight
       raise RunError, "手元の検査は github.com の repo でだけ使えます (GH_HOST を確認)"
     end
 
-    label = run_local_checks(dir, repo, tip, pull[:head_sha])
+    label = run_local_checks(dir, repo, tip, entry.last, pull[:head_sha])
     report.add(label == "success", "local-checks: #{label}")
   end
 
@@ -592,9 +592,11 @@ module MergePreflight
       "base の branch で外したものなら、取り込んでやり直す)"
   end
 
-  # personal-local-checks verify を起動し、label を返す。出力の全体と exit が決まった組でなければ判定できない。
-  def run_local_checks(dir, repo, tip, head_sha)
-    out, _err, status = capture([sibling(dir, LOCAL_CHECKS_NAME), "verify", "--repo", repo, "--base-oid", tip, "--head-oid", head_sha])
+  # personal-local-checks verify を起動し、label を返す。出力の全体と exit が決まった組でなければ判定できない。verify は宣言を
+  # 読み直すので、ここで確かめた設定 file の OID を渡し、同じ本文で判定させる。
+  def run_local_checks(dir, repo, tip, file_oid, head_sha)
+    out, _err, status = capture([sibling(dir, LOCAL_CHECKS_NAME), "verify", "--repo", repo, "--base-oid", tip, "--head-oid", head_sha,
+                                 "--file-oid", file_oid])
     label = LOCAL_CHECKS_LINE.match(out) { |m| m[:label] }
     unless LOCAL_CHECKS_LABELS.include?(label) && status.exitstatus == (label == "success" ? 0 : 1)
       raise RunError, "#{LOCAL_CHECKS_NAME} が判定できませんでした (exit #{status.exitstatus.inspect})"
