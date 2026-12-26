@@ -136,6 +136,11 @@ premise() {
 # どこから走らせても、$main の親が symlink でも、$main の repo の置き場になる。$other にも、条件を満たす packet がある。
 premise "$main" "$base/via/my repo"
 [ "$clones_dir" = "$main-clones" ] || fail "親が symlink のときの置き場が違う: $clones_dir"
+# symlink の後に .. があると、-P の無い cd は $other に、git -C は $main に移る。照合した $main の側を見る。
+mkdir "$main/sub"
+ln -s "$main/sub" "$other/via"
+premise "$main" "$other/via/.."
+[ "$clones_dir" = "$main-clones" ] || fail "symlink の後に .. があるときの置き場が違う: $clones_dir"
 for from in "$base/linked" "$other" "$main"; do
   premise "$from" "$main"
   [ "$clones_dir" = "$main-clones" ] || fail "$from の置き場が違う: $clones_dir"
