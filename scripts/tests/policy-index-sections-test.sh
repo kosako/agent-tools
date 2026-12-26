@@ -7,9 +7,9 @@
 # - 300 行を超える file の sections には、名前を 1 つ以上挙げる (全体を読ませない)。行は改行の数ではなく
 #   行の数で数える (末尾に改行の無い最後の行も 1 行)。300 行 / 301 行 × 末尾の改行の有無の fixture で、
 #   この境界を毎回確かめる。
-# - review の項の sections が「review は「…」「…」、差分に」で始まり (並びの前・途中・直後に条件を書いた形は受けない)、その並びに
-#   指摘の対象の範囲を決める 4 節が入っている (#1044)。1 つでも外すか再レビューの並びへ移したとき、条件を書き足したときに落ちる
-#   ことを、索引の copy で確かめる。
+# - review の項の sections が「review は「…」「…」を必ず読む。」の 1 文で始まり、その並びに指摘の対象の範囲を決める 4 節が入っている
+#   (#1044)。1 つでも外すか再レビューの並びへ移したとき、この文に条件を書き足したときに落ちることを、索引の copy で確かめる。
+#   見るのはこの 1 文だけで、後の文が打ち消していないかは見ない (review で見る)。
 # 文言と構造の検知で、agent が節から読むことの保証ではない。節・見出し・項目・code span の取り方は lib/markdown_units.rb が持つ
 # (#685。fence の中の見出しの形の行は見出しに数えず、名前は空白を除いて比べる)。
 # 引数で skill の directory を差し替えられる (変異での確認用)。
@@ -94,11 +94,11 @@ end
 SCOPE_SECTIONS = ["入力・状態の適用範囲", "値を決める主体と信頼境界", "並行処理と量", "指摘の前提"].freeze
 if ARGV[1] == "scope"
   review = entries.select { |name, _| MU.squash(name) == "review" }.map { |_, entry| bullet(entry, SECTIONS_KEY) }.compact
-  # 行の頭から並びの終わりまでを決まった形で受ける。条件をどこに書き足しても、この形から外れて落ちる。
-  form = /\A#{Regexp.escape(MU.squash("- #{SECTIONS_KEY}"))}:?reviewは((?:「[^」]*」)+)、差分に/
+  # 項目の頭から句点までを 1 つの文として受ける。文の中のどこに条件を書き足しても、この形から外れて落ちる。
+  form = /\A#{Regexp.escape(MU.squash("- #{SECTIONS_KEY}"))}:?reviewは((?:「[^」]*」)+)を必ず読む。/
   always = review.length == 1 ? MU.squash(review.first)[form, 1] : nil
   if always.nil?
-    errors << "review: 通常の review で読む節の並びが、決まった形 (review は「…」「…」、差分に) でない"
+    errors << "review: 通常の review で読む節の並びが、決まった文 (review は「…」「…」を必ず読む。) でない"
   else
     (SCOPE_SECTIONS - bracketed(always)).each { |n| errors << "review: 通常の review で読む節に「#{n}」が無い" }
   end
@@ -164,7 +164,8 @@ echo "ok: policy-index-sections の行数の境界 (4 cases)"
 
 # ---- 指摘の対象の範囲を決める 4 節 (#1044) ------------------------------------------------
 # 索引の copy から 1 節ずつ外した形 (drop) と、再レビューの並びへ移した形 (move) が、その節の名前を挙げて落ちることを確かめる。
-# 並びの前 (lead)・途中 (cond)・直後 (tail) に条件を書き足した形は、並びの形で落ちる。
+# 並びの前 (lead)・途中 (cond)・直後 (tail) に条件を書き足した形は、文の形で落ちる。書き換えるのは、review の項の「必ず読む」の
+# 1 文だけ (move はその後の再レビューの並びも)。
 scope_case() { # $1=drop|move|lead|cond|tail $2=節の名前 $3=期待する文言
   c_dir="$tmp/scope"
   rm -rf "$c_dir"
@@ -174,19 +175,21 @@ scope_case() { # $1=drop|move|lead|cond|tail $2=節の名前 $3=期待する文�
 # encoding: UTF-8
 path, how, name = ARGV.map { |a| a.dup.force_encoding(Encoding::UTF_8) }
 text = File.read(path, encoding: "UTF-8")
-abort "索引に「#{name}」が 1 つでない" unless text.scan("「#{name}」").length == 1
-once = lambda do |old, new|
-  abort "索引に #{old} が 1 つでない" unless text.scan(old).length == 1
-  text = text.sub(old) { new }
+# review の項を、「必ず読む」の文より前・その文・後ろの 3 つに分ける。
+m = text.match(/(?<=^### review\n)(.*?)(review\s*は[^。]*を\s*必ず読む。)(.*?)(?=^### )/m) or abort "review の項に「必ず読む」の文が無い"
+before, line, after = m.captures
+once = lambda do |part, old, new|
+  abort "#{old} が 1 つでない" unless part.scan(old).length == 1
+  part.sub(old) { new }
 end
-once.call("「#{name}」", "") if %w[drop move].include?(how)
+line = once.call(line, "「#{name}」", "") if %w[drop move].include?(how)
 case how
-when "move" then once.call("再レビューは「", "再レビューは「#{name}」「")
-when "lead" then once.call(": review は「", ": コード変更を含む review は「")
-when "cond" then once.call("「#{name}」", "、当たる処理があれば「#{name}」")
-when "tail" then once.call("」、差分に", "」(コード変更を含むとき)、差分に")
+when "move" then after = once.call(after, "再レビューは", "再レビューは「#{name}」")
+when "lead" then line = "コード変更を含む " + line
+when "cond" then line = once.call(line, "「#{name}」", "、当たる処理があれば「#{name}」")
+when "tail" then line = once.call(line, /を\s*必ず読む。/, "を、コード変更を含むときは必ず読む。")
 end
-File.write(path, text)
+File.write(path, m.pre_match + before + line + after + m.post_match)
 RUBY
   if check_index "$c_dir" scope > "$tmp/out" 2> "$tmp/err"; then fail "索引の「$2」の $1 で落ちない"; fi
   grep -qF "$3" "$tmp/err" || fail "「$2」の $1 の落ち方が違う: $(cat "$tmp/err")"
@@ -196,6 +199,6 @@ for scope_name in "入力・状態の適用範囲" "値を決める主体と信�
   scope_case move "$scope_name" "review: 通常の review で読む節に「${scope_name}」が無い"
 done
 for scope_how in lead cond tail; do
-  scope_case "$scope_how" "並行処理と量" "review: 通常の review で読む節の並びが、決まった形"
+  scope_case "$scope_how" "並行処理と量" "review: 通常の review で読む節の並びが、決まった文"
 done
 echo "ok: policy-index-sections の指摘の範囲の節 (11 cases)"
