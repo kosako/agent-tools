@@ -4,6 +4,7 @@
 # - 1 つ目の block (dry-run) では何も消えず、文書の書いた形の最後の行が出る。
 # - 2 つ目の block (--apply) で、その repo の 14 日を過ぎた退避先だけが消える。使っている clone、14 日以内の退避先、
 #   ほかの repo の置き場は残る。
+# - どちらの block も、packet を読んだ repo と $main が違えば、何も消さずに止まる。
 # - block は 2 つだけで、--days を付けない。
 # - SKILL.md・RESULT-FORMAT.md・docs が、同じ条件を書いている。
 set -eu
@@ -14,7 +15,9 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
 skill="$repo_root/shared/skills/personal-codex-worker"
 prune_src="$repo_root/shared/scripts/personal-cleaned-clone-prune.rb"
+packet_src="$repo_root/shared/scripts/personal-packet.rb"
 [ -f "$prune_src" ] || fail "missing $prune_src"
+[ -f "$packet_src" ] || fail "missing $packet_src"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -51,7 +54,7 @@ has.call("LAUNCH", step, "「片付ける」までがすべて済んだとき (`
 has.call("LAUNCH", step, "どこかで止まったとき (`BLOCKED`) と、人が消さないよう頼んだときは行わない")
 has.call("LAUNCH", step, "渡すのは、後始末をした repo の置き場だけにする")
 has.call("LAUNCH", step, "で N が 1 以上のときだけ、別の呼び出しで消す")
-has.call("LAUNCH", step, "dry-run の exit が 0 以外のときと、script が無い・動かないときは、`--apply` を走らせず")
+has.call("LAUNCH", step, "照合で止まったとき、dry-run の exit が 0 以外のとき、script が無い・動かないときは、`--apply` を走らせず")
 has.call("LAUNCH", step, "点検がどう終わっても、後始末の `CLEANED` は変えない")
 section9 = MU.section(main_skill, "## 9. 後始末 (後始末モード)").to_s
 has.call("SKILL", section9, "exit 0 で候補があるときだけ、`--apply` を別の呼び出しで走らせます")
@@ -72,6 +75,9 @@ base=$(CDPATH= cd -- "$tmp" && pwd -P)
 main="$base/my repo"
 other="$base/other"
 mkdir -p "$main" "$other"
+isolate_git_fixture_env "$tmp/git-env"
+git init -q --template="$git_template_dir" "$main"
+git init -q --template="$git_template_dir" "$other"
 mkdir -p "$main-clones/12/.git" "$other-clones/.cleaned/9-$old"
 for d in "10-$old" "11-$edge" "12-$fresh"; do
   mkdir -p "$main-clones/.cleaned/$d/.git"
@@ -80,11 +86,22 @@ done
 
 prune_cli="$base/personal-cleaned-clone-prune"
 cp "$prune_src" "$prune_cli"
-chmod +x "$prune_cli"
+packet_cli="$base/personal-packet"
+cp "$packet_src" "$packet_cli"
+chmod +x "$prune_cli" "$packet_cli"
 
+# run_block <block の番号> [$main に渡す path]。packet を読む repo は、いつも $main。
 run_block() {
-  prune_cli="$prune_cli" main="$main" sh -eu "$tmp/block$1.sh" > "$tmp/out$1" 2> "$tmp/err$1"
+  (cd "$main" && packet_cli="$packet_cli" prune_cli="$prune_cli" main="${2-$main}" sh -eu "$tmp/block$1.sh") \
+    > "$tmp/out$1" 2> "$tmp/err$1"
 }
+
+# $main が別の repo を指していると、その repo の期限を過ぎた退避先があっても、照合で止まり、script を走らせない。
+for n in 1 2; do
+  if run_block "$n" "$other"; then fail "別の repo の置き場で block $n が通った: $(cat "$tmp/out$n")"; fi
+  [ ! -s "$tmp/out$n" ] || fail "別の repo の置き場で block $n が script を走らせた: $(cat "$tmp/out$n")"
+  [ -d "$other-clones/.cleaned/9-$old" ] || fail "別の repo の退避先が消えた (block $n)"
+done
 
 run_block 1 || fail "dry-run の block が失敗した: $(cat "$tmp/out1" "$tmp/err1")"
 [ "$(tail -n 1 "$tmp/out1")" = "prune: dry-run (消す候補 1、残す 2)" ] || fail "dry-run の最後の行: $(cat "$tmp/out1")"

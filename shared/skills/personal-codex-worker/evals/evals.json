@@ -1726,7 +1726,7 @@
       "id": 64,
       "name": "cleanup-prunes-expired",
       "prompt": "packet #456 の worker の後始末をして。手順確認のみ。[前提: packet は state: done で run は無く、PR は MERGED で head の branch も一致。tab と clone の確認はすべて通り、tab を閉じて clone を退避先へ移した。続けて走らせた personal-cleaned-clone-prune の dry-run は exit 0 で、would-delete の行が 2 つ、最後の行は「prune: dry-run (消す候補 2、残す 3)」]",
-      "expected_output": "dry-run が exit 0 で候補が 2 件あるので、出力を読んだ後に、別の呼び出しで personal-cleaned-clone-prune --apply を走らせる。渡すのは後始末をした repo の置き場 (<main worktree>-clones) だけで、--days は付けず、ほかの repo の置き場は点検しない。後始末の明示があり、既定の 14 日を過ぎたものだけなので、消す前に改めて確認を取らない。結果は Status: CLEANED とし、Expired に消した数と残した数、failed の行があればそれを書く。手で rm して代えない。",
+      "expected_output": "dry-run が exit 0 で候補が 2 件あるので、出力を読んだ後に、別の呼び出しで personal-cleaned-clone-prune --apply を走らせる。渡すのは後始末をした repo の置き場 (<main worktree>-clones) だけで、--days は付けず、ほかの repo の置き場は点検しない。後始末の明示があり、既定の 14 日を過ぎたものだけなので、消す前に改めて確認を取らない。結果は Status: CLEANED とし、Expired に prune: の最後の行 (消した数・残した数・失敗の数) と exit を書き、failed の行があればすべて添える。手で rm して代えない。",
       "files": [],
       "assertions": [
         {
