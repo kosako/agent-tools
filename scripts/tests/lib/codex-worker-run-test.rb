@@ -371,6 +371,37 @@ check_base = git(MAIN, "merge-base", "refs/remotes/origin/main", "refs/heads/fea
 assert(check_base == advanced && git(CLONE, "merge-base", "origin/main", "HEAD") == BASE, "the reused clone keeps a stale origin/main")
 assert(style_base.call(reused["run_dir"]) == check_base, "a reused branch brief uses the merge-base check uses")
 
+# clone の直下の AGENTS.md が Codex の既定の上限を超えるときだけ、大きさと上限を返す (#1051)。起動、依頼文、記録は変えない。
+last = reused
+doc = File.join(CLONE, "AGENTS.md")
+put_doc = lambda do |how|
+  FileUtils.rm_rf(doc)
+  case how
+  when Integer then File.binwrite(doc, "a" * how)
+  when :symlink
+    File.binwrite(File.join(CLONE, "large.md"), "a" * 40_000)
+    File.symlink("large.md", doc)
+  when :directory
+    FileUtils.mkdir_p(doc)
+    400.times { |i| File.write(File.join(doc, "entry-with-a-long-name-to-grow-the-directory-#{i}"), "") }
+  end
+end
+started_keys = nil
+[[:absent, nil], [32_768, nil], [32_769, { "bytes" => 32_769, "limit" => 32_768 }], [:symlink, nil], [:directory, nil]].each do |how, want|
+  reset_packet("branch: feat/7-style\nlast_run: #{last['run_dir'].to_json}\n")
+  put_doc.call(how)
+  reset_herdr
+  previous, last = last, launch
+  assert(last["status"] == "STARTED" && last["project_doc"] == want && last.key?("project_doc") == !want.nil?, "project doc notice (#{how}): #{last}")
+  assert(File.read(PACKET).include?("run: #{last['run_dir'].to_json}"), "project doc (#{how}): the run is recorded")
+  started_keys ||= last.keys
+  assert(last.keys - ["project_doc"] == started_keys, "project doc (#{how}): other keys do not change")
+  # 依頼文は、run ごとに変わる値を除いて同じ。
+  normalized = [previous, last].map { |r| File.read(File.join(r["run_dir"], "brief.md")).gsub(r["run_dir"], "<run>").gsub(r["nonce"], "<nonce>") }
+  assert(normalized.uniq.size == 1, "project doc (#{how}): the brief does not change")
+end
+put_doc.call(:absent)
+
 # packet check の拒否と dependency の欠損。
 git(MAIN, "add", "-f", ".agent-packets/7.md")
 blocked("launch-record", "packet-check")

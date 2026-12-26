@@ -45,6 +45,12 @@ hook dispatcher と public-safety、git-identity、ai-trailer の各 gate も同
 `packet` は `{"written":true,"record":"run"}` です。
 `STARTED` は起動の受付を示し、worker の完了や結果の正しさは示しません。
 
+clone の直下にある `AGENTS.md` が 32,768 byte を超えるときは、`project_doc` に `{"bytes":実測の大きさ,"limit":32768}` を
+加えます (#1051)。Codex CLI は、repo 側の `AGENTS.md` を既定でこの大きさまで読み込み、後ろは worker の prompt に入りません。
+値は `project_doc_max_bytes` の既定値で、codex-cli 0.177.4 の `codex debug prompt-input` で確かめました。
+知らせるだけで、起動は止めず、依頼文も変えません。`AGENTS.md` が無い、symlink である、通常の file でないときと、
+大きさを読めないときは、key を出しません。指揮役がすることは `personal-codex-worker` の `SKILL.md` の 5 節にあります。
+
 停止時は `status`、`blocked_at`、`reason_code`、`reason`、`issue`、`phase`、`packet` を返します。
 run directory を作った後なら `run_dir` も返します。
 `collect` は、起動の記録を読めた後の返却 (完了、停止、RUNNING) に `request` を含みます (「依頼の照合」)。
