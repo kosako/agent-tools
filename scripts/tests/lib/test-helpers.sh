@@ -3,8 +3,8 @@
 #   . "$script_dir/lib/test-helpers.sh"
 # で source する契約 (bid / repo_root は source 時・呼び出し時の $script_dir に依存する)。
 # tests/lib/ 配下に置くのは、CI の runner (tests/lib/run-all.rb。拾うのは scripts/tests/ の直下だけ) に
-# helper 自身が test として拾われないようにするため。関数定義と repo_root の導出、下の test の knob の解除だけで、
-# set オプションや trap は変更しない (POSIX sh)。
+# helper 自身が test として拾われないようにするため。関数定義と repo_root の導出、下の test の knob と
+# git の変数の解除だけで、set オプションや trap は変更しない (POSIX sh)。
 
 # test の knob を親の環境から継承しない (#571)。継承すると正常系の case が親の設定で落ちたり、fixture の外を
 # 読み書きしたりする。knob は製品の code が読まない、test だけの env で、偽の command の振る舞い (FAKE_*)、失敗の
@@ -23,6 +23,20 @@ fail() {
   echo "FAIL: $1" >&2
   exit 1
 }
+
+# 親から継承した git の環境変数 (GIT_ で始まる名前。repo や index や設定の file を選ぶもの) を外す。継承すると、fixture を作る git が
+# 親の index や設定に書き込む (#987・#1047)。一覧は 1 つの command (Ruby の ENV.keys) で名前だけを読み、その command が失敗したら
+# 最初の git より前に終わる。env の出力を sed に通す形は、値に不正な byte があると sed が途中で止まり、env が失敗しても
+# pipeline は成功しうるため。名前は shell で unset できる形 (英数字と _) に限る。git が読む変数は、どれもこの形をしている。
+# source のときに 1 回呼ぶ。suite が使う GIT_ の変数は、source の後に立てる。
+unset_inherited_git_env() {
+  uige_vars=$(ruby -e 'puts ENV.keys.grep(/\AGIT_[A-Za-z0-9_]*\z/)') || fail "GIT_ で始まる環境変数の一覧を作れない"
+  for uige_var in $uige_vars; do
+    unset "$uige_var"
+  done
+  unset uige_vars uige_var
+}
+unset_inherited_git_env
 
 # 値を POSIX shell の literal (値全体を ' で囲み、内側の ' を '\'' に置換) にして出す。
 # test が生成する shim / fake command / sourced config の中へ runtime の path
@@ -261,16 +275,12 @@ padding_lines() {
   done
 }
 
-# git の fixture を作る suite の準備 (#998)。親から継承した GIT_ で始まる環境変数を外し (#987 の形。一覧は Ruby の
-# ENV.keys から 1 つの command で読み、失敗したら最初の git より前に終わる)、global の設定を <dir>/gitconfig (既定の branch、
+# git の fixture を作る suite の準備 (#998)。suite がここまでに立てた GIT_ の環境変数も外し、global の設定を <dir>/gitconfig (既定の branch、
 # hook と署名を無効にし、global な ignore を読まない) に、system の設定は読まないようにする。git init の template には
 # 空の <dir>/git-template を使う (init_git_skill_repo)。suite は source の後、最初の git より前に呼ぶ。
 # 使い方: isolate_git_fixture_env <dir>
 isolate_git_fixture_env() {
-  igfe_vars=$(ruby -e 'puts ENV.keys.grep(/\AGIT_[A-Za-z0-9_]*\z/)') || fail "GIT_ で始まる環境変数の一覧を作れない"
-  for igfe_var in $igfe_vars; do
-    unset "$igfe_var"
-  done
+  unset_inherited_git_env
   mkdir -p "$1/git-template"
   GIT_CONFIG_NOSYSTEM=1
   GIT_CONFIG_GLOBAL="$1/gitconfig"
