@@ -313,6 +313,7 @@ end
 body = JSON.generate("required_checks" => CHECKS)
 broken = [
   ["ciempty", content_json(JSON.generate("required_checks" => [])), "required_checks が空でない check の名前の配列ではありません"],
+  ["cioddname", content_json(JSON.generate("required_checks" => ["テスト"])), "required_checks の名前が規則の外です"],
   ["cibadjson", content_json("{"), "JSON として読めません"],
   ["ciunknownkey", content_json(JSON.generate("required_checks" => CHECKS, "extra" => 1)), "知らない key があります"],
   ["cidupkey", content_json(%({"required_checks":["x"],"required_checks":["self-tests (3.4)"]})), "重なった key があります"],
