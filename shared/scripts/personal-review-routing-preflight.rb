@@ -248,6 +248,11 @@ module ReviewRoutingPreflight
     value.is_a?(Integer) && value.positive?
   end
 
+  # GitHub が返す名前や種類として読める文字列か。空と空白だけの文字列は、読めない値として扱う。
+  def text?(value)
+    value.is_a?(String) && value.valid_encoding? && !value.strip.empty?
+  end
+
   # gh で認証している user の数値の id。login は変わりうるので使わない。
   def fetch_own_id
     user = JSON.parse(gh_api(%w[gh api user]))
@@ -270,7 +275,7 @@ module ReviewRoutingPreflight
   # ときは当てない。
   def classify_pull(pull, gh_host)
     user = pull["user"]
-    unless user.is_a?(Hash) && user["login"].is_a?(String) && user["type"].is_a?(String)
+    unless user.is_a?(Hash) && text?(user["login"]) && text?(user["type"])
       raise ArgumentError, "PR の author を読めません (応答に user が無いか形が外れる。bot でないことを確かめられない)"
     end
     return [:human, nil] unless user["type"] == "Bot" || user["login"].end_with?("[bot]")
@@ -286,7 +291,7 @@ module ReviewRoutingPreflight
   # head / base の repository の identity (numeric id と full_name)。形が外れれば nil。
   def repo_identity(side)
     repo = side.is_a?(Hash) ? side["repo"] : nil
-    return nil unless repo.is_a?(Hash) && github_id?(repo["id"]) && repo["full_name"].is_a?(String) && !repo["full_name"].empty?
+    return nil unless repo.is_a?(Hash) && github_id?(repo["id"]) && text?(repo["full_name"])
 
     [repo["id"], repo["full_name"]]
   end

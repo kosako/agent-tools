@@ -319,11 +319,16 @@ module MergePreflight
     value.is_a?(Integer) && value.positive?
   end
 
+  # GitHub が返す名前や種類として読める文字列か。空と空白だけの文字列は、読めない値として扱う。
+  def text?(value)
+    value.is_a?(String) && value.valid_encoding? && !value.strip.empty?
+  end
+
   # gh で認証している user の [login, 数値の id]。login は owner と結果コメントの照合に、id は PR の作者の照合に使う。
   def read_self(api)
     user = api.get("user")
     login, id = user.is_a?(Hash) ? user.values_at("login", "id") : nil
-    raise RunError, "gh で認証している user の login を読めません" unless login.is_a?(String) && !login.empty?
+    raise RunError, "gh で認証している user の login を読めません" unless text?(login)
     raise RunError, "gh で認証している user の id を読めません" unless github_id?(id)
 
     [login, id]
@@ -361,7 +366,7 @@ module MergePreflight
     state = pull["mergeable_state"]
     raise RunError, "PR の mergeable_state を読めません" unless state.is_a?(String)
     # どの host から読んだかを見る値。bot の表と、手元の検査の結果を使えるかの判定が使う。
-    raise RunError, "PR の url を読めません" unless pull["url"].is_a?(String) && !pull["url"].empty?
+    raise RunError, "PR の url を読めません" unless text?(pull["url"])
 
     { head_sha: head_sha, base_sha: base_sha, base_ref: base_ref, state: pull["state"], merged: pull["merged"],
       comments: pull["comments"], mergeable_state: state, held: held?(pull["labels"]), url: pull["url"],
@@ -372,7 +377,7 @@ module MergePreflight
   # PR の作者の [login, 数値の id, type]。
   def read_author(user)
     author = user.is_a?(Hash) ? user.values_at("login", "id", "type") : []
-    return author if author[0].is_a?(String) && github_id?(author[1]) && author[2].is_a?(String)
+    return author if text?(author[0]) && github_id?(author[1]) && text?(author[2])
 
     raise RunError, "PR の作者を読めません"
   end
@@ -380,7 +385,7 @@ module MergePreflight
   # head / base の repository の [数値の id, full_name]。無い (消えた fork) か形が外れれば nil (routing preflight と同じ)。
   def repo_identity(side)
     repo = side["repo"]
-    return nil unless repo.is_a?(Hash) && github_id?(repo["id"]) && repo["full_name"].is_a?(String) && !repo["full_name"].empty?
+    return nil unless repo.is_a?(Hash) && github_id?(repo["id"]) && text?(repo["full_name"])
 
     [repo["id"], repo["full_name"]]
   end

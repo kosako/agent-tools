@@ -715,6 +715,14 @@ own_id = "gh で認証している user の id を読めません"
   cases["PR の作者の id が#{label}"] = [{ pull: with(OWN_PULL, "user.id" => id) }, nil, 2, "PU", pull_id]
   cases["認証している user の id が#{label}"] = [{ user: with(own, "id" => id) }, nil, 2, "PU", own_id]
 end
+# 作者の login と type を読めなければ、bot かどうかを決められない。bot でない PR でも bot の PR でも、認証している user を読む前に止まる。
+%w[login type].each do |key|
+  { "無い" => :delete, "null" => nil, "空" => "", "空白だけ" => " ", "数" => 1, "配列" => ["User"] }.each do |label, value|
+    { "自分の PR" => OWN_PULL, "bot の PR" => BOT_PULL }.each do |name, pull|
+      cases["#{name}の作者の #{key} が#{label}"] = [{ pull: with(pull, "user.#{key}" => value) }, nil, 2, "P", "PR の author を読めません"]
+    end
+  end
+end
 { "null" => ["null", own_id], "配列" => ["[42]", own_id], "文字列" => ['"own-login"', own_id], "JSON でない text" => ["not json", "JSON として解釈できません"],
   "取得の失敗" => [:unreadable, "gh api が失敗しました"] }.each do |label, (user, reason)|
   cases["認証している user の応答が#{label}"] = [{ user: user }, nil, 2, "PU", reason]
