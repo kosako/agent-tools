@@ -400,12 +400,11 @@ fi
 行わない。退避から 14 日を過ぎた退避先は、この手順のとおりなら毎回の確認なしで消してよい (#939・#1005・#1057)。
 
 まず dry-run を走らせ、出力をすべて読む。何も消えない。渡すのは、後始末をした repo の置き場だけにする。
-どちらの command も、先に、packet を読んだ repo と `$main` が同じことを照合し、違えば点検せずに止まる。
+置き場の path は、手で書かずに、packet の置き場 (`<main worktree>/.agent-packets`) を返す `personal-packet dir` の出力から作る。
 
 ```sh
 packets_dir=$("$packet_cli" dir) || exit 1
-[ "$packets_dir" = "${main}/.agent-packets" ] || exit 1
-"$prune_cli" "${main}-clones"
+"$prune_cli" "${packets_dir%/.agent-packets}-clones"
 ```
 
 exit 0 で、最後の行が `prune: dry-run (消す候補 N、残す M)` で N が 1 以上のときだけ、別の呼び出しで消す。
@@ -413,16 +412,15 @@ N が 0 なら、ここで終わる。
 
 ```sh
 packets_dir=$("$packet_cli" dir) || exit 1
-[ "$packets_dir" = "${main}/.agent-packets" ] || exit 1
-"$prune_cli" --apply "${main}-clones"
+"$prune_cli" --apply "${packets_dir%/.agent-packets}-clones"
 ```
 
-`$prune_cli` は `<tool home>/agent-tools/scripts/personal-cleaned-clone-prune` を指す。`$packet_cli` と `$main` は §0 のとおりで、
-上の「前提」で packet を読んだときと同じ directory で走らせる。
+`$prune_cli` は `<tool home>/agent-tools/scripts/personal-cleaned-clone-prune` を指す。`$packet_cli` は §0 のとおり。
+上の「前提」で packet を読んだときと同じ directory で走らせる (点検するのは、その directory の repo の置き場になる)。
 
 - `--days` は付けない。14 日より早く消すことになりうるので、付けるときは人が一覧を見て決める。
-- 照合で止まったとき、dry-run の exit が 0 以外のとき、script が無い・動かないときは、`--apply` を走らせず、出力を人に伝える。
-  手で消して代えない。
+- 置き場の path を作れないとき、dry-run の exit が 0 以外のとき、script が無い・動かないときは、`--apply` を走らせず、出力を
+  人に伝える。手で消して代えない。
 - `--apply` は走った時点でもう一度判定するので、dry-run の後に 14 日を過ぎたものも消える。exit 1 は、消せない entry があったか、
   置き場の検査で止まったことを示す。繰り返さずに、`failed:` か `prune: stopped` の行を人に伝える。
 - 点検がどう終わっても、後始末の `CLEANED` は変えない。返却の `Expired` には `prune:` の最後の行と exit を書き、`failed:` の行が
