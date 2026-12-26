@@ -7,6 +7,9 @@
 # - 300 行を超える file の sections には、名前を 1 つ以上挙げる (全体を読ませない)。行は改行の数ではなく
 #   行の数で数える (末尾に改行の無い最後の行も 1 行)。300 行 / 301 行 × 末尾の改行の有無の fixture で、
 #   この境界を毎回確かめる。
+# - review の項の sections が「review は「…」「…」を必ず読む。」の 1 文で始まり、その並びに指摘の対象の範囲を決める 4 節が入っている
+#   (#1044)。1 つでも外すか再レビューの並びへ移したとき、この文に条件を書き足したときに落ちることを、索引の copy で確かめる。
+#   見るのはこの 1 文だけで、後の文が打ち消していないかは見ない (review で見る)。
 # 文言と構造の検知で、agent が節から読むことの保証ではない。節・見出し・項目・code span の取り方は lib/markdown_units.rb が持つ
 # (#685。fence の中の見出しの形の行は見出しに数えず、名前は空白を除いて比べる)。
 # 引数で skill の directory を差し替えられる (変異での確認用)。
@@ -19,8 +22,9 @@ script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 skill_dir=${1:-"$script_dir/../../shared/skills/personal-production-rail"}
 
 # skill の directory の索引を検査する。問題があれば stderr に理由を出して 0 以外で終わる。
+# 使い方: check_index <skill の directory> [scope]  (scope を渡すと、review の項の 4 節も見る)
 check_index() {
-  ruby -r"$script_dir/lib/markdown_units" - "$1" <<'RUBY'
+  ruby -r"$script_dir/lib/markdown_units" - "$@" <<'RUBY'
 # encoding: UTF-8
 MU = MarkdownUnits
 refs = File.join(ARGV.fetch(0), "references")
@@ -86,12 +90,26 @@ entries.each do |name, entry|
   end
 end
 
+# 指摘の対象の範囲を決める節 (#1044)。通常の review で、差分の中身に関わらず読む。
+SCOPE_SECTIONS = ["入力・状態の適用範囲", "値を決める主体と信頼境界", "並行処理と量", "指摘の前提"].freeze
+if ARGV[1] == "scope"
+  review = entries.select { |name, _| MU.squash(name) == "review" }.map { |_, entry| bullet(entry, SECTIONS_KEY) }.compact
+  # 項目の頭から句点までを 1 つの文として受ける。文の中のどこに条件を書き足しても、この形から外れて落ちる。
+  form = /\A#{Regexp.escape(MU.squash("- #{SECTIONS_KEY}"))}:?reviewは((?:「[^」]*」)+)を必ず読む。/
+  always = review.length == 1 ? MU.squash(review.first)[form, 1] : nil
+  if always.nil?
+    errors << "review: 通常の review で読む節の並びが、決まった文 (review は「…」「…」を必ず読む。) でない"
+  else
+    (SCOPE_SECTIONS - bracketed(always)).each { |n| errors << "review: 通常の review で読む節に「#{n}」が無い" }
+  end
+end
+
 abort "FAIL: policy-index-sections\n  " + errors.join("\n  ") unless errors.empty?
 puts "ok: policy-index-sections (#{entries.length} entries)"
 RUBY
 }
 
-check_index "$skill_dir"
+check_index "$skill_dir" scope
 
 # ---- 行数の境界 -------------------------------------------------------------------------
 # sections に節の名前が無い entry 1 つと、n 行の参照先 long.md を持つ skill の directory で、
@@ -143,3 +161,44 @@ boundary 300 nonl pass
 boundary 301 nl fail
 boundary 301 nonl fail
 echo "ok: policy-index-sections の行数の境界 (4 cases)"
+
+# ---- 指摘の対象の範囲を決める 4 節 (#1044) ------------------------------------------------
+# 索引の copy から 1 節ずつ外した形 (drop) と、再レビューの並びへ移した形 (move) が、その節の名前を挙げて落ちることを確かめる。
+# 並びの前 (lead)・途中 (cond)・直後 (tail) に条件を書き足した形は、文の形で落ちる。書き換えるのは、review の項の「必ず読む」の
+# 1 文だけ (move はその後の再レビューの並びも)。
+scope_case() { # $1=drop|move|lead|cond|tail $2=節の名前 $3=期待する文言
+  c_dir="$tmp/scope"
+  rm -rf "$c_dir"
+  mkdir -p "$c_dir"
+  cp -R "$skill_dir/references" "$c_dir/references"
+  ruby - "$c_dir/references/policy-index.md" "$1" "$2" <<'RUBY'
+# encoding: UTF-8
+path, how, name = ARGV.map { |a| a.dup.force_encoding(Encoding::UTF_8) }
+text = File.read(path, encoding: "UTF-8")
+# review の項を、「必ず読む」の文より前・その文・後ろの 3 つに分ける。
+m = text.match(/(?<=^### review\n)(.*?)(review\s*は[^。]*を\s*必ず読む。)(.*?)(?=^### )/m) or abort "review の項に「必ず読む」の文が無い"
+before, line, after = m.captures
+once = lambda do |part, old, new|
+  abort "#{old} が 1 つでない" unless part.scan(old).length == 1
+  part.sub(old) { new }
+end
+line = once.call(line, "「#{name}」", "") if %w[drop move].include?(how)
+case how
+when "move" then after = once.call(after, "再レビューは", "再レビューは「#{name}」")
+when "lead" then line = "コード変更を含む " + line
+when "cond" then line = once.call(line, "「#{name}」", "、当たる処理があれば「#{name}」")
+when "tail" then line = once.call(line, /を\s*必ず読む。/, "を、コード変更を含むときは必ず読む。")
+end
+File.write(path, m.pre_match + before + line + after + m.post_match)
+RUBY
+  if check_index "$c_dir" scope > "$tmp/out" 2> "$tmp/err"; then fail "索引の「$2」の $1 で落ちない"; fi
+  grep -qF "$3" "$tmp/err" || fail "「$2」の $1 の落ち方が違う: $(cat "$tmp/err")"
+}
+for scope_name in "入力・状態の適用範囲" "値を決める主体と信頼境界" "並行処理と量" "指摘の前提"; do
+  scope_case drop "$scope_name" "review: 通常の review で読む節に「${scope_name}」が無い"
+  scope_case move "$scope_name" "review: 通常の review で読む節に「${scope_name}」が無い"
+done
+for scope_how in lead cond tail; do
+  scope_case "$scope_how" "並行処理と量" "review: 通常の review で読む節の並びが、決まった文"
+done
+echo "ok: policy-index-sections の指摘の範囲の節 (11 cases)"
