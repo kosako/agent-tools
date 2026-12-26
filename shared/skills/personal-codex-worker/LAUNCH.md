@@ -262,6 +262,8 @@ main で slug を取得・検証し、origin の push URL がすべてその slu
 この確認で得た `slug` を PR の metadata の取得にも渡す (以前の run の値は使わない)。
 
 ```sh
+# 公開先を照合した repo の packet だけを読む (list と dir は、作業 directory の repo を見る)
+cd "$main" || exit 1
 # list の出力を変数に受け、失敗したら止める。pipe で終了コードを失わない
 packets=$("$packet_cli" list --json --all) || exit 1
 # 最後の「期限を過ぎた退避先の点検」に渡す置き場。packet を読んだこの呼び出しの中で決める

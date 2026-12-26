@@ -4,8 +4,8 @@
 # - 1 つ目の block (dry-run) では何も消えず、文書の書いた形の最後の行が出る。
 # - 2 つ目の block (--apply) で、その repo の 14 日を過ぎた退避先だけが消える。使っている clone、14 日以内の退避先、
 #   ほかの repo の置き場は残る。
-# - 点検する置き場は、「前提」の block が packet を読んだ repo のもの。linked worktree から走らせても、symlink を通って入っても
-#   同じで、点検までの間に作業 directory や GIT_DIR が別の repo を指すようになっても変わらない。
+# - 点検する置き場は、「前提」の block に渡した $main の repo のもの。条件を満たす packet のある別の repo や、linked worktree から
+#   走らせても、$main の親が symlink でも同じで、点検までの間に作業 directory や GIT_DIR が別の repo を指すようになっても変わらない。
 # - block は 2 つだけで、--days を付けない。
 # - SKILL.md・RESULT-FORMAT.md・docs が、同じ条件を書いている。
 set -eu
@@ -102,7 +102,7 @@ cp "$packet_src" "$packet_cli"
 chmod +x "$prune_cli" "$packet_cli"
 
 # 「前提」の block を走らせるための、done の packet と、PR の metadata だけを返す gh の代わり。
-mkdir -p "$main/.agent-packets" "$base/bin"
+mkdir -p "$main/.agent-packets" "$other/.agent-packets" "$base/bin"
 cat > "$main/.agent-packets/12.md" <<EOF
 ---
 issue: 12
@@ -119,6 +119,7 @@ last_run: $base/run-12
 
 - x
 EOF
+cp "$main/.agent-packets/12.md" "$other/.agent-packets/12.md"
 cat > "$base/bin/gh" <<'EOF'
 #!/bin/sh
 [ "$*" = "pr view 34 --repo owner/repo --json state,headRefName" ] || exit 9
@@ -126,20 +127,22 @@ printf '{"state":"MERGED","headRefName":"feat/12-x"}\n'
 EOF
 chmod +x "$base/bin/gh"
 
-# premise <走らせる directory>: 「前提」の block が最後に出す置き場の path を取り出す。
+# premise <走らせる directory> <$main に渡す path>: 「前提」の block が最後に出す置き場の path を取り出す。
 premise() {
-  (cd "$1" && PATH="$base/bin:$PATH" packet_cli="$packet_cli" issue=12 slug=owner/repo sh -u "$tmp/premise.sh") \
+  (cd "$1" && PATH="$base/bin:$PATH" packet_cli="$packet_cli" main="$2" issue=12 slug=owner/repo sh -u "$tmp/premise.sh") \
     > "$tmp/pout" 2> "$tmp/perr" || fail "$1 で前提の block が失敗した: $(cat "$tmp/pout" "$tmp/perr")"
   clones_dir=$(sed -n '$s/^clones_dir: //p' "$tmp/pout")
 }
-# linked worktree からも、親が symlink の path からも、同じ repo の置き場になる。
-for from in "$base/linked" "$base/via/my repo" "$main"; do
-  premise "$from"
+# どこから走らせても、$main の親が symlink でも、$main の repo の置き場になる。$other にも、条件を満たす packet がある。
+premise "$main" "$base/via/my repo"
+[ "$clones_dir" = "$main-clones" ] || fail "親が symlink のときの置き場が違う: $clones_dir"
+for from in "$base/linked" "$other" "$main"; do
+  premise "$from" "$main"
   [ "$clones_dir" = "$main-clones" ] || fail "$from の置き場が違う: $clones_dir"
 done
 
 # 前提の段で GIT_DIR が別の repo を指していれば、置き場を出さずに止まる (別の repo の置き場を、後の段へ渡さない)。
-if (cd "$main" && GIT_DIR="$other/.git" PATH="$base/bin:$PATH" packet_cli="$packet_cli" issue=12 slug=owner/repo sh -u "$tmp/premise.sh") \
+if (cd "$main" && GIT_DIR="$other/.git" PATH="$base/bin:$PATH" packet_cli="$packet_cli" main="$main" issue=12 slug=owner/repo sh -u "$tmp/premise.sh") \
   > "$tmp/pout" 2> "$tmp/perr"; then
   fail "GIT_DIR を継いだ前提の block が通った: $(cat "$tmp/pout")"
 fi
