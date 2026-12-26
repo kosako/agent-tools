@@ -168,11 +168,13 @@ errors << "回復表の停止区分が source と不一致: missing=#{extracted 
 clause.call(table, "未回収の open / run なら、人が破棄を決めた後に上の stop、launch の順を使います")
 clause.call(recovery, "人手の hand-off で渡したまま起動しなかった run、終了後の snapshot 照合で止まった run")
 # 回復は、配備先で読めるもの (この skill の directory の file と、配備済みの script の --help と出力) だけで進められる (#1052)。
-# 配備されない docs/ は、背景を案内する 1 文だけが指す。
-{ "RECOVERY.md" => [doc, "docs/codex-worker-run.md"], "LAUNCH.md の 3 節" => [recovery, nil],
-  "LAUNCH.md の 4 節" => [packet, "docs/agent-packets.md"] }.each do |name, (text, background)|
-  errors << "#{name} が、背景の案内のほかに配備されない docs/ を指す" unless text.scan(%r{docs/[\w.-]+}) == [background].compact
+# 配備されない docs/ を指すのは、背景を案内する 1 文と、手渡しの空の結果の節 (読めなければ人に返す) だけ。
+by_hand = section.call(doc, "## 人手実行だけの空の結果の回復")
+{ "RECOVERY.md の冒頭と表" => [doc.sub(by_hand) { "" }, ["docs/codex-worker-run.md"]], "手渡しの空の結果の節" => [by_hand, ["docs/codex-worker-run.md"]],
+  "LAUNCH.md の 3 節" => [recovery, []], "LAUNCH.md の 4 節" => [packet, ["docs/agent-packets.md"]] }.each do |name, (text, allowed)|
+  errors << "#{name} が、決めた案内のほかに配備されない docs/ を指す" unless text.scan(%r{docs/[\w.-]+}) == allowed
 end
+clause.call(by_hand, "その file を読めなければ、packet と clone を変えずに、止まった区分と run directory を人に返します")
 load File.join(root, "shared/scripts/personal-packet.rb")
 load File.join(root, "shared/scripts/personal-codex-worker-run.rb")
 inputs = MU.rows(packet).drop(2).to_h do |line|
@@ -186,16 +188,8 @@ errors << "LAUNCH.md の 4 節の表の key が personal-packet と違う: #{inp
 errors << "共通の key が personal-packet と違う" unless Packet::WORKER_COMMON_KEYS.all? { |key| MU.code_spans(packet).include?(key) }
 clause.call(packet, "`stop` の `role` は #{Packet::WORKER_ROLES.fetch("stop").map { |role| "`#{role}`" }.join(" か ")}")
 errors << "入力の上限が personal-packet と違う" unless packet.include?("(65,536 byte)") && Packet::WORKER_INPUT_LIMIT == 65_536
-# 手作業の回収で作る file と見る書式は、script が作る・見るものと同じ。
-by_hand = section.call(doc, "## 人手実行だけの空の結果の回復")
-launcher = CodexWorkerRun::Launcher
-headings = launcher::RESULT_HEADINGS.map { |heading| "`#{heading}`" }.join("、")
-errors << "手作業の回収の見出しが script と違う" unless MU.clause?(by_hand, headings)
-errors << "手作業の回収の done.txt の行が script と違う" unless
-  source.include?(%q{printf 'CODEX-WORKER-DONE-%s exit=%s\\\\n'}) && by_hand.include?(%q{printf 'CODEX-WORKER-DONE-%s exit=%s\n'})
-errors << "手作業の回収が #{CodexWorkerRun::COLLECTED_FILE} を書かない" unless by_hand.include?("`#{CodexWorkerRun::COLLECTED_FILE}`")
 CodexWorkerRun::BACKUP_FILES.each do |file|
-  errors << "退避の file が script と違う: #{file}" unless by_hand.include?("\"$run/#{file}\"") && doc.include?("`#{file}`")
+  errors << "退避の file が script と違う: #{file}" unless doc.include?("`#{file}`")
 end
 abort "FAIL: codex-worker-wiring\n  #{errors.join("\n  ")}" unless errors.empty?
 puts "ok: codex-worker-wiring"

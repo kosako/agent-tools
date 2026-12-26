@@ -186,7 +186,7 @@ worker に packet と GitHub を開けない。run dir は worker の書込先�
 0 以外の終了と limit で結果を転記するときは、exit 値と完了未確認を先頭に注記する。
 停止理由が「なし」なら `result`、質問があれば `stop` 操作を使う。
 完了では `run` を `last_run` へ移す。停止では snapshot の照合後に変更を退避して記録を残す。
-照合・退避の失敗は packet を更新せず返す。path の置き換えの規則は、`RECOVERY.md` の「手作業で回収する順」の6と同じ。
+照合・退避の失敗は packet を更新せず返す。file の契約と置換の規則は `docs/codex-worker-run.md` を参照する。
 停止を記録した run に `collect` を重ねない。重ねると `already-stopped` で断られ、記録も退避も変わらない (#1034)。
 同じ run の `collect` を同時に 2 つ動かさない。2 つ目は `collect-running` で断られるので、1 つ目の返却を待つ。
 再開が許可されたら、§3 の順で `launch` する。
@@ -247,8 +247,7 @@ ruby -ropen3 -e 'main, slug = ARGV' \
   pane が無い run は `launch.json` の `pane_id` が null。完了記録が無ければ `manual-completion-pending`。
   端末の sentinel や口頭報告だけで完了としない。
   人手実行の1回目も空なら、`retry-empty` は所有を確かめられず停止する。
-  `RECOVERY.md` の「人手実行だけの空の結果の回復」に従い、
-  新しい run dir と nonce の run script を人に1回だけ渡す。元の script は再実行しない。
+  `RECOVERY.md` の「人手実行だけの空の結果の回復」に従う。元の script は再実行しない。
 - 起動済み: run script を再実行させない。
   `Next step` は tab と pane を見て続行か中断かを決めること。
   続行なら pane を監視して `done.txt` を待ち、`collect` で回収する。

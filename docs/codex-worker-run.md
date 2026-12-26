@@ -404,8 +404,36 @@ workspace の ID が無ければ `workspace`、herdr の応答を読めなけれ
 
 ### 人手実行だけの空の結果の回復
 
-手順と、手作業で回収するときに見る書式は、[RECOVERY.md](../shared/skills/personal-codex-worker/RECOVERY.md) の「人手実行だけの空の結果の回復」にあります。
-run script、`collected-head`、path の置き換え、退避の形を変えたら、同じ PR でそこも直します。
+pane が無い手渡しの1回目が、nonce 一致・exit 0・結果なしで終わった場合に限ります。
+新しい run directory と nonce の run script を用意し、人に1回だけ渡します。
+元の script の再実行では代えません。この手順用の subcommand はありません。
+
+1. 元の起動記録と完了記録を確かめます。worker がまだ動いていれば再実行しません。
+2. worker の書込先の外に新しい run directory を作ります。
+   元の `preflight.json` で snapshot を照合してから preflight をやり直します。
+   照合の失敗では clone に git を実行せず、元の記録を残して人に返します。
+3. 元の `brief.md` と `request.sha256` (在れば) を byte のまま写します。新しい preflight の `launch_argv` から run script を作ります。
+   `<run dir>/result.md` だけを置き換え、flag を足し引きしません。
+   path、nonce、argv は要素ごとに shell literal 化します。
+   clone に cd し、stdout / stderr を codex.log に tee します。
+   codex の exit は zsh の `pipestatus[1]` から取り、新しい nonce とともに done.txt に書きます。
+4. `worker-update` の `run-start` で、元の run を `expected_run` に指定します。
+   新しい run を記録して読み直した後だけ、人に run script を渡します。
+5. この手作りの run には `launch.json` がありません。`collect` は `no-launch-record` で止まります。
+   caller が nonce、exit、結果の6見出し、snapshot、public-safety gate を確認します。
+   clone の状態も、collect の `clone` と同じ読み方で確かめ、結果に書きます。公開前の `check` は同じ規則で止めます。
+   照合した clone の `HEAD` の OID を、新しい run directory の `collected-head` に書きます (collect と同じ形)。
+   書かないと、`check` は `check-record` で止まります。
+   本文の置換と転記は上の collect と同じ契約に従い、`worker-update` の `result` を使います。
+   依頼が、写した `request.sha256` と同じと確かめられなければ、`next` を省いて次の入口を保ちます。
+   比べる値は、packet の `## 依頼` の次の行から、次の `## ` の行の前までの byte 列の SHA-256 です。
+   pane が無いため pane.log の保存は省きます。
+6. 2回目も空なら `executor-result` で停止します。終了失敗や limit も再実行しません。
+   snapshot の照合後、staged と unstaged を別の binary patch、untracked を tar に退避します。
+   patch は `--no-textconv --no-ext-diff`、tar の名前は NUL 区切りの list で渡します。
+   退避が通ったら `worker-update` の `stop` を使います。`next` を省くかは、5と同じです。失敗なら記録を保持して人に返します。
+
+原文、前の run directory、clone を残します。caller が代わりに commit しません。
 
 結合検査は `scripts/tests/codex-worker-collect-test.sh` です。
 launch の検査と fixture を共有し、herdr と codex は偽物を使います。
