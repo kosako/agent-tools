@@ -24,7 +24,8 @@
 #   中身と path は出さない。
 # - repo の設定 file `.github/repo-baseline.json` (任意。default branch のものを contents API で読む)。repo ごとの
 #   事実を、その repo の PR で変える。key は `skip` (確かめない項目。外せるのは SKIPPABLE だけ) と `required_checks`
-#   (default branch の ruleset で必須にする check の名前)。書くなら空でない配列。知らない key、型の外れ、知らない
+#   (default branch の ruleset で必須にする check の名前) と `local_checks` (手元の検査。personal-local-checks が読み、ここでは
+#   空でない配列かだけを見て、ずれの判定には使わない。#1061)。書くなら空でない配列。知らない key、型の外れ、知らない
 #   項目の名前、制御文字、値や key の重なり、大きすぎる file は、その repo を確かめられないにする。
 #
 # GitHub は REST API で読み書きする (`gh api`。shell を通さない)。env の GH_REPO は gh に渡さない。`--check` は GET
@@ -131,7 +132,7 @@ module RepoBaseline
   REPO_FILE = ".github/repo-baseline.json"
   REPO_FILE_LABEL = "repo の設定 file (#{REPO_FILE})"
   REPO_FILE_MAX = 64 * 1024
-  REPO_KEYS = %w[skip required_checks].freeze
+  REPO_KEYS = %w[skip required_checks local_checks].freeze
   # repo の設定 file の skip で外せる項目。security に関わる項目は、repo の PR 1 本で守りを外せることになるので
   # 外せない (#545)。
   SKIPPABLE = %w[dependabot_yml].freeze
@@ -210,7 +211,7 @@ module RepoBaseline
       exit 0 = ずれ無し (--apply で直し終えたときを含む) / 1 = ずれ有り / 2 = usage・設定 file が不正・
       確かめられないか直せない repo が有る。
       手元の設定 file (任意): ${XDG_CONFIG_HOME:-$HOME/.config}/agent-tools/repo-baseline.json (key は exclude)。
-      repo の設定 file (任意): 各 repo の .github/repo-baseline.json (key は skip と required_checks)。
+      repo の設定 file (任意): 各 repo の .github/repo-baseline.json (key は skip・required_checks・local_checks)。
       docs/repo-baseline.md。
     TEXT
   end
@@ -337,7 +338,7 @@ module RepoBaseline
   end
 
   # repo の設定 file の中身 (JSON の text) を読む。不正なら、その repo を確かめられないにする (Error)。理由に中身は
-  # 出さない。key は skip と required_checks だけで、書くなら空でない配列。
+  # 出さない。key は REPO_KEYS だけで、書くなら空でない配列。local_checks の中身の形は personal-local-checks が見る。
   def parse_repo_settings(text)
     text = text.dup.force_encoding(Encoding::UTF_8)
     raise Error, "#{REPO_FILE_LABEL} が UTF-8 として読めません" unless text.valid_encoding?
@@ -360,6 +361,9 @@ module RepoBaseline
     checks = data.key?("required_checks") ? data["required_checks"] : []
     unless !data.key?("required_checks") || (checks.is_a?(Array) && !checks.empty? && checks.all? { |c| valid_check_name?(c) })
       raise Error, "#{REPO_FILE_LABEL} の required_checks が空でない check の名前の配列ではありません"
+    end
+    unless !data.key?("local_checks") || (data["local_checks"].is_a?(Array) && !data["local_checks"].empty?)
+      raise Error, "#{REPO_FILE_LABEL} の local_checks が空でない配列ではありません"
     end
     [["skip", skip], ["required_checks", checks]].each do |key, list|
       raise Error, "#{REPO_FILE_LABEL} の #{key} に重なった値があります" if list.uniq.size != list.size

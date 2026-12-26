@@ -102,10 +102,14 @@ texts = [
   '{"required_checks":["a","a"]}', '{"skip":["dependabot_yml"],"skip":["dependabot_yml"]}',
   '{"required_checks":["a"],"required_checks":["b"]}', "[]", '"x"', "null", "{", "",
   "{\"required_checks\":[\"\xff\"]}".b, "{\"required_checks\":[\"#{SURROGATE}\"]}", "{\"skip\":[\"#{SURROGATE}\"]}",
+  # local_checks (#1061)。空でない配列かだけを見て、中身の形は personal-local-checks に任せる。
+  '{"local_checks":[{"name":"a","command":["true"]}]}', '{"local_checks":["中身は見ない"],"required_checks":["a"]}',
+  '{"local_checks":[]}', '{"local_checks":null}', '{"local_checks":{}}', '{"local_checks":"a"}',
+  '{"local_checks":[1],"local_checks":[1]}', '{"local_checks":[{"name":"a","name":"b"}]}', '{"local_checks":[1],"required_checks":[]}',
 ]
 texts.each_with_index do |text, i|
   rb = outcome { RB.parse_repo_settings(text).required_checks }
-  pc = outcome { PC.parse_baseline(text) || [] }
+  pc = outcome { PC.parse_baseline(text)[:required_checks] || [] }
   check("parse ##{i}: 受け付けるかどうかと required_checks が repo-baseline と一致 (rb=#{rb.inspect} pc=#{pc.inspect})",
         rb == pc && rb[0] != :unexpected)
 end
@@ -250,6 +254,9 @@ expect_not_ok crlf "line-endings-unsupported"
 expect_not_ok annotated4 "tag-not-commit"
 expect_not_ok unknownstatus "not-modified (unknown)"
 expect_not_ok ciundef "ci-undefined"
+# 手元の検査の宣言がある repo では、CI が通っていても AI の review を省かない (#1061)。
+expect_not_ok cilocal "local-checks-declared"
+expect_not_ok cilocalonly "local-checks-declared"
 expect_not_ok ciskiponly "ci-undefined"
 expect_not_ok toolarge "file-too-large"
 

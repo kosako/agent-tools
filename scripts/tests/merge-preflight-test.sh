@@ -91,13 +91,20 @@ texts = [
   '{"required_checks":["a","a"]}', '{"skip":["dependabot_yml"],"skip":["dependabot_yml"]}',
   '{"required_checks":["a"],"required_checks":["b"]}', "[]", '"x"', "null", "{", "",
   "{\"required_checks\":[\"\xff\"]}".b, "{\"required_checks\":[\"#{surrogate}\"]}", "{\"skip\":[\"#{surrogate}\"]}",
+  # local_checks (#1061)。空でない配列かだけを見て、中身の形は personal-local-checks に任せる。
+  '{"local_checks":[{"name":"a","command":["true"]}]}', '{"local_checks":["中身は見ない"],"required_checks":["a"]}',
+  '{"local_checks":[]}', '{"local_checks":null}', '{"local_checks":{}}', '{"local_checks":"a"}',
+  '{"local_checks":[1],"local_checks":[1]}', '{"local_checks":[{"name":"a","name":"b"}]}', '{"local_checks":[1],"required_checks":[]}',
 ]
 texts.each_with_index do |text, i|
   rb = outcome { RB.parse_repo_settings(text).required_checks }
-  mp = outcome { MP.parse_baseline(text) || [] }
-  pc = outcome { PC.parse_baseline(text) || [] }
+  mp = outcome { MP.parse_baseline(text)[:required_checks] || [] }
+  pc = outcome { PC.parse_baseline(text)[:required_checks] || [] }
   check "parse ##{i}: same as repo-baseline and pin-check (rb=#{rb.inspect} mp=#{mp.inspect})", rb == mp && mp == pc && rb[0] != :unexpected
+  check "parse ##{i}: local_checks is read like pin-check", outcome { MP.parse_baseline(text)[:local_checks] } == outcome { PC.parse_baseline(text)[:local_checks] }
 end
+check "local_checks is read as it is", MP.parse_baseline('{"local_checks":[1]}') == { required_checks: nil, local_checks: [1] } &&
+                                       MP.parse_baseline("{}") == { required_checks: nil, local_checks: nil } && MP.parse_baseline(nil) == MP.parse_baseline("{}")
 body = '{"required_checks":["a"]}'
 b64 = [body].pack("m")
 [[b64, body.bytesize], [b64.delete("\n"), body.bytesize], [b64.sub("e", "*"), body.bytesize], [b64.sub("=", ""), body.bytesize],
@@ -166,6 +173,7 @@ FileUtils.mkdir_p([deploy, fakebin])
 script = File.join(deploy, "personal-merge-preflight")
 FileUtils.cp(src, script)
 FileUtils.cp(File.join(root, "shared/scripts/personal-work-marker-check.rb"), File.join(deploy, "personal-work-marker-check"))
+FileUtils.cp(File.join(root, "shared/scripts/personal-local-checks.rb"), File.join(deploy, "personal-local-checks"))
 routing = File.join(deploy, "personal-review-routing-preflight")
 File.write(routing, <<~'SH')
   #!/bin/sh
@@ -200,7 +208,7 @@ File.write(File.join(fakebin, "gh"), <<~'RB')
   exit entry["status"] unless entry["status"].zero?
   puts JSON.generate(entry["body"])
 RB
-[script, routing, File.join(deploy, "personal-work-marker-check"), File.join(fakebin, "gh")].each { |f| File.chmod(0o755, f) }
+[script, routing, File.join(deploy, "personal-work-marker-check"), File.join(deploy, "personal-local-checks"), File.join(fakebin, "gh")].each { |f| File.chmod(0o755, f) }
 
 def result_body(reviewer: "Codex", verdict: "APPROVE", must: 0, should: 0, ref: "main", base: PR_BASE, head: HEAD, heading: nil,
                 independence: "cross-review verified (author=claude)")
@@ -215,6 +223,17 @@ end
 
 def ok_body(value)
   { "status" => 0, "body" => value }
+end
+
+# contents API の応答 (text が nil なら 404)。
+def file_body(text)
+  return { "status" => 404 } if text.nil?
+
+  ok_body("type" => "file", "encoding" => "base64", "size" => text.bytesize, "content" => [text].pack("m"))
+end
+
+def baseline_path(sha)
+  "api repos/#{REPO}/contents/.github/repo-baseline.json?ref=#{sha}"
 end
 
 def base_map
@@ -232,9 +251,8 @@ def base_map
     "api repos/#{REPO}/issues/#{PR}/comments?per_page=100&page=1" => ok_body(comments),
     "api repos/#{REPO}/compare/#{PR_BASE}...#{HEAD}?per_page=1" => ok_body("merge_base_commit" => { "sha" => MB }),
     "api repos/#{REPO}/compare/#{TIP}...#{HEAD}?per_page=1" => ok_body("merge_base_commit" => { "sha" => MB }),
-    "api repos/#{REPO}/contents/.github/repo-baseline.json?ref=#{TIP}" =>
-      ok_body("type" => "file", "encoding" => "base64", "size" => baseline.bytesize, "content" => [baseline].pack("m")),
   }
+  [TIP, MB, HEAD, OTHER].each { |sha| exact[baseline_path(sha)] = file_body(baseline) }
   CHECKS.each do |name|
     q = URI.encode_www_form("check_name" => name, "per_page" => 100, "page" => 1)
     exact["api repos/#{REPO}/commits/#{HEAD}/check-runs?#{q}"] =
@@ -245,10 +263,24 @@ end
 
 ROUTING_OK = "commit 0000003: claude\nreviewer: codex (author=claude, 1 commit(s))\n"
 @n = 0
+COUNTER = Mutex.new
+# 表の case を 4 つずつ並べて起動し、[名前, 値, run_case の結果] を表の順に返す。
+def each_case(table)
+  rest = table.each_with_index.to_a
+  out = []
+  Array.new(4) do
+    Thread.new do
+      while (entry = COUNTER.synchronize { rest.shift })
+        (name, value), i = entry
+        out[i] = [name, value, yield(value)]
+      end
+    end
+  end.each(&:join)
+  out
+end
 # map を作り変えて起動し、[stdout, stderr, exit, gh の argv の行, routing の argv の行] を返す。
 def run_case(routing_out: ROUTING_OK, routing_rc: 0, args: [PR, "--repo", REPO], deploy_dir: nil)
-  @n += 1
-  dir = File.join(ARGV[2], "case#{@n}")
+  dir = File.join(ARGV[2], "case#{COUNTER.synchronize { @n += 1 }}")
   FileUtils.mkdir_p(File.join(dir, "state"))
   map = base_map
   yield map if block_given?
@@ -581,6 +613,108 @@ end
 check "an empty required_checks cannot be judged", s == 2
 o, _e, s, gh, = run_case
 check "required_checks are read at the current base tip", gh.include?("api repos/#{REPO}/contents/.github/repo-baseline.json?ref=#{TIP}")
+check "a repo without a declaration does not run the local checks", gh.none? { |l| l.include?("--hostname") } && !o.include?("local-checks")
+
+# 5b. 手元の検査 (#1061)。personal-local-checks は本物を同じ directory に置き、fake gh の応答で動かす。
+LOCAL_DECL = '"local_checks":[{"name":"unit","command":["scripts/check.sh","unit"],"max_seconds":60}]'
+L_ONLY = "{#{LOCAL_DECL}}"
+R_AND_L = "{\"required_checks\":[\"self-tests (3.4)\"],#{LOCAL_DECL}}"
+R_ONLY = '{"required_checks":["self-tests (3.4)"]}'
+require File.join(root, "shared/scripts/personal-local-checks.rb")
+check "the labels of verify are the closed table",
+      File.read(File.join(root, "docs/local-checks.md"), encoding: "UTF-8")[/^### verify.*?(?=^## )/m].lines.grep(/\A\| `/).flat_map { |l| l.split("|")[1].scan(/`([a-z-]+)`/).flatten }.sort == MP::LOCAL_CHECKS_LABELS.sort
+# tip・merge-base・head の本文と、head の commit の status を置く。status は [state, 宣言の本文] を古い順に渡す。省くと、tip の宣言の
+# 成功 (宣言が無ければ空)。
+local_map = lambda do |m, tip:, mb: tip, head: tip, statuses: nil, private_repo: true|
+  statuses ||= tip.to_s.include?("local_checks") ? [["pending", tip], ["success", tip]] : []
+  { TIP => tip, MB => mb, HEAD => head }.each { |sha, text| m["exact"][baseline_path(sha)] = file_body(text) }
+  m["exact"]["api --hostname github.com user"] = ok_body("login" => "me")
+  m["exact"]["api --hostname github.com repos/#{REPO}"] =
+    ok_body("full_name" => REPO, "private" => private_repo, "owner" => { "login" => "me", "type" => "User" })
+  m["exact"]["api --hostname github.com repos/#{REPO}/contents/.github/repo-baseline.json?ref=#{TIP}"] = file_body(tip)
+  list = statuses.each_with_index.map do |(state, text), i|
+    { "id" => i + 1, "state" => state, "context" => LocalChecks::CONTEXT, "creator" => { "login" => "me" },
+      "description" => "v1 run=#{'a' * 16} decl=#{LocalChecks.parse_declaration(text).digest}" }
+  end
+  m["exact"]["api --hostname github.com repos/#{REPO}/commits/#{HEAD}/statuses?per_page=100&page=1"] = ok_body(list.reverse)
+end
+# 名前 => [local_map の引数, 期待する exit, 出る行, 出ない語]
+local_cases = {
+  "local checks alone (M03)" => [{ tip: L_ONLY }, 0, ["local-checks: success"], "ci"],
+  "both (M05)" => [{ tip: R_AND_L }, 0, ["ci self-tests (3.4): success", "local-checks: success"], "local-checks-declaration"],
+  "a public repo with local checks alone (M04)" => [{ tip: L_ONLY, private_repo: false }, 1, ["local-checks: not-private"], "local-checks-declaration"],
+  "a public repo with both (M08)" => [{ tip: R_AND_L, private_repo: false }, 1, ["ci self-tests (3.4): success", "local-checks: not-private"], "local-checks-declaration"],
+  "both but no local result (M07)" => [{ tip: R_AND_L, statuses: [] }, 1, ["ci self-tests (3.4): success", "local-checks: missing"], "local-checks-declaration"],
+  "a rerun that has not finished" => [{ tip: L_ONLY, statuses: [["pending", L_ONLY], ["success", L_ONLY], ["pending", L_ONLY]] }, 1, ["local-checks: pending"], "local-checks-declaration"],
+  "a failure" => [{ tip: L_ONLY, statuses: [["pending", L_ONLY], ["failure", L_ONLY]] }, 1, ["local-checks: failure"], "local-checks-declaration"],
+  # base の branch だけが宣言を変えたときは、PR の変更と数えず、今の宣言の結果を求める。
+  "a declaration changed only on the base (M10)" => [{ tip: L_ONLY, mb: L_ONLY.sub("60", "61"), head: L_ONLY.sub("60", "61") }, 0, ["local-checks: success"], "local-checks-declaration"],
+  "a result for the declaration before the base moved" => [{ tip: L_ONLY, mb: L_ONLY.sub("60", "61"), head: L_ONLY.sub("60", "61"), statuses: [["pending", L_ONLY.sub("60", "61")], ["success", L_ONLY.sub("60", "61")]] },
+                                                           1, ["local-checks: stale-declaration"], "local-checks-declaration"],
+  "a declaration added on the base" => [{ tip: R_AND_L, mb: R_ONLY, head: R_ONLY }, 0, ["local-checks: success"], "local-checks-declaration"],
+}
+each_case(local_cases) { |setup, *| run_case { |m| local_map.call(m, **setup) } }.each do |name, (_setup, code, shown, hidden), (o, e, s, *)|
+  check "#{name} exits #{code} (#{s}: #{o}#{e})", s == code && shown.all? { |line| o.lines.include?("#{line}\n") } && o.lines.none? { |l| l.start_with?("ci: ", hidden) }
+  no_canary(name, o, e)
+end
+o, _e, s, = run_case { |m| local_map.call(m, tip: R_AND_L); m["exact"][ci_path.call("self-tests (3.4)")] = ok_body("total_count" => 0, "check_runs" => []) }
+check "a missing CI is not covered by the local checks (M06)", s == 1 && o.include?("ci self-tests (3.4): missing") && o.include?("local-checks: success")
+
+# 宣言を変える PR は、ほかの条件をすべて満たしても not ok (M09)。
+changed = "local-checks-declaration: changed"
+changing = {
+  "adds the first declaration" => { tip: R_ONLY, head: R_AND_L },
+  "adds the first file" => { tip: nil, head: L_ONLY },
+  "changes a command" => { tip: L_ONLY, head: L_ONLY.sub("check.sh", "other.sh") },
+  "changes a limit" => { tip: L_ONLY, head: L_ONLY.sub("60", "61") },
+  "writes a limit as a float" => { tip: L_ONLY, head: L_ONLY.sub("60", "60.0") },
+  "removes the key" => { tip: R_AND_L, head: R_ONLY },
+  "removes the file" => { tip: R_AND_L, head: nil },
+  # merge-base に宣言が無くても、base の branch に足された宣言が、file を消す・移す PR の merge で消えうる。
+  "removes the file while the base adds a declaration" => { tip: R_AND_L, mb: R_ONLY, head: nil },
+  "puts the declaration in a form that verify refuses" => { tip: L_ONLY, head: '{"local_checks":["x"]}' },
+}
+each_case(changing) { |setup| run_case { |m| local_map.call(m, **setup) } }.each do |name, _setup, (o, e, s, *)|
+  check "a PR that #{name} is left to a human (#{s}: #{o}#{e})", s == 1 && o.include?(changed) && !o.include?("head: #{HEAD}\nmerge-preflight")
+end
+keeping = {
+  "only the format (M11)" => { tip: L_ONLY, head: JSON.pretty_generate(JSON.parse(L_ONLY)) },
+  "only the order of keys" => { tip: L_ONLY, head: '{"local_checks":[{"max_seconds":60,"command":["scripts/check.sh","unit"],"name":"unit"}]}' },
+  "only the required checks" => { tip: R_AND_L, head: R_AND_L.sub('"self-tests (3.4)"', '"self-tests (3.4)","x"') },
+  "the file without a declaration anywhere" => { tip: R_ONLY, head: nil },
+}
+each_case(keeping) { |setup| run_case { |m| local_map.call(m, **setup) } }.each do |name, _setup, (o, e, s, *)|
+  check "a PR that changes #{name} is not a change of the declaration (#{s}: #{o}#{e})", s == 0 && !o.include?(changed)
+end
+
+# 判定できないとき (M12・M13)。required_checks が成功していても、省いて通さない。
+unreadable = {
+  "a declaration that verify refuses" => ->(m) { local_map.call(m, tip: '{"required_checks":["self-tests (3.4)"],"local_checks":["x"]}', statuses: []) },
+  "a failure to read the head's file" => ->(m) { local_map.call(m, tip: R_AND_L); m["exact"][baseline_path(HEAD)] = { "status" => 1 } },
+  "a failure to read the merge-base's file" => ->(m) { local_map.call(m, tip: R_AND_L); m["exact"][baseline_path(MB)] = { "status" => 1 } },
+  "a head that breaks the file" => ->(m) { m["exact"][baseline_path(HEAD)] = file_body("{") },
+  "a head whose file is a directory" => ->(m) { m["exact"][baseline_path(HEAD)] = ok_body([]) },
+}
+each_case(unreadable) { |change| run_case(&change) }.each do |name, _change, (o, e, s, *)|
+  check "#{name} cannot be judged (#{s}: #{o}#{e})", s == 2 && o.empty?
+  no_canary(name, o, e)
+end
+# personal-local-checks の出力と exit の組が決まった形でなければ判定できない。
+stubbed = File.join(tmp, "stubbed")
+FileUtils.cp_r(deploy, stubbed)
+stub = File.join(stubbed, "personal-local-checks")
+[["local-checks: success", 1], ["local-checks: missing", 0], ["local-checks: unknown-label", 1], ["local-checks: success\nlocal-checks: success", 0],
+ ["", 0], ["", 2], ["x\nlocal-checks: success", 0]].each do |text, code|
+  File.write(stub, "#!/bin/sh\nprintf '%s\\n' '#{text}'\nprintf '%s\\n' \"$*\" > \"$0.args\"\nexit #{code}\n")
+  o, e, s, = run_case(deploy_dir: stubbed) { |m| local_map.call(m, tip: R_AND_L) }
+  check "verify that says #{text.inspect} with exit #{code} cannot be judged (#{s})", s == 2 && o.empty? && e.include?("personal-local-checks")
+end
+check "verify is pinned to the base tip and the head", File.read("#{stub}.args") == "verify --repo #{REPO} --base-oid #{TIP} --head-oid #{HEAD}\n"
+FileUtils.rm_f(stub)
+o, _e, s, = run_case(deploy_dir: stubbed) { |m| local_map.call(m, tip: R_AND_L) }
+check "a declared repo without the script cannot be judged", s == 2 && o.empty?
+o, _e, s, = run_case(deploy_dir: stubbed)
+check "a repo without a declaration does not need the script (M02)", s == 0
 
 # 6. merge state
 o, _e, s, = run_case { |m| set_pull(m, "mergeable_state", "blocked") }

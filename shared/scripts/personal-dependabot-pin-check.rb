@@ -11,7 +11,8 @@
 #    は type が commit になるまで解く。深さ 3 まで)。版 (数値の tuple) は前に進む。
 # 3. CI: base の `.github/repo-baseline.json` の `required_checks` を必要な集合とし (file か key が無ければ not ok。file は
 #    personal-repo-baseline と同じ規則で読み、空の一覧を含む不正は判定できない = exit 2。#573)、head の check-runs で各 check が
-#    completed かつ success。
+#    completed かつ success。同じ file に `local_checks` があれば not ok (手元の検査を求める repo では、AI の review を省かない。
+#    #1061)。
 # 4. snapshot: 最初と最後に `pulls/<n>` を読み、head が動いていないこと。
 #
 # この検査は参照の整合性と変更の範囲の確認で、依存先 (action の中身) の安全の証明ではない。tag は動かせるので、結果は
@@ -75,7 +76,7 @@ module DependabotPinCheck
   # base の repo-baseline.json は personal-repo-baseline と同じ規則で読む (#573。script は 1 file ずつ配備されるので
   # code は共有せず、同じ fixture を両方に当てる test で一致を固定する)。外れたら RunError (判定できない)。
   BASELINE_MAX = 64 * 1024
-  BASELINE_KEYS = %w[skip required_checks].freeze
+  BASELINE_KEYS = %w[skip required_checks local_checks].freeze
   BASELINE_SKIPPABLE = %w[dependabot_yml].freeze
   class BaselineDuplicateKeyError < StandardError; end
   # 同じ key が重なったら、後の値で前の値を消さずに不正にする (JSON.parse は既定で後の値を残す)。
@@ -492,7 +493,10 @@ module DependabotPinCheck
   # base の repo-baseline.json の required_checks を必要な集合とし、head の check-runs で各 check の結果を見る。
   # [確かめた check の数, label の行, ok] を返す。
   def check_ci(api, base_path, pull)
-    names = required_checks(api, base_path, pull[:base_sha])
+    baseline = read_baseline(api, base_path, pull[:base_sha])
+    return [0, ["ci: local-checks-declared (手元の検査を求める repo では、AI の review を省かない)"], false] unless baseline[:local_checks].nil?
+
+    names = baseline[:required_checks]
     return [0, ["ci: ci-undefined (#{BASELINE_PATH} か、その required_checks が無い)"], false] if names.nil?
 
     lines = []
@@ -505,11 +509,11 @@ module DependabotPinCheck
     [names.size, lines, ok]
   end
 
-  # file が無い (404) か required_checks の key が無ければ nil (ci-undefined)。file が不正なら RunError (判定できない。
-  # 規則は personal-repo-baseline と同じ)。名前は出力に載せるので、さらに規則の形に合うものだけ (外れれば RunError)。
-  def required_checks(api, base_path, base_sha)
+  # required_checks と local_checks を返す。file が無い (404) か key が無ければ nil。file が不正なら RunError (判定できない。
+  # 規則は personal-repo-baseline と同じ)。check の名前は出力に載せるので、さらに規則の形に合うものだけ (外れれば RunError)。
+  def read_baseline(api, base_path, base_sha)
     obj = api.get("#{base_path}/contents/#{BASELINE_PATH}?ref=#{base_sha}", allow_404: true)
-    return nil if obj.nil?
+    return { required_checks: nil, local_checks: nil } if obj.nil?
 
     size = obj.is_a?(Hash) ? obj["size"] : nil
     unless obj.is_a?(Hash) && obj["type"] == "file" && obj["encoding"] == "base64" && obj["content"].is_a?(String) &&
@@ -518,11 +522,10 @@ module DependabotPinCheck
     end
     raise RunError, "#{BASELINE_PATH} が大きすぎます" if size > BASELINE_MAX
 
-    names = parse_baseline(decode_baseline(obj["content"], size))
-    return nil if names.nil?
-    raise RunError, "required_checks の名前が規則の外です" unless names.all? { |n| n.match?(SAFE_CHECK_NAME_RE) }
+    baseline = parse_baseline(decode_baseline(obj["content"], size))
+    raise RunError, "required_checks の名前が規則の外です" unless (baseline[:required_checks] || []).all? { |n| n.match?(SAFE_CHECK_NAME_RE) }
 
-    names
+    baseline
   end
 
   # contents API の base64 (60 文字ごとに改行が入る) を厳密に decode し、本文の byte 数が size と合うことを求める
@@ -538,9 +541,9 @@ module DependabotPinCheck
     text
   end
 
-  # 本文 (JSON の text) から required_checks を返す (key が無ければ nil)。key は skip と required_checks だけで、書くなら
-  # 空でない配列 (null も不正)。skip は外せる項目だけ、check の名前は空白だけでない文字列で制御文字を含まない。値の
-  # 重なりも不正。理由に中身は出さない。
+  # 本文 (JSON の text) から required_checks と local_checks を返す (key が無ければ nil)。key は skip と required_checks と
+  # local_checks だけで、書くなら空でない配列 (null も不正)。skip は外せる項目だけ、check の名前は空白だけでない文字列で
+  # 制御文字を含まない。値の重なりも不正。local_checks の中身の形は personal-local-checks が見る。理由に中身は出さない。
   def parse_baseline(text)
     text = text.dup.force_encoding(Encoding::UTF_8)
     raise RunError, "#{BASELINE_PATH} が UTF-8 として読めません" unless text.valid_encoding?
@@ -562,7 +565,11 @@ module DependabotPinCheck
       end
       raise RunError, "#{BASELINE_PATH} の skip に重なった値があります" if skip.uniq.size != skip.size
     end
-    return nil unless data.key?("required_checks")
+    local = data["local_checks"]
+    unless !data.key?("local_checks") || (local.is_a?(Array) && !local.empty?)
+      raise RunError, "#{BASELINE_PATH} の local_checks が空でない配列ではありません"
+    end
+    return { required_checks: nil, local_checks: local } unless data.key?("required_checks")
 
     checks = data["required_checks"]
     unless checks.is_a?(Array) && !checks.empty? && checks.all? { |c| baseline_check_name?(c) }
@@ -570,7 +577,7 @@ module DependabotPinCheck
     end
     raise RunError, "#{BASELINE_PATH} の required_checks に重なった値があります" if checks.uniq.size != checks.size
 
-    checks
+    { required_checks: checks, local_checks: local }
   end
 
   # valid_encoding? を先に見る (JSON の孤立した surrogate は不正な UTF-8 の文字列になり、strip や正規表現が例外を出す)。

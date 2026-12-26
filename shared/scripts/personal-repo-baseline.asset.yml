@@ -15,7 +15,7 @@ risk:
 # approved_build_id を、kind 変更時は approved_artifact_kind を更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:c77bc48e280f913e166e4f4d93d939754b4de8ddf910a10888c2c68366f2c6da
+  approved_build_id: sha256:a2ab8bb0a007b2deb73387135132341ad518843170fecfd7129b7ed0e23ec971
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-repo-baseline.rb

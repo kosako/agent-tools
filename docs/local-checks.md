@@ -6,8 +6,20 @@ CI を走らせられない private の repo で、宣言した検査を手元�
 対象は、Xcode の build のように、Linux の container で動く `personal-ci-runner` では走らない検査です。GitHub の macOS の runner は、
 private の repo では有料の枠を使います。
 
-今の `personal-merge-preflight` は、下の宣言を知らない key として止めます。結果を merge の条件に使う変更は、#1061 の 2 本目の PR で
-入れます。それまでは、宣言を置かないでください。
+宣言のある repo では、[`personal-merge-preflight`](merge-preflight.md) が、この結果を merge の条件に使います。
+
+## 流れ
+
+1. 宣言を `.github/repo-baseline.json` に書く PR を出します。宣言を足す・変える・消す PR は、人が merge します。何を手元で
+   走らせれば merge してよいかを、agent が自分で決めないためです。
+2. 宣言が base branch に入った後は、PR ごとに、head を checkout した作業ツリーで `run` を走らせます。head に commit を足したときと、
+   base branch の宣言が変わったときは、走らせ直します。
+3. `personal-merge-preflight` が `verify` を呼びます。`required_checks` もある repo では、両方が success のときだけ通ります。
+
+public の repo では使えません。宣言があると、`required_checks` が成功していても通らないので、公開に切り替える前に、宣言を
+消して `required_checks` に移します。
+
+Dependabot の PR では `run` が走らないので、人が merge します。
 
 ## 強度ラベル (偽らない)
 
@@ -40,7 +52,7 @@ base branch の先端にある `.github/repo-baseline.json` の `local_checks` �
 | `max_footprint_mb` | memory の上限 (MiB)。1〜1048576 の整数で、既定は 4096 |
 
 検査は 1〜20 件です。知らない key、key の重なり、`null`、小数の上限は不正で、どちらの subcommand も exit 2 で止まります。
-command が作る file は、`.gitignore` に入れておきます (下の 5 で止まるため)。
+command が作る file は、`.gitignore` に入れておきます (`run` の 5 で止まるため)。
 
 ## 使い方
 

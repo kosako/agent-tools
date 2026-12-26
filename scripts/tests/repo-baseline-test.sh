@@ -281,6 +281,8 @@ s = RB.parse_repo_settings('{"skip":["dependabot_yml"],"required_checks":["test 
 check("repo file: skip and required checks", s.skip == %w[dependabot_yml] && s.required_checks == ["test (a)", "test (b)"])
 s = RB.parse_repo_settings("{}")
 check("repo file: empty object has no settings", s.skip == [] && s.required_checks == [])
+s = RB.parse_repo_settings('{"required_checks":["a"],"local_checks":[{"name":"x","command":["true"]}]}')
+check("repo file: local_checks is accepted and is not a required check", s.skip == [] && s.required_checks == ["a"])
 check("repo file: binary text is read as UTF-8", RB.parse_repo_settings('{"required_checks":["テスト"]}'.b).required_checks == ["テスト"])
 # 不正なら理由の文言。想定外の例外 (検査の漏れで nil を触るなど) も、test を止めずに assertion で落とす。
 def repo_file_error(text)
@@ -307,6 +309,9 @@ label = "repo の設定 file (.github/repo-baseline.json)"
   ["required blank", '{"required_checks":[" "]}', "#{label} の required_checks が空でない check の名前の配列ではありません"],
   ["required control char", "{\"required_checks\":[\"a\\tb\"]}", "#{label} の required_checks が空でない check の名前の配列ではありません"],
   ["required not string", '{"required_checks":[1]}', "#{label} の required_checks が空でない check の名前の配列ではありません"],
+  ["local null", '{"local_checks":null}', "#{label} の local_checks が空でない配列ではありません"],
+  ["local not array", '{"local_checks":{}}', "#{label} の local_checks が空でない配列ではありません"],
+  ["local empty", '{"local_checks":[]}', "#{label} の local_checks が空でない配列ではありません"],
   ["required duplicate value", '{"required_checks":["a","a"]}', "#{label} の required_checks に重なった値があります"],
   ["duplicate key", '{"skip":["dependabot_yml"],"skip":["dependabot_yml"]}', "#{label} に重なった key があります"],
   ["top-level array", "[]", "#{label} の top-level が object ではありません"],

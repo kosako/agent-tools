@@ -23,6 +23,9 @@
 # 5. CI: base の branch の今の先端の `.github/repo-baseline.json` の `required_checks` を必要な集合とし、head の check-runs で
 #    各 check が completed かつ success (file か key が無ければ not ok。file が不正なら判定できない。読み方は
 #    personal-repo-baseline と personal-dependabot-pin-check と同じで、test で一致を固定する)。
+#    同じ file に `local_checks` があれば、同じ directory の personal-local-checks verify も success であることを求める
+#    (#1061)。両方あれば両方を求め、`local_checks` だけなら `required_checks` は無くてよい。`local_checks` を足す・変える・
+#    消す PR は not ok (人が merge する)。中身の形は personal-local-checks だけが見る。
 # 6. merge state: 最後に読んだ `pulls/<n>` の mergeable_state が clean。unknown (GitHub がまだ計算していない) は判定できない。
 # 7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の有無が
 #    動いていないこと。
@@ -55,6 +58,11 @@ module MergePreflight
 
   ROUTING_NAME = "personal-review-routing-preflight"
   MARKER_NAME = "personal-work-marker-check"
+  LOCAL_CHECKS_NAME = "personal-local-checks"
+  # personal-local-checks verify の stdout の全体と、label の閉じた表 (exit 0 は success だけ、ほかは exit 1)。
+  LOCAL_CHECKS_LINE = /\Alocal-checks: (?<label>[a-z-]+)\n\z/.freeze
+  LOCAL_CHECKS_LABELS = %w[not-personal not-private undeclared missing other-user stale-declaration pending failure
+                           run-mismatch success].freeze
 
   REPO_RE = %r{\A[\w.-]+/[\w.-]+\z}.freeze
   SHA_RE = /\A[0-9a-f]{40}\z/.freeze
@@ -113,7 +121,7 @@ module MergePreflight
   # 1 file ずつ配備されるので code は共有せず、同じ本文の組を当てる test で一致を固定する。
   BASELINE_PATH = ".github/repo-baseline.json"
   BASELINE_MAX = 64 * 1024
-  BASELINE_KEYS = %w[skip required_checks].freeze
+  BASELINE_KEYS = %w[skip required_checks local_checks].freeze
   BASELINE_SKIPPABLE = %w[dependabot_yml].freeze
   # 出力にそのまま載せてよい check の名前 (personal-dependabot-pin-check と同じ形)。外れる名前も、baseline が受け付けるなら
   # 確かめる (受け付ける条件は baseline の規則のまま。規則を狭めない)。出力では名前の代わりに番号を出す。
@@ -263,7 +271,9 @@ module MergePreflight
       report.add(false, "review: skipped (routing が確定していない)")
     end
 
-    check_ci(api, base_path, report, tip, pull[:head_sha])
+    baseline = parse_baseline(read_baseline(api, base_path, tip))
+    check_ci(api, base_path, report, baseline, pull[:head_sha])
+    check_local(api, base_path, dir, report, repo, baseline, tip, pull[:head_sha])
 
     after = read_pull(api, base_path, pr_number)
     after_tip = read_branch_tip(api, base_path, pull[:base_ref])
@@ -514,10 +524,10 @@ module MergePreflight
   end
 
   # base の branch の今の先端の required_checks を、head の check-runs で確かめて report に足す。
-  def check_ci(api, base_path, report, tip, head_sha)
-    names = required_checks(api, base_path, tip)
+  def check_ci(api, base_path, report, baseline, head_sha)
+    names = baseline[:required_checks]
     if names.nil?
-      report.add(false, "ci: ci-undefined (#{BASELINE_PATH} か、その required_checks が無い)")
+      report.add(false, "ci: ci-undefined (#{BASELINE_PATH} か、その required_checks が無い)") if baseline[:local_checks].nil?
       return
     end
     names.each_with_index do |name, i|
@@ -527,9 +537,45 @@ module MergePreflight
     end
   end
 
-  # file が無い (404) か required_checks の key が無ければ nil (ci-undefined)。file が不正なら RunError (判定できない)。
-  # 名前は baseline の規則で受け付けたものをそのまま使う (出力の形は check_ci が決める)。
-  def required_checks(api, base_path, sha)
+  # 手元の検査 (#1061)。PR が宣言を変えるなら not ok にし、base の branch の先端に宣言があれば結果を確かめる。
+  def check_local(api, base_path, dir, report, repo, baseline, tip, head_sha)
+    if declaration_changed?(api, base_path, baseline, tip, head_sha)
+      report.add(false, "local-checks-declaration: changed (PR が #{BASELINE_PATH} の local_checks を変える。人が merge する)")
+    end
+    return if baseline[:local_checks].nil?
+
+    label = run_local_checks(dir, repo, tip, head_sha)
+    report.add(label == "success", "local-checks: #{label}")
+  end
+
+  # PR が local_checks を変えるか。base の branch だけの変更を数えないように、head を merge-base と比べる。値は、空白や key の
+  # 順の違いを数えず、数の型の違い (60 と 60.0) は数える。
+  def declaration_changed?(api, base_path, baseline, tip, head_sha)
+    base = merge_base(api, base_path, tip, head_sha)
+    raise RunError, "base の branch の先端と head の merge-base を読めません" if base.nil?
+
+    before = read_baseline(api, base_path, base)
+    after = read_baseline(api, base_path, head_sha)
+    return false if before == after
+    # PR が file を消すか別の名前に移すと、その間に base の branch に足された宣言が、merge で消えることがある。
+    return true if after.nil? && !baseline[:local_checks].nil?
+
+    !parse_baseline(before)[:local_checks].eql?(parse_baseline(after)[:local_checks])
+  end
+
+  # personal-local-checks verify を起動し、label を返す。出力の全体と exit が決まった組でなければ判定できない。
+  def run_local_checks(dir, repo, tip, head_sha)
+    out, _err, status = capture([sibling(dir, LOCAL_CHECKS_NAME), "verify", "--repo", repo, "--base-oid", tip, "--head-oid", head_sha])
+    label = LOCAL_CHECKS_LINE.match(out) { |m| m[:label] }
+    unless LOCAL_CHECKS_LABELS.include?(label) && status.exitstatus == (label == "success" ? 0 : 1)
+      raise RunError, "#{LOCAL_CHECKS_NAME} が判定できませんでした (exit #{status.exitstatus.inspect})"
+    end
+
+    label
+  end
+
+  # sha の commit の repo-baseline.json の本文。file が無ければ (404) nil。
+  def read_baseline(api, base_path, sha)
     obj = api.get("#{base_path}/contents/#{BASELINE_PATH}?ref=#{sha}", allow_404: true)
     return nil if obj.nil?
 
@@ -540,8 +586,7 @@ module MergePreflight
     end
     raise RunError, "#{BASELINE_PATH} が大きすぎます" if size > BASELINE_MAX
 
-    names = parse_baseline(decode_baseline(obj["content"], size))
-    names
+    decode_baseline(obj["content"], size)
   end
 
   # contents API の base64 (60 文字ごとに改行が入る) を厳密に decode し、本文の byte 数が size と合うことを求める。
@@ -556,8 +601,12 @@ module MergePreflight
     text
   end
 
-  # 本文 (JSON の text) から required_checks を返す (key が無ければ nil)。規則は personal-repo-baseline と同じ。
+  # 本文 (JSON の text。file が無ければ nil) から required_checks と local_checks を返す (key が無ければ nil)。file が不正なら
+  # RunError (判定できない)。規則は personal-repo-baseline と同じ。check の名前は受け付けたものをそのまま使う (出力の形は
+  # check_ci が決める)。
   def parse_baseline(text)
+    return { required_checks: nil, local_checks: nil } if text.nil?
+
     text = text.dup.force_encoding(Encoding::UTF_8)
     raise RunError, "#{BASELINE_PATH} が UTF-8 として読めません" unless text.valid_encoding?
 
@@ -578,7 +627,11 @@ module MergePreflight
       end
       raise RunError, "#{BASELINE_PATH} の skip に重なった値があります" if skip.uniq.size != skip.size
     end
-    return nil unless data.key?("required_checks")
+    local = data["local_checks"]
+    unless !data.key?("local_checks") || (local.is_a?(Array) && !local.empty?)
+      raise RunError, "#{BASELINE_PATH} の local_checks が空でない配列ではありません"
+    end
+    return { required_checks: nil, local_checks: local } unless data.key?("required_checks")
 
     checks = data["required_checks"]
     unless checks.is_a?(Array) && !checks.empty? && checks.all? { |c| baseline_check_name?(c) }
@@ -586,7 +639,7 @@ module MergePreflight
     end
     raise RunError, "#{BASELINE_PATH} の required_checks に重なった値があります" if checks.uniq.size != checks.size
 
-    checks
+    { required_checks: checks, local_checks: local }
   end
 
   def baseline_check_name?(name)

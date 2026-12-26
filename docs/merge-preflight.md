@@ -90,10 +90,19 @@ gh pr merge "$pr" --repo "$repo" --squash --match-head-commit "$head" --subject 
    同じ入力の組を当てる test で一致を固定しています。check の名前は baseline が受け付けるものをそのまま確かめます
    (日本語の名前なども。規則を狭めない)。`check-runs` の問い合わせは名前の完全一致なので、要素の名前が欠けている・違う
    ときは、黙って除かずに判定できない (exit 2) とします (#665 の review)。
-6. merge state: 最後に読んだ `pulls/<n>` の `mergeable_state` が `clean`。`unknown` は GitHub がまだ計算していない状態
+6. 手元の検査 (#1061。[local-checks](local-checks.md)): 5 と同じ file に `local_checks` があれば、同じ directory の
+   `personal-local-checks verify` を、base の branch の先端と head に固定して起動し、`success` のときだけ通します。label は
+   `local-checks:` の行に出します。`required_checks` もあれば両方を求め、`local_checks` だけなら `ci-undefined` にしません。
+   script が無い・exit 2・出力の形が外れるときは判定できない (exit 2) とします。
+   - PR が宣言を変えるときは、`local-checks-declaration: changed` で not ok です。人が merge します。変えたかは、head と、
+     head と base の branch の先端の merge-base とで `local_checks` の値を比べて決めます。base の branch だけが変えたものと、空白や
+     key の順の違いは数えません。base の branch の先端に宣言があり、PR が file を消すか別の名前に移すときも、変更とします。
+   - 比べるために、宣言の無い repo でも、merge-base と head の file を読みます。PR が file を不正な形に変えたときは、
+     判定できない (exit 2) とします。merge すると、後の PR がすべて判定できなくなるためです。
+7. merge state: 最後に読んだ `pulls/<n>` の `mergeable_state` が `clean`。`unknown` は GitHub がまだ計算していない状態
    なので判定できない (exit 2。数秒おいてやり直す)。ほかの値 (`blocked`・`behind`・`dirty`・`draft`・`unstable`・
    `has_hooks`) は not ok で、表に無い値は `other` と出します。
-7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の
+8. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の
    有無などが変わっていれば判定できない (exit 2。やり直す)。
 
 PR の `base.sha` (GitHub の API の `baseRefOid` も同じ) は、PR を作ったときか最後に更新したときの base で、今の base の
