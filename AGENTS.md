@@ -40,6 +40,11 @@ local development environment の control plane ではありません。
 - unmanaged な同名 target は上書きせず、conflict として停止する。
 - tool-managed、company-managed、cache、auth、session、runtime state directories は触らない。
 
+## Test ルール
+
+- skill、instruction、docs の文を照合する test を書くときと、その PR を review するときは、
+  [scripts/README.md](scripts/README.md) の「文言を照合する test の基準」に従う。
+
 ## Prompt Injection Gate
 
 登録する asset はすべて prompt injection review を通す。

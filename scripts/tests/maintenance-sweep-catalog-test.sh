@@ -352,6 +352,10 @@ check_items.(effects, "SKILL.md の副作用と組み合わせ", [
   ["副作用:", ["採用した版の品質の要求は `personal-catalog-requirements` で GitHub から読むだけで、文書は run dir の下に置く (手順 0c)"]],
   ["組み合わせ:", ["採用した版の品質の要求との比較は [CATALOG.md](CATALOG.md) が持ち、要求の文書は配備済みの `personal-catalog-requirements` (#984) で取る"]],
 ])
+# 読むだけの範囲は、文の全文で見る (句の照合は、後ろに括弧で例外を足す変更を通すため。#1063)。
+unless effects.nil? || MU.sentences(effects).include?(sq.("採用した版の品質の要求は `personal-catalog-requirements` で GitHub から読むだけで、文書は run dir の下に置く (手順 0c)"))
+  errors << "SKILL.md の副作用の項目に、採用した版の品質の要求を読むだけとする文が、全文のままでは無い"
+end
 modes = section.(skill, "SKILL.md", "## 発火とモード")
 check_items.(modes, "SKILL.md の発火とモード", [
   ["既存の監査結果から始めるときは、", ["手順 0c もかけ、比較の単位を足すときは、`upstream` の単位の次の番号にして、反証の前に監査役が監査する",
@@ -440,9 +444,10 @@ check_items.(presets, "BUDGET.md のプリセット", [
     "比較の値 (監査役 1 / 検証役 0.5) と、足し方と収まらないときの扱いの正本は `CATALOG.md` の「予算」です"]],
 ])
 order = section.(budget_md, "BUDGET.md", "## 判定の順番")
+# 開始してよいかを決める段落なので、全文を 1 つの句として見る (#1063)。
 check_plain.(order, "BUDGET.md の判定の順番", "比較の単位を足す run (`CATALOG.md`) では、", [
-  "3 と 4 で、候補の規模の推定に比較の分を足して比べます", "1 と 2 は変えません",
-  "自動で足す比較の分だけが収まらないときに比較を次の run に回すことと、名指しされた比較が収まらないときに範囲を縮めるかを確認することは、`CATALOG.md` の「予算」に従います",
+  "比較の単位を足す run (`CATALOG.md`) では、3 と 4 で、候補の規模の推定に比較の分を足して比べます。1 と 2 は変えません。" \
+  "自動で足す比較の分だけが収まらないときに比較を次の run に回すことと、名指しされた比較が収まらないときに範囲を縮めるかを確認することは、`CATALOG.md` の「予算」に従います。",
 ])
 unit_end = section.(budget_md, "BUDGET.md", "## 単位の終わりの読み直しと停止")
 check_plain.(unit_end, "BUDGET.md の単位の終わりの読み直しと停止", "比較の単位 (`CATALOG.md`) は、", [
