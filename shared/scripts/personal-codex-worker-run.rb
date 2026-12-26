@@ -147,6 +147,15 @@ module CodexWorkerRun
       ["git", "-C", root, *args]
     end
 
+    # clone で走らせる git が、登録された submodule の中で git を起動しないための指定 (#1088)。登録が無いことは照合で
+    # 確かめるが、照合の後に足されても起動しないように、作業ツリーを読むもの、branch を移るもの、fetch のすべてに付ける。
+    # `-c` の設定では代えない (clone の .gitmodules が上書きする)。`all` でなく `dirty` なのは、`all` では未 commit の登録の
+    # 変更が残りとして出ないため。`--submodule=short` は、user の diff.submodule が登録先の差分を開くのを止める。
+    NO_SUBMODULE_STATUS = %w[--ignore-submodules=dirty].freeze
+    NO_SUBMODULE_DIFF = %w[--ignore-submodules=dirty --submodule=short].freeze
+    NO_SUBMODULE_SWITCH = %w[--quiet --no-recurse-submodules].freeze
+    NO_SUBMODULE_FETCH = %w[--no-recurse-submodules].freeze
+
     def stage(phase, blocked_at)
       @phase, @blocked_at = phase, blocked_at
       yield
@@ -404,7 +413,7 @@ module CodexWorkerRun
         snapshot = File.join(@previous_run, "preflight.json")
         stop("snapshot-untraceable") unless File.file?(snapshot)
         verify_snapshot(@previous_run)
-        dirty = command(git(@clone, "status", "--porcelain"), "clone-command")
+        dirty = command(git(@clone, "status", "--porcelain", *NO_SUBMODULE_STATUS), "clone-command")
         File.binwrite(File.join(@run, "clone-status.txt"), dirty)
       else
         FileUtils.mkdir_p(File.dirname(@clone))
@@ -413,24 +422,29 @@ module CodexWorkerRun
       command(git(@clone, "config", "maintenance.auto", "false"), "clone-command")
       command(git(@clone, "config", "gc.auto", "0"), "clone-command")
       if ref_exists?("refs/heads/#{@branch}")
-        command(git(@clone, "switch", "--", @branch), "clone-command")
+        command(git(@clone, "switch", *NO_SUBMODULE_SWITCH, "--", @branch), "clone-command")
       elsif ref_exists?("refs/remotes/origin/#{@branch}")
-        command(git(@clone, "switch", "-c", @branch, "--no-track", "refs/remotes/origin/#{@branch}"), "clone-command")
+        command(git(@clone, "switch", *NO_SUBMODULE_SWITCH, "-c", @branch, "--no-track", "refs/remotes/origin/#{@branch}"), "clone-command")
       else
         command(git(@repo, "fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"), "clone-command")
         main_tip = command(git(@repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"), "clone-command").chomp
-        command(git(@clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", "refs/remotes/origin/main"), "clone-command")
-        command(git(@clone, "switch", "-c", @branch, main_tip), "clone-command")
+        command(fetch_main_argv, "clone-command")
+        command(git(@clone, "switch", *NO_SUBMODULE_SWITCH, "-c", @branch, main_tip), "clone-command")
       end
       # worker が docs の文体検査に使う比較元 (#990)。check と同じく、main worktree の origin/main との merge-base にする。
       # clone の origin/main は main worktree の local の main を写すので使わない。既存の branch では fetch し直さず、main worktree が
       # 最後に fetch した origin/main の objects を clone に取り込む (直線に積んだ branch では、main が進んでも merge-base は動かない)。
       unless main_tip
         main_tip = command(git(@repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"), "clone-command").chomp
-        command(git(@clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", "refs/remotes/origin/main"), "clone-command")
+        command(fetch_main_argv, "clone-command")
       end
       @style_base = command(git(@clone, "merge-base", main_tip, "HEAD"), "clone-command").strip
       stop("clone-command") unless @style_base.match?(/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/)
+    end
+
+    # main worktree が最後に fetch した origin/main の objects を clone に取り込む git。
+    def fetch_main_argv
+      git(@clone, "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", *NO_SUBMODULE_FETCH, "origin", "refs/remotes/origin/main")
     end
 
     def ref_exists?(ref)
@@ -465,9 +479,10 @@ module CodexWorkerRun
     end
 
     def preflight
-      out, rc = capture([sibling("personal-codex-worker-preflight"), "--clone", @clone, "--json"])
+      out, rc, err = capture([sibling("personal-codex-worker-preflight"), "--clone", @clone, "--json"])
       @dependency_exit = rc
       File.binwrite(File.join(@run, "preflight.json"), out || "")
+      File.binwrite(File.join(@run, "preflight.err"), err) unless rc == 0
       stop("preflight") unless rc == 0
       @preflight = json(out, "launch-argv")
       argv = @preflight.is_a?(Hash) && @preflight["launch_argv"]
@@ -847,9 +862,10 @@ module CodexWorkerRun
 
     def backup_changes
       keep_previous_backup
-      { "status" => ["wip-status.txt", %w[status --porcelain=v1 --untracked-files=all]],
-        "staged" => ["wip-staged.patch", %w[diff --cached --binary --no-textconv --no-ext-diff]],
-        "unstaged" => ["wip-unstaged.patch", %w[diff --binary --no-textconv --no-ext-diff]] }.each do |step, (file, args)|
+      patch = %w[--binary --no-textconv --no-ext-diff] + NO_SUBMODULE_DIFF
+      { "status" => ["wip-status.txt", %w[status --porcelain=v1 --untracked-files=all] + NO_SUBMODULE_STATUS],
+        "staged" => ["wip-staged.patch", %w[diff --cached] + patch],
+        "unstaged" => ["wip-unstaged.patch", %w[diff] + patch] }.each do |step, (file, args)|
         @backup_step = step
         text = command(git(@clone, *args), "backup")
         create_backup(file) { |out| out.write(text) }
@@ -1036,8 +1052,8 @@ module CodexWorkerRun
     # status の record 1 つごとに、index の側に変化があれば staged、作業ツリーの側にあれば unstaged に足す。
     # rename と copy の元の名前は数えない。HEAD が branch から外れているのは、ふつうの不一致として返す。
     def clone_state
-      out = command(git(@clone, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all"),
-                    "clone-command").b
+      out = command(git(@clone, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all",
+                        *NO_SUBMODULE_STATUS), "clone-command").b
       counts = { "staged" => 0, "unstaged" => 0, "untracked" => 0 }
       fields = out.split("\0")
       until fields.empty?
