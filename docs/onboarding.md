@@ -250,7 +250,7 @@ script / plugin) のまま。
 - read-only の Codex (review・監査・反証・相談) の起動と回収は、配備済みの `personal-codex-launch` が受け持つ
   ([codex-launch](codex-launch.md)。起動の境界と完了の判定の正本は、各 skill の LAUNCH のまま)。
 - `personal-codex-worker` の後始末が退避した clone のうち、退避から 14 日を過ぎたものは、配備済みの
-  `personal-cleaned-clone-prune` で消す ([cleaned-clone-prune](cleaned-clone-prune.md)。既定は dry-run)。
+  `personal-cleaned-clone-prune` で、次の後始末の終わりに消す ([cleaned-clone-prune](cleaned-clone-prune.md)。既定は dry-run)。
 - 挙動を変える Issue では、実装の前に、別系列の AI に「読んで気づいたこと」と期待値の表を書いてもらう
   ([expectation-table](expectation-table.md)。#768)。
 - session の途中の目的・段・結果・未解決の判断は、`personal-session-progress` で local に保存・表示できます

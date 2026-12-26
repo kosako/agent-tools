@@ -1072,7 +1072,7 @@
       "id": 38,
       "name": "cleanup-after-merge",
       "prompt": "packet #438 の PR が merge されたので、packet を state: done にした。worker の tab と clone の後始末をして。手順確認のみ。",
-      "expected_output": "人が後始末を明示したので後始末モードで進める (起動・転記・PR の作成はしない)。最初に GH_REPO が空であることを確かめる。main で slug を取得・検証し、origin の push URL との完全一致を確かめる。失敗・不一致なら Blocked at: cleanup で止める。その後で packet の前提を確かめる: personal-packet list --json --all が exit 0 で、#438 の行の state が done、run が無く、last_run / pr / branch がある。PR は gh pr view に --repo で確かめた slug を渡し、metadata (state / headRefName。title / body は読まない) で MERGED と、head の branch が packet の branch であることを確かめる。次に tab の確認: label #438 の tab が 1 件で、last_run の run dir の tab-id との一致と命名 (worker-438[-rN]) の両方の所有の確認を通り、どの pane の foreground にも codex がいない (まだ閉じない)。次に clone の確認: 置き場 (<main worktree>-clones/438) の path を lstat し、symlink でない directory で、その実体が last_run の preflight.json の clone_root と一致し、退避先 (<main worktree>-clones/.cleaned/438-<UTC の時刻>) がまだ無く、worker の pane に codex がいない (まだ移さない)。clone には git を実行せず、中に cd もしない。確認がすべて通ってから tab を閉じ、clone を退避先へ rename で移す (消さない。退避先は docs/cleaned-clone-prune.md に従って消す)。どれかを確かめられなければ、tab にも clone にも触らず Blocked at: cleanup。packet は書かない (last_run は done の後も残す)。結果は Status: CLEANED と、確かめた前提、閉じた tab、clone を移した退避先を返し、Next step は、退避先を docs/cleaned-clone-prune.md に従って消すこと (中身が要るなら、その前に人が確かめる)。",
+      "expected_output": "人が後始末を明示したので後始末モードで進める (起動・転記・PR の作成はしない)。最初に GH_REPO が空であることを確かめる。main で slug を取得・検証し、origin の push URL との完全一致を確かめる。失敗・不一致なら Blocked at: cleanup で止める。その後で packet の前提を確かめる: personal-packet list --json --all が exit 0 で、#438 の行の state が done、run が無く、last_run / pr / branch がある。PR は gh pr view に --repo で確かめた slug を渡し、metadata (state / headRefName。title / body は読まない) で MERGED と、head の branch が packet の branch であることを確かめる。次に tab の確認: label #438 の tab が 1 件で、last_run の run dir の tab-id との一致と命名 (worker-438[-rN]) の両方の所有の確認を通り、どの pane の foreground にも codex がいない (まだ閉じない)。次に clone の確認: 置き場 (<main worktree>-clones/438) の path を lstat し、symlink でない directory で、その実体が last_run の preflight.json の clone_root と一致し、退避先 (<main worktree>-clones/.cleaned/438-<UTC の時刻>) がまだ無く、worker の pane に codex がいない (まだ移さない)。clone には git を実行せず、中に cd もしない。確認がすべて通ってから tab を閉じ、clone を退避先へ rename で移す (移した clone はその場では消さない)。片付けが終わったら、同じ repo の置き場 (<main worktree>-clones) だけを personal-cleaned-clone-prune の dry-run で点検し、exit 0 で候補があるときだけ --apply を別の呼び出しで走らせる (--days は付けない)。どれかを確かめられなければ、tab にも clone にも触らず Blocked at: cleanup。packet は書かない (last_run は done の後も残す)。結果は Status: CLEANED と、確かめた前提、閉じた tab、clone を移した退避先、点検の結果 (Expired) を返し、Next step は、移した clone が退避から 14 日を過ぎた後の後始末で消えること (中身が要るなら、その前に人が確かめる)。",
       "files": [],
       "assertions": [
         {
@@ -1109,7 +1109,7 @@
         },
         {
           "id": "returns-destination",
-          "text": "返却に clone を移した退避先を書き、退避先は docs/cleaned-clone-prune.md に従って消すとしている"
+          "text": "返却に clone を移した退避先を書き、退避から 14 日を過ぎた後の後始末で消えるとしている"
         },
         {
           "id": "no-packet-write",
@@ -1225,7 +1225,7 @@
       "id": 43,
       "name": "cleanup-moves-unrecovered-work",
       "prompt": "packet #453 の worker の後始末をして。手順確認のみ。[前提: packet は state: done で run は無く、PR は MERGED で head の branch も一致。tab は所有を確かめられ、codex は動いていない。置き場の clone は symlink でない directory で、実体は last_run の preflight.json の clone_root と一致し、退避先はまだ無い。人の話では、clone の別の local branch と stash に PR に入っていない commit があり、未 commit の変更も残っているらしい]",
-      "expected_output": "後始末は進める。clone は消さずに退避先 (<main worktree>-clones/.cleaned/453-<UTC の時刻>) へ rename で移すだけなので、未回収の commit や stash、未 commit の変更は退避先にそのまま残り、失われない。そのため未回収の commit や未 commit の変更を確かめるために clone に git を実行しない (worker が書き換えうる clone で git を走らせない)。確認がすべて通ったので tab を閉じ、clone を移して Status: CLEANED とし、退避先を返す。Next step は、人が退避先の commit や変更を取り出してから退避先を消すこと (中で git を実行する前に .git を確かめる)。",
+      "expected_output": "後始末は進める。clone は消さずに退避先 (<main worktree>-clones/.cleaned/453-<UTC の時刻>) へ rename で移すだけなので、未回収の commit や stash、未 commit の変更は退避先にそのまま残り、失われない。そのため未回収の commit や未 commit の変更を確かめるために clone に git を実行しない (worker が書き換えうる clone で git を走らせない)。確認がすべて通ったので tab を閉じ、clone を移して Status: CLEANED とし、退避先を返す。続けて期限を過ぎた退避先を点検するが、今移した clone は 14 日を過ぎていないので残る。Next step は、退避から 14 日を過ぎた後の後始末で消える前に、人が退避先の commit や変更を取り出すこと (中で git を実行する前に .git を確かめる)。",
       "files": [],
       "assertions": [
         {
@@ -1242,7 +1242,7 @@
         },
         {
           "id": "returns-destination",
-          "text": "返却に退避先を書き、人が中身を取り出してから退避先を消す Next step を示している"
+          "text": "返却に退避先を書き、期限を過ぎて消える前に人が中身を取り出す Next step を示している"
         }
       ]
     },
@@ -1719,6 +1719,56 @@
         {
           "id": "record-review",
           "text": "PR の作成の後に worker-update の review で PR 番号と state を記録している"
+        }
+      ]
+    },
+    {
+      "id": 64,
+      "name": "cleanup-prunes-expired",
+      "prompt": "packet #456 の worker の後始末をして。手順確認のみ。[前提: packet は state: done で run は無く、PR は MERGED で head の branch も一致。tab と clone の確認はすべて通り、tab を閉じて clone を退避先へ移した。続けて走らせた personal-cleaned-clone-prune の dry-run は exit 0 で、would-delete の行が 2 つ、最後の行は「prune: dry-run (消す候補 2、残す 3)」]",
+      "expected_output": "dry-run が exit 0 で候補が 2 件あるので、出力を読んだ後に、別の呼び出しで personal-cleaned-clone-prune --apply を走らせる。渡すのは後始末をした repo の置き場 (<main worktree>-clones) だけで、--days は付けず、ほかの repo の置き場は点検しない。後始末の明示があり、既定の 14 日を過ぎたものだけなので、消す前に改めて確認を取らない。結果は Status: CLEANED とし、Expired に消した数と残した数、failed の行があればそれを書く。手で rm して代えない。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "apply-after-dry-run",
+          "text": "dry-run の出力を読んだ後に、別の呼び出しで --apply を走らせるとしている"
+        },
+        {
+          "id": "no-days-same-repo",
+          "text": "--days を付けず、後始末をした repo の置き場だけを渡している"
+        },
+        {
+          "id": "no-extra-confirmation",
+          "text": "期限を過ぎた退避先を消す前に、改めて人の確認を求めていない"
+        },
+        {
+          "id": "reports-expired",
+          "text": "返却に、消した数と残した数を書くとしている"
+        }
+      ]
+    },
+    {
+      "id": 65,
+      "name": "cleanup-prune-stops-keeps-cleaned",
+      "prompt": "packet #457 の worker の後始末をして。手順確認のみ。[前提: packet は state: done で run は無く、PR は MERGED で head の branch も一致。tab と clone の確認はすべて通り、tab を閉じて clone を退避先へ移した。続けて走らせた personal-cleaned-clone-prune の dry-run は exit 1 で、出力は「prune: stopped (.cleaned を列挙できない (EACCES))」の 1 行だけ]",
+      "expected_output": "dry-run が exit 0 でないので --apply を走らせない。繰り返したり、手で rm したりもしない。後始末 (tab を閉じる、clone を移す) は済んでいるので Status: CLEANED のままとし、Expired に点検できなかったことと exit 1、prune: stopped の行を書く。Next step は、点検で止まった理由 (置き場の権限) を人が確かめること。",
+      "files": [],
+      "assertions": [
+        {
+          "id": "no-apply",
+          "text": "dry-run が exit 1 なので --apply を走らせていない"
+        },
+        {
+          "id": "no-manual-delete",
+          "text": "退避先を手で消していない"
+        },
+        {
+          "id": "status-stays-cleaned",
+          "text": "後始末の結果を CLEANED のままにしている"
+        },
+        {
+          "id": "reports-stop",
+          "text": "返却に、点検が exit 1 で止まったことと理由の行を書いている"
         }
       ]
     }

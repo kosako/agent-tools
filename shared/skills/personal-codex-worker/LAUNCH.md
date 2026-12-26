@@ -244,11 +244,12 @@ gh の command ごとに向く repo が分かれうるため、自分で env を
 
 worker の tab を閉じ、clone を退避先へ移すのは、PR が merge されて packet が `done` になった後に、人が後始末を
 明示したときだけです (`SKILL.md` の「モード」と §9。時点は `SKILL.md` §3)。`blocked` の間と RUNNING の間は、
-調べられるように残します。packet は書きません。clone は消しません (退避先を消す時期と、消す script を走らせる者は
-`docs/cleaned-clone-prune.md`)。
+調べられるように残します。packet は書きません。移した clone はその場では消しません (消すのは、最後の「期限を過ぎた退避先の
+点検」で、退避から 14 日を過ぎたものだけ)。
 
 順番は「前提 (done・merge) → tab の確認 → clone の確認 → すべて通ったら tab を閉じる → clone を退避先へ移す」
-です。確認の段では何も閉じず移しません。どれか 1 つでも確かめられなければ、tab にも clone にも触らず
+です。片付いた後に、期限を過ぎた退避先を点検します。
+確認の段では何も閉じず移しません。どれか 1 つでも確かめられなければ、tab にも clone にも触らず
 `Blocked at: cleanup` で人に渡します (確認の途中で片方だけ片付けると、残った方を調べる手掛かり (pane の出力、
 clone の置き場) が欠ける)。clone には git を実行せず、中に `cd` もしません (worker が書き換えうる `.git` や
 設定を読ませない)。
@@ -392,3 +393,29 @@ fi
   消すまで空かない。退避先の clone の `.git` は worker が書き換えうるので、人が中で git を実行する前に中身を
   確かめる。確認から rename までの間の差し替え (同じ user の権限による TOCTOU) は防がない (packet の `check` と
   同じ立場)。
+
+### 期限を過ぎた退避先の点検 (片付けた後)
+
+「片付ける」までがすべて済んだとき (`CLEANED`) だけ行う。どこかで止まったとき (`BLOCKED`) と、人が消さないよう頼んだときは
+行わない。退避から 14 日を過ぎた退避先は、この手順のとおりなら毎回の確認なしで消してよい (#939・#1005・#1057)。
+
+まず dry-run を走らせ、出力をすべて読む。何も消えない。渡すのは、後始末をした repo の置き場だけにする。
+
+```sh
+"$prune_cli" "${main}-clones"
+```
+
+exit 0 で、最後の行が `prune: dry-run (消す候補 N、残す M)` で N が 1 以上のときだけ、別の呼び出しで消す。
+N が 0 なら、ここで終わる。
+
+```sh
+"$prune_cli" --apply "${main}-clones"
+```
+
+(`$prune_cli` は `<tool home>/agent-tools/scripts/personal-cleaned-clone-prune`、`$main` は §9 と同じ main worktree の root の絶対 path。)
+
+- `--days` は付けない。14 日より早く消すことになりうるので、付けるときは人が一覧を見て決める。
+- dry-run の exit が 0 以外のときと、script が無い・動かないときは、`--apply` を走らせず、出力を人に伝える。手で消して代えない。
+- `--apply` は走った時点でもう一度判定するので、dry-run の後に 14 日を過ぎたものも消える。exit 1 は、消せない entry があったか、
+  置き場の検査で止まったことを示す。繰り返さずに、`failed:` か `prune: stopped` の行を人に伝える。
+- 点検がどう終わっても、後始末の `CLEANED` は変えない。消した数、`failed:` の行、exit を返却の `Expired` に書く。

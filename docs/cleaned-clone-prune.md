@@ -161,8 +161,9 @@ dry-run の後に境目を越えた entry も消えます。`--apply` の後は�
 `--days` を付ける run は、値に関わらず (14 でも)、毎回 dry-run の一覧を user に見せ、確認を取ってから `--apply` を走らせます。
 日数を縮めると、14 日の決まりより早く消すことになるためです。値で分けず引数の有無で分けるのは、判定で迷わないためです。
 
-区切りの作業 (`personal-codex-worker` の後始末や `personal-session-handoff`) から自動で呼ぶ配線は、まだありません。入れるときは
-別の Issue で決めます。
+走らせる時点は、`personal-codex-worker` の後始末が `CLEANED` で終わったところです (user が 2026-12-26 に決めた。#1057)。続けて
+同じ repo の置き場だけを点検します。手順は同 skill の `LAUNCH.md` §11 にあり、配備先でも読めます。
+`personal-session-handoff` や session の始めからは呼びません。委譲をやめた repo の置き場は、頼まれたときに点検します。
 
 ## Test
 

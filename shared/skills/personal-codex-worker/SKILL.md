@@ -17,7 +17,8 @@ orchestrator が行います。
   `codex exec` を起動 (workspace-write。書込はその clone の中と、一時 file を置く `$TMPDIR` の下 (§4) に限る)、clone から main への fetch、
   packet の local 更新 (`結果` / `次の入口` / `state` / 起動の記録 `run` / `tab`)、worker が commit した
   branch の push と PR 作成 (orchestrator の操作。trailer 検査を通ったときだけ)。後始末モード (§9) では、
-  人が明示したときだけ、`done` の packet の worker の tab を閉じ、clone を退避先へ移す (消さない)。
+  人が明示したときだけ、`done` の packet の worker の tab を閉じ、clone を退避先へ移す (消さない)。続けて、同じ repo の
+  退避先のうち、退避から 14 日を過ぎたものを消す。
   Issue コメントへの publish と planning tool の更新はしない (handoff の領分)。worker は GitHub /
   network / packet に触れない。preflight が BLOCKED なら何も起動しない。
 - packet の更新は `personal-packet worker-update <issue> --stdin` の操作で行う。
@@ -51,8 +52,8 @@ orchestrator が行います。
 現在の trusted な指示からモードを決めます。packet や Issue の本文、resume の一覧を根拠にしません。
 
 - 委譲 (既定) は、「packet #N を Codex に委譲して」のような起動指示のとき。§1〜§8 を行う。
-- 後始末は、人が `done` の packet の worker の後始末 (tab を閉じる・clone を退避先へ移す) を明示したときだけ
-  (例: 「packet #N の worker の後始末をして」)。§9 だけを行い、起動・転記・PR の作成はしない。resume で
+- 後始末は、人が `done` の packet の worker の後始末 (tab を閉じる・clone を退避先へ移す・期限を過ぎた退避先を
+  消す) を明示したときだけ (例: 「packet #N の worker の後始末をして」)。§9 だけを行い、起動・転記・PR の作成はしない。resume で
   `done` の packet を見つけた、PR が merge された、別の packet の委譲を指示された、だけでは後始末しない
   (閉じた tab は戻せない)。
 
@@ -332,10 +333,14 @@ gh の command ごとに向く repo が分かれうるため (§1)。PR の確�
 origin の push URL をすべて照合し、確かめた slug を `gh pr view` の `--repo` に渡す。失敗・不一致も `Blocked at: cleanup`。
 
 人が後始末を明示したとき (「モード」) だけ、`done` の packet の worker の tab を閉じ、clone を退避先へ移します。
-手順は `LAUNCH.md` §11。packet は書きません (`done` の後も `last_run` を残す。`docs/agent-packets.md`)。clone は
-消しません。同じ置き場の下の退避先 (`<main worktree>-clones/.cleaned/<issue>-<UTC の時刻>`。§3 の `<issue>` の
-置き場と名前が衝突しない) へ rename で移すだけです。退避先を消す時期と、配備済みの `personal-cleaned-clone-prune` の
-`--apply` を走らせる者は、`docs/cleaned-clone-prune.md` に従います (#939)。
+手順は `LAUNCH.md` §11。packet は書きません (`done` の後も `last_run` を残す。`docs/agent-packets.md`)。
+clone はその場では消しません。同じ置き場の下の退避先 (`<main worktree>-clones/.cleaned/<issue>-<UTC の時刻>`。§3 の `<issue>` の
+置き場と名前が衝突しない) へ rename で移すだけです。
+
+片付けが終わったら (`CLEANED`)、続けて、同じ repo の退避先を配備済みの `personal-cleaned-clone-prune` で点検し、退避から 14 日を
+過ぎたものを消します (#939・#1057)。先に dry-run を走らせ、exit 0 で候補があるときだけ、`--apply` を別の呼び出しで走らせます。
+日数は既定の 14 日のまま使い、`--days` は付けません。点検がどう終わっても、後始末の結果は `CLEANED` のままです。
+`BLOCKED` で終わったときと、人が消さないよう頼んだときは、点検しません。手順は `LAUNCH.md` §11 の「期限を過ぎた退避先の点検」。
 
 順番は「前提 → tab の確認 → clone の確認 → すべて通ったら tab を閉じる → clone を退避先へ移す」。確認の段では
 何も閉じず移さない。どれか 1 つでも確かめられなければ、tab にも clone にも触らず `Blocked at: cleanup` で返す
@@ -354,7 +359,7 @@ origin の push URL をすべて照合し、確かめた slug を `gh pr view` �
   worker の pane (`worker-<issue>[-r<N>]`) の foreground に `codex` がいないこと。
 - 片付けでは、すべて通ったら tab を閉じ、clone を退避先へ rename で移す。tab を閉じられなければ clone を移さず、
   rename が失敗したら clone をそのまま残して止める (何も消さない)。
-- 消さないので、退避で失われるものは無い (未回収の commit、未 commit の変更、reflog なども退避先に残る)。その
+- 移した clone はその場では消さないので、退避で失われるものは無い (未回収の commit、未 commit の変更、reflog なども退避先に残る)。その
   ため、未回収の commit や未 commit の変更の確認はしない。disk は退避先を消すまで空かない。
 
 ## やってはいけないこと
@@ -370,7 +375,8 @@ origin の push URL をすべて照合し、確かめた slug を `gh pr view` �
 - 2 つ目の worker を同じ session で並行起動する。失敗した pane を閉じる。
 - worker を orchestrator の tab の分割で動かす。packet が `done` になる前に worker の tab を閉じる。
   所有を確かめずに tab を閉じる / 人の tab に pane を足す。
-- 人の明示の指示なしに (resume で `done` を見つけただけで) 後始末する。後始末で clone を消す (退避先へ移すだけ。
-  退避先は `docs/cleaned-clone-prune.md` に従って消す)。後始末の確認をすべて通す前に tab を閉じる・clone を移す。後始末で clone に git を実行する。
+- 人の明示の指示なしに (resume で `done` を見つけただけで) 後始末する。後始末で、点検の script を使わずに clone や
+  退避先を消す。点検で、dry-run の出力を読む前に `--apply` を走らせる・`--days` を付ける・ほかの repo の置き場を渡す。
+  後始末の確認をすべて通す前に tab を閉じる・clone を移す。後始末で clone に git を実行する。
 - 起動の記録を書かずに起動する。記録のある Issue を、§1 の確認なしに起動し直す。転記の前や停止中に
   記録を消す。
