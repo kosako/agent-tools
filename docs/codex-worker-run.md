@@ -160,6 +160,7 @@ script は clone の削除や作り直しを行いません。
 
 `preflight.json`、`brief.md`、`request.sha256`、`run.zsh`、`tab-id`、`pane-id` を run directory に保存します。
 起動前の検査が通らなかったときは、その stderr を `preflight.err` に残します。stdout の JSON には載せません。
+clone の条件で止まった理由は `preflight.err` に、capability などで BLOCKED になった理由は `preflight.json` に入ります。
 `run.zsh` は preflight の argv を要素ごとに shell literal 化します。
 置き換える値は `<run dir>/result.md` だけです。flag の追加や削除はしません。
 実行時は `codex.log` に stdout と stderr を残します。
@@ -194,7 +195,8 @@ worker の clone には、登録された submodule (mode 160000 の entry) が 
 - 起動前の検査と、回収前の照合の両方で見ます。起動前は `preflight`、照合では `snapshot-mismatch` で止まります。
   submodule のある repository は、worker に委譲できません。
 - 照合の git は、clone の `.git` を明示して呼びます。`HEAD` を commit に解決できないとき、一覧を読めないとき、一覧に知らない形の
-  件があるときも止まります。repository を選ぶ環境変数が立っているときも止まります。
+  件があるときも止まります。解決できない branch の参照を git は一覧から飛ばすので、`refs/heads/` の下の file と突き合わせ、一覧に
+  無い file があれば止まります。repository を選ぶ環境変数が立っているときも止まります。
 - 登録の無い入れ子の directory と、`.gitmodules` があるだけの clone は止めません。git が中へ入らないためです。
 - 公開する範囲の途中の commit だけにある登録は見ません。その履歴を読む git は main の側で走るためです。
 

@@ -202,12 +202,17 @@ module CodexWorkerPreflight
   # `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` は個数が動くので prefix で見る。
   REPO_SELECTING_ENV_PREFIX = %w[GIT_CONFIG_KEY_ GIT_CONFIG_VALUE_].freeze
 
-  # 登録された submodule (gitlink) の mode と、`ls-files -s -z` / `ls-tree -r -z` の 1 件の形 (#1088)。
-  # path は最初のタブの後ろのすべて (タブ・改行・UTF-8 でない byte を含みうる)。
+  # 登録された submodule (gitlink) の mode と、照合が読む git の一覧の 1 件の形 (#1088)。`ls-files -s -z`、`ls-tree -r -z`、
+  # HEAD の `rev-parse`、`refs/heads` の `for-each-ref`。
+  # path は最初のタブの後ろのすべて (タブ・改行・UTF-8 でない byte を含みうる)。mode は git が file・symlink・submodule に使う
+  # ものだけ、OID は 0 だけでないものにする (途中で切れた index では、git が mode や OID が 0 の件を exit 0 で返す)。
   SUBMODULE_MODE = "160000"
-  GIT_OID = /(?:[0-9a-f]{40}|[0-9a-f]{64})/.freeze
-  INDEX_ENTRY = /\A([0-7]{6}) #{GIT_OID} [0-3]\t(.+)\z/m.freeze
-  TREE_ENTRY = /\A([0-7]{6}) (?:blob|commit) #{GIT_OID}\t(.+)\z/m.freeze
+  GIT_OID = /(?!0+\b)(?:[0-9a-f]{40}|[0-9a-f]{64})/.freeze
+  ENTRY_MODE = /100[0-7]{3}|120000|160000/.freeze
+  INDEX_ENTRY = /\A(#{ENTRY_MODE}) #{GIT_OID} [0-3]\t(.+)\z/m.freeze
+  TREE_ENTRY = /\A(#{ENTRY_MODE}) (?:blob|commit) #{GIT_OID}\t(.+)\z/m.freeze
+  HEAD_ENTRY = /\A(#{GIT_OID})\z/.freeze
+  BRANCH_ENTRY = %r{\A(#{GIT_OID}) refs/heads/(.+)\z}.freeze
 
   Blocked = Class.new(StandardError)
 
@@ -229,12 +234,10 @@ module CodexWorkerPreflight
   # 見るのは、照合が変化を許す entry のうち登録を持てる 3 つ (index、HEAD、refs/heads の branch) のすべて。
   # HEAD は commit に解決できることを求める。確かめられないときは、登録が無いとは読まずに止める。
   def reject_submodules(root, label)
-    head = clone_git(root, label, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    branches = clone_git(root, label, "for-each-ref", "--format=%(objectname)", "refs/heads")
-    oids = (head + branches).split("\n").uniq
-    unreadable_submodules(label) unless oids.all? { |oid| oid.match?(/\A#{GIT_OID}\z/) }
+    head = git_records(clone_git(root, label, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"), "\n", HEAD_ENTRY, label)
+    unreadable_submodules(label) unless head.size == 1
     found = submodule_paths(clone_git(root, label, "ls-files", "-s", "-z"), INDEX_ENTRY, label)
-    oids.each do |oid|
+    (head.map { |entry| entry[1] } + branch_oids(root, label)).uniq.each do |oid|
       found |= submodule_paths(clone_git(root, label, "ls-tree", "-r", "-z", "--full-tree", oid), TREE_ENTRY, label)
     end
     return if found.empty?
@@ -251,17 +254,36 @@ module CodexWorkerPreflight
     unreadable_submodules(label)
   end
 
-  # NUL 区切りの一覧から、登録された submodule の path を重複なしで返す。空の出力は 0 件。
-  # 決まった形に合わない件が 1 つでもあれば (末尾の NUL の欠けを含む)、読み飛ばさずに止める。
+  # refs/heads の branch の先端の OID。`for-each-ref` は、解決できない ref や名前の不正な ref を飛ばして exit 0 で終わる
+  # (先の無い symref では警告も出ない) ので、refs/heads の下の file と名前を突き合わせ、一覧に無い file があれば止める。
+  # `.` で始まる名前と `.lock` で終わる名前は、git が ref として扱わないので除く。
+  def branch_oids(root, label)
+    out = clone_git(root, label, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads")
+    listed = git_records(out, "\n", BRANCH_ENTRY, label)
+    names = listed.map { |entry| entry[2] }
+    each_git_entry(File.join(root, ".git", "refs", "heads")) do |path, _full, stat|
+      next if stat.directory? || path.split("/").any? { |part| part.start_with?(".") || part.end_with?(".lock") }
+
+      unreadable_submodules(label) unless names.include?(path.b)
+    end
+    listed.map { |entry| entry[1] }
+  rescue SystemCallError
+    unreadable_submodules(label)
+  end
+
+  # 一覧から、登録された submodule の path を重複なしで返す。
   def submodule_paths(out, form, label)
+    git_records(out, "\0", form, label).select { |entry| entry[1] == SUBMODULE_MODE }.map { |entry| entry[2] }.uniq
+  end
+
+  # git の出力を、件ごとの MatchData にする。空の出力は 0 件。決まった形に合わない件が 1 つでもあれば
+  # (末尾の区切りの欠けを含む)、読み飛ばさずに止める。
+  def git_records(out, separator, form, label)
     return [] if out.empty?
 
-    fields = out.split("\0", -1)
+    fields = out.split(separator, -1)
     unreadable_submodules(label) unless fields.pop.empty?
-    fields.map do |field|
-      match = form.match(field) || unreadable_submodules(label)
-      match[2] if match[1] == SUBMODULE_MODE
-    end.compact.uniq
+    fields.map { |field| form.match(field) || unreadable_submodules(label) }
   end
 
   def unreadable_submodules(label)

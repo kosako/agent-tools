@@ -134,9 +134,40 @@ check("commit の無い repository は止まる", BOTH.values.all? { |run| run.c
 tree = git(TEMPLATE, "rev-parse", "HEAD^{tree}")
 dir = clone { |d| File.write(File.join(d, ".git", "HEAD"), tree + "\n") }
 check("HEAD が commit でない object を指すと止まる", verify(dir).to_s.include?(UNREADABLE))
-# HEAD が消えると、git は親の directory の repository を探す。親を読んで通さない。
+# git が一覧から飛ばす branch の参照が 1 つでもあれば、登録が無いとは読まない。使っていない branch でも同じ。
+{ "空の file" => "", "短い値" => "1234\n", "0 だけの OID" => "#{'0' * 40}\n", "無い object の OID" => "#{OID}\n", "先の無い symref" => "ref: refs/heads/none\n" }.each do |label, value|
+  dir = clone { |d| File.write(File.join(d, ".git", "refs", "heads", "other"), value) }
+  check("使っていない branch の参照が#{label}なら止まる", BOTH.values.all? { |run| run.call(dir).to_s.include?(UNREADABLE) })
+end
+dir = clone do |d|
+  FileUtils.mkdir_p(File.join(d, ".git", "refs", "heads", "deep"))
+  File.write(File.join(d, ".git", "refs", "heads", "deep", "a b"), git(d, "rev-parse", "HEAD") + "\n")
+end
+check("下の directory の、名前の不正な参照でも止まる", BOTH.values.all? { |run| run.call(dir).to_s.include?(UNREADABLE) })
+dir = clone do |d|
+  git(d, "switch", "-q", "--detach")
+  FileUtils.rm_rf(File.join(d, ".git", "refs", "heads"))
+end
+check("refs/heads の directory を読めなければ止まる", BOTH.values.all? { |run| run.call(dir).to_s.include?(UNREADABLE) })
+# git が ref として扱わない名前の file と、日本語・階層のある branch・symref では止めない。
+dir = clone do |d|
+  %w[work.lock .hidden].each { |name| File.write(File.join(d, ".git", "refs", "heads", name), "") }
+  git(d, "branch", "feat/日本語")
+  git(d, "symbolic-ref", "refs/heads/alias", "refs/heads/work")
+end
+check("git が扱わない名前の file と、解決できる branch は通る", BOTH.values.all? { |run| run.call(dir).nil? })
+# 途中で切れた index は、git が mode か OID が 0 の件を exit 0 で返すことがある。
+[33, 40].each do |size|
+  dir = clone do |d|
+    file = File.join(d, ".git", "index")
+    File.binwrite(file, File.binread(file)[0, size])
+  end
+  check("#{size} byte で切れた index は止まる", BOTH.values.all? { |run| run.call(dir).to_s.include?(UNREADABLE) })
+end
+# HEAD が消えると、git は親の directory の repository を探す。親を読んで通さない (branch の名前は clone とそろえておく)。
 outer = File.join(TMP, "outer")
 git(main, "clone", "-q", main, outer)
+git(outer, "branch", "work")
 inner = File.join(outer, "clone")
 system("cp", "-R", TEMPLATE, inner) || raise("cp failed")
 File.write(inner + ".json", JSON.generate(P.snapshot_git_dir(File.join(inner, ".git"))))
@@ -161,6 +192,10 @@ long = "a" * 64
 check("空の出力は 0 件", index.call("") == [] && entries.call("") == [])
 check("登録だけを拾う", index.call("100644 #{OID} 0\ta\0" + "160000 #{OID} 0\tn\0") == ["n"] &&
                         entries.call("100644 blob #{OID}\ta\0" + "160000 commit #{OID}\tn\0") == ["n"])
+check("symlink、実行できる file、古い mode の file は読める",
+      entries.call("120000 blob #{OID}\ta\0" + "100755 blob #{OID}\tb\0" + "100664 blob #{OID}\tc\0") == [])
+zeros = "0" * 39 + "1"
+check("0 で始まる OID を読む", index.call("160000 #{zeros} 0\tn\0") == ["n"])
 check("64 桁の OID を読む", index.call("160000 #{long} 2\tn\0") == ["n"] && entries.call("160000 commit #{long}\tn\0") == ["n"])
 check("同じ path は 1 つにまとめる", index.call([1, 2, 3].map { |s| "160000 #{OID} #{s}\tn\0" }.join) == ["n"])
 odd = "t\tab\nline\xff".b
@@ -168,11 +203,12 @@ check("path のタブ・改行・UTF-8 でない byte を保つ", index.call("16
 good = "100644 #{OID} 0\ta\0"
 { "末尾の NUL が無い" => "100644 #{OID} 0\ta", "登録の件だけ末尾の NUL が無い" => good + "160000 #{OID} 0\tn",
   "空の件" => good + "\0" + good, "NUL だけ" => "\0", "path が空" => "160000 #{OID} 0\t\0", "stage が範囲の外" => "160000 #{OID} 4\tn\0",
-  "OID が短い" => "160000 #{OID[0, 39]} 0\tn\0", "mode が短い" => "16000 #{OID} 0\tn\0", "前に文字がある" => "warning: 160000 #{OID} 0\tn\0",
+  "mode が 0" => "000000 #{OID} 0\tn\0", "mode が directory" => "040000 #{OID} 0\tn\0",
+  "OID が 0 だけ" => "100644 #{'0' * 40} 0\tn\0", "OID が短い" => "160000 #{OID[0, 39]} 0\tn\0", "mode が短い" => "16000 #{OID} 0\tn\0", "前に文字がある" => "warning: 160000 #{OID} 0\tn\0",
   "前に行がある" => "warning\n160000 #{OID} 0\tn\0", "tree の形" => "160000 commit #{OID}\tn\0" }.each do |label, out|
   check("index の一覧: #{label}と止まる", message { index.call(out) }.to_s.include?(UNREADABLE))
 end
-{ "index の形" => "160000 #{OID} 0\tn\0", "知らない種類" => "160000 tag #{OID}\tn\0", "末尾の NUL が無い" => "160000 commit #{OID}\tn" }.each do |label, out|
+{ "index の形" => "160000 #{OID} 0\tn\0", "知らない種類" => "160000 tag #{OID}\tn\0", "mode が 0" => "000000 blob #{OID}\tn\0", "末尾の NUL が無い" => "160000 commit #{OID}\tn" }.each do |label, out|
   check("tree の一覧: #{label}と止まる", message { entries.call(out) }.to_s.include?(UNREADABLE))
 end
 
@@ -187,16 +223,20 @@ check("診断は 20 件と残りの件数 (#{text})", text.include?(FOUND) && te
 text = verify(clone { |d| register(d, odd) }).to_s
 check("診断は path を escape する", text.include?(FOUND) && !text.include?("\n") && text.include?("t\\tab\\nline\\xFF"))
 
-# 偽の git を PATH の先頭に置く。呼び出しを記録し、選んだ 1 つだけを失敗させるか、stderr に書いてから本物を走らせる。
+# 偽の git を PATH の先頭に置く。呼び出しを記録し、stderr に書いてから、本物を走らせる。FAKE_FAIL の呼び出しは出力の後に
+# 失敗させ、FAKE_EMPTY・FAKE_TEXT の呼び出しは、出力を空か FAKE_OUT に替えて exit 0 で終わる。
 bin = File.join(TMP, "bin")
-log = File.join(TMP, "git.log")
+log = ENV["FAKE_LOG"] = File.join(TMP, "git.log")
+ENV["FAKE_REAL"] = REAL_GIT
 FileUtils.mkdir_p(bin)
-File.write(File.join(bin, "git"), <<~FAKE)
+File.write(File.join(bin, "git"), <<~'FAKE')
   #!/bin/sh
-  echo "$*" >> '#{log}'
+  echo "$*" >> "$FAKE_LOG"
   echo "warning: 160000 noise" >&2
-  case " $* " in *" ${FAKE_FAIL:-none} "*) '#{REAL_GIT}' "$@"; exit 1 ;; esac
-  exec '#{REAL_GIT}' "$@"
+  case " $* " in *" ${FAKE_EMPTY:-none} "*) exit 0 ;; esac
+  case " $* " in *" ${FAKE_TEXT:-none} "*) printf '%s' "$FAKE_OUT"; exit 0 ;; esac
+  case " $* " in *" ${FAKE_FAIL:-none} "*) "$FAKE_REAL" "$@"; exit 1 ;; esac
+  exec "$FAKE_REAL" "$@"
 FAKE
 File.chmod(0o755, File.join(bin, "git"))
 path = ENV.fetch("PATH")
@@ -209,6 +249,26 @@ check("git の stderr は判定に混ざらない", verify(clean).nil? && verify
   check("#{verb} が失敗したら、出力があっても止まる", verify(clean).to_s.include?(UNREADABLE))
 end
 ENV.delete("FAKE_FAIL")
+# HEAD は、branch の一覧とは別に、完全な OID がちょうど 1 件あることを見る。branch の一覧は file と突き合わせる。
+%w[rev-parse for-each-ref].each do |verb|
+  ENV["FAKE_EMPTY"] = verb
+  check("#{verb} の出力が空なら止まる", verify(clean).to_s.include?(UNREADABLE))
+end
+ENV.delete("FAKE_EMPTY")
+head = git(clean, "rev-parse", "HEAD")
+list = "#{head} refs/heads/main\n#{head} refs/heads/work"
+{ "rev-parse" => { "2 件" => "#{head}\n#{head}\n", "末尾の改行が無い" => head, "短い OID" => "#{head[0, 39]}\n", "空の行" => "#{head}\n\n" },
+  "for-each-ref" => { "末尾の改行が無い" => list, "名前が無い" => "#{list}\n#{head}\n", "空の行" => "#{list}\n\n",
+                      "refs/heads の外" => "#{list}\n#{head} refs/tags/work\n" } }.each do |verb, outs|
+  ENV["FAKE_TEXT"] = verb
+  ENV["FAKE_OUT"] = verb == "rev-parse" ? "#{head}\n" : "#{list}\n"
+  check("fixture: #{verb} の正しい出力は通る", verify(clean).nil?)
+  outs.each do |label, out|
+    ENV["FAKE_OUT"] = out
+    check("#{verb} の出力が#{label}なら止まる", verify(clean).to_s.include?(UNREADABLE))
+  end
+end
+%w[FAKE_TEXT FAKE_OUT].each { |key| ENV.delete(key) }
 # `.git` の照合が通るまで git を呼ばない (変わった設定を読ませない)。
 changed = clone { |d| register(d) }
 File.open(File.join(changed, ".git", "config"), "a") { |f| f.puts "# changed" }
