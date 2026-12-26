@@ -166,7 +166,7 @@ packet は配備済みの `personal-packet` の `worker-update` で書き、file
   - 転記後の停止: `check` が BLOCKED を返したときは `worker-update` の `stop` を記録しない。
     push と PR 作成を止め、open または review と last_run を保持する。
     停止区分と理由、人の次の手を返却の Next step に書く。
-    停止後の state と回復の正本は `docs/codex-worker-run.md` の表。前提に応じた順を使う。
+    停止後の state と回復の正本は `personal-codex-worker` の `RECOVERY.md` の表。前提に応じた順を使う。
   - 修正 round: review の指摘を直すとき、または転記の後に受け入れ条件を満たさないと判断したとき (#412) は、
     `round` の操作で `依頼` に「修正 round N」の項を足し、`次の入口` を「修正 round N (`依頼` の該当項) を実装する」に
     上書きする。review の修正 round では同じ書き込みで `state` が `open` に戻る。修正を push したら `review` の操作で

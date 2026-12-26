@@ -152,7 +152,7 @@ errors << "head_oid は READY の JSON から読む" unless lines.include?(%q{he
 packet = section.call(launch, "## 4. packet の更新")
 errors << "packet を worker-update で書く command が無い" unless MU.sh_blocks(packet).any? { |b| b.strip == '"$packet_cli" worker-update "$issue" --stdin < "$update_file"' }
 clause.call(packet, "毎回 packet を読み直し、その byte 列の SHA-256 を `expected_sha256` に指定する")
-doc = File.read(File.join(root, "docs/codex-worker-run.md"), encoding: "UTF-8")
+doc = File.read(File.join(dir, "RECOVERY.md"), encoding: "UTF-8")
 table = section.call(doc, "## 停止後の state と回復 (正本)")
 rows = MU.rows(table).drop(2).map { |line| line.split("|", -1)[1...-1].map(&:strip) }
 documented = rows.flat_map do |cells|

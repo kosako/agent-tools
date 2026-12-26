@@ -70,7 +70,7 @@ stdout を file に保存し、exit と JSON を両方読む。
 
 ## 3. 停止後の回復
 
-停止後の state と回復の正本は、`docs/codex-worker-run.md` の「停止後の state と回復 (正本)」の表。
+停止後の state と回復の正本は、`RECOVERY.md` の表。
 subcommand、status、blocked_at、reason_code と packet の再読込結果を照合して次の手を選ぶ。
 `collect-required` は collect、1回目の空の結果だけ retry-empty を使う。
 `result-too-large` は run dir の結果を確認し、短く書き直す修正 round を記録して launch する。
@@ -227,7 +227,7 @@ ruby -ropen3 -e 'main, slug = ARGV' \
   pane が無い run は `launch.json` の `pane_id` が null。完了記録が無ければ `manual-completion-pending`。
   端末の sentinel や口頭報告だけで完了としない。
   人手実行の1回目も空なら、`retry-empty` は所有を確かめられず停止する。
-  `docs/codex-worker-run.md` の「人手実行だけの空の結果の回復」に従い、
+  `RECOVERY.md` の「人手実行だけの空の結果の回復」に従い、
   新しい run dir と nonce の run script を人に1回だけ渡す。元の script は再実行しない。
 - 起動済み: run script を再実行させない。
   `Next step` は tab と pane を見て続行か中断かを決めること。
