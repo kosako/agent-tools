@@ -656,9 +656,11 @@ EOF
 
 # fixture 用の git 環境を隔離する (実環境の hook / identity を継承しない。commit は fixture の
 # 都合であって gate の検証ではないため)。**GIT_CONFIG_* は使わない**: preflight がそれらを
-# 「repository を選ぶ環境変数」として拒否するので、隔離は HOME の差し替えで行う。
+# 「repository を選ぶ環境変数」として拒否するので、隔離は HOME の差し替えで行う。XDG_CONFIG_HOME も一緒に差し替える。継承した
+# 先に git/config があると、`git config --global` はそちらへ書く (#1047)。
 HOME="$tmp/git-home"
-export HOME
+XDG_CONFIG_HOME="$HOME/.config"
+export HOME XDG_CONFIG_HOME
 mkdir -p "$HOME"
 git config --global user.name test
 git config --global user.email test@example.com

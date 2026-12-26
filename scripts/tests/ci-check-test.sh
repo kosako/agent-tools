@@ -18,16 +18,8 @@ trap 'rm -rf "$tmp"' EXIT
 [ -f "$src" ] || fail "missing $src"
 [ -f "$schema" ] || fail "missing $schema"
 
-# 最初の git より前に、親から継承した git の環境変数 (GIT_DIR や GIT_INDEX_FILE など、repo や index や設定を選ぶもの) を
-# 外す。fixture を作る git が、親の repo や index に触れないようにする (#987)。環境変数を検査する case は env: で 1 つずつ渡す。
-# 一覧は 1 つの command (Ruby の ENV.keys) で名前だけを読み、その command が失敗したら最初の git より前に終わる。
-# env の出力を sed に通す形は、値に不正な byte があると sed が途中で止まり、env が失敗しても pipeline は成功しうるため。
-# 名前は shell で unset できる形 (英数字と _) に限る。git が読む変数は、どれもこの形をしている。
-_git_vars=$(ruby -e 'puts ENV.keys.grep(/\AGIT_[A-Za-z0-9_]*\z/)') || fail "GIT_ で始まる環境変数の一覧を作れない"
-for _git_var in $_git_vars; do
-  unset "$_git_var"
-done
-unset _git_var _git_vars
+# 親から継承した git の環境変数は、test-helpers.sh を source したときに外れている (#987・#1047)。環境変数を検査する case は env: で
+# 1 つずつ渡す。
 GIT_CONFIG_SYSTEM=/dev/null
 export GIT_CONFIG_SYSTEM
 GIT_CONFIG_GLOBAL="$tmp/gitconfig"
