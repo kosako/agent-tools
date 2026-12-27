@@ -155,8 +155,9 @@ manifest の `review.human_review: approved` と、`approved_build_id`・`approv
   preflight が ok でも、当たる PR の merge は人が行う。この区別は手順で守る。
 - GitHub の ruleset が強制するのは、main への変更が PR を通ることと、必要な CI の成功まで ([repo-baseline](repo-baseline.md))。
   別の AI の review と merge 前の検査は、手順で守る。
-- `setup.sh` は、配る元が merge 済みの commit かを照合しない。merge 前の branch でも、ID が一致すれば配れる。配備を
-  merge 後の main から行うことも、手順で守る。
+- `setup.sh --apply` は、配る元が手元の `origin/main` の先端と同じかを照合する (#1094。
+  [install-and-usage](install-and-usage.md) の「配る元の照合」)。`--allow-unmerged` を付けたとき、`sync.sh --apply` を直接
+  走らせたとき、手元の `origin/main` が古いときは、merge 済みの最新の内容であることを見ない。ここは手順で守る。
 
 ### medium の asset で、人が見て merge する変更 (#1028)
 

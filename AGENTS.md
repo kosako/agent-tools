@@ -36,6 +36,8 @@ local development environment の control plane ではありません。
 
 - sync は default dry-run にする。
 - tool directories へ書き込む場合は、明示的な `--apply` flag を必須にする。
+- `setup.sh` の `--allow-unmerged` を実際の tool home に使うときは、先に人の確認を取る
+  ([docs/install-and-usage.md](docs/install-and-usage.md) の「配る元の照合」)。
 - sync が更新してよいのは agent-tools management marker を持つ target のみ。
 - unmanaged な同名 target は上書きせず、conflict として停止する。
 - tool-managed、company-managed、cache、auth、session、runtime state directories は触らない。

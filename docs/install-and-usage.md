@@ -6,9 +6,9 @@
 ## 前提条件
 
 - **Ruby**: macOS 標準の Ruby で動きます(YAML stdlib のみ使用)。追加 gem は不要。
-- `git` は clone / pull に使います。git を起動する配布 script の一部 (`personal-ci-check` など) は、git の global option
-  `--no-lazy-fetch` を付けて起動します。partial clone で取得していない object を remote から取りに行かないためで、
-  この option に対応した git が要ります。対応しない git では、それらの script が git の失敗として止まります。
+- `git` は clone / pull と、`setup.sh --apply` の前の照合 (下の「配る元の照合」) に使います。照合と、git を起動する配布 script の
+  一部 (`personal-ci-check` など) は、git の global option `--no-lazy-fetch` を付けて起動します。partial clone で取得していない object を remote から取りに行かないためで、
+  この option に対応した git が要ります。対応しない git では、それらの script が git の失敗として止まり、照合は「判定できない」になります。
   `doctor` は `git --no-lazy-fetch --version` を起動して対応を見ます。通れば `ok: git: supports --no-lazy-fetch`、
   通らなければ warn の 1 行を出します (exit は変えない)。
 - **pipeline scripts**(build / register / connect / sync / status / doctor と各種 check)は
@@ -103,6 +103,30 @@ cd ~/src/agent/agent-tools
 build / register は毎回実行するため、repo 内の中間物 (`generated/` と
 `generated/catalog.json`) は**更新されます** (どちらも gitignore 済み・tool home には
 触れない)。build は `--prune` で回るので、`shared/` から消えた asset の generated/ の残骸も消えます。初回 install と更新の両方に使えます(connect は冪等なので毎回通して無害)。
+
+### 配る元の照合
+
+`setup.sh --apply` は、build の前に、配る元の作業ツリーが手元の `origin/main` の先端と同じかを照合します (#1094)。別の
+branch や、未 commit の変更がある checkout から配る取り違えを防ぐためです。次をすべて満たすときだけ進み、配る commit を
+`source: <OID>` の行で出します。
+
+- 走らせている `setup.sh` と配る元が、同じ checkout にある。配る元が、その作業ツリーの root である。
+- `HEAD` の commit が、手元の `refs/remotes/origin/main` と同じ。branch の名前は見ません。
+- 未 commit の変更と、git の追跡していない file が無い。git の無視する file は見ませんが、`shared/` の manifest
+  (`asset.yml` と `*.asset.yml`) だけは、無視されていても数えます。build が作業ツリーから探して配るからです。
+- index に、変更を隠すフラグ (assume-unchanged と skip-worktree。sparse checkout を含む) が無い。
+
+違えば exit 1、判定できなければ (git が失敗した、警告を出した、`origin/main` が無い、など) exit 2 で、`generated/` も
+tool home も変えずに止まります。main を `git pull` した、変更の無い checkout から実行し直してください。dry-run は止まらず、
+`note: source:` の行で、`--apply` なら止まることと理由を出します。
+
+`--allow-unmerged` を付けると、理由を出して続けます。使うのは、下の「前の版へ戻す」と、test 用の home に配る確認だけです。
+agent が実際の tool home に使うときは、先に user の確認を取ります。
+
+この照合は network を使いません。`origin/main` を最後に取ってきた時点の main と比べるので、それが古いことや、`origin` が
+fork であることは分かりません。git の filter や改行の変換で commit と作業ツリーの byte が違うこと、照合の後の変更、
+`connect.sh --apply` と `sync.sh --apply` を直接走らせたときも、見ません。instruction の末尾に足す local の断片は、配る元の
+commit に入っていないので、照合の対象の外です。
 
 ### 個別に実行する場合
 
@@ -207,7 +231,9 @@ source の実行 bit や空の directory だけを変えたとき、manifest の
 ときは、`build_id` が同じまま作り直しが変わり、ずれと出ます。この検査は偶発的なずれと取り違えを見つけるためのもので、
 同じ OS user による改ざんの防御ではありません (doctor を走らせる前に戻せます)。
 
-ずれが出たら、次の手順で置き直します。sync は marker が同じ target を置き直さないので、写しを消してから配備します。
+ずれが出たら、次の手順で置き直します。先に `./scripts/setup.sh` (dry-run) をかけ、`source:` の行が出ることを見ます。
+`note: source:` の行が出るうちは、`--apply` が止まり、消したものが戻らないので、消さずに上の「配る元の照合」に従って
+直します。sync は marker が同じ target を置き直さないので、配置されたものを消してから配備します。
 `sync.sh --apply` だけでなく `setup.sh --apply` を使うのは、`generated/` が変えられていたときに source から作り直すためです。
 
 ```sh
@@ -302,6 +328,51 @@ instruction は所有 file を消さず、`setup.sh --apply` だけで直りま�
 
 instruction はこの手順の対象外です。prune は所有 file を消さず、所有 file は人の `CLAUDE.md` の import と組だから
 です。止めたいときは source を戻し、上の 2〜4 (build・register・sync) で書き直します。
+
+### 前の版へ戻す
+
+配った版に問題があり、main の直しを待てないときに、前の commit の内容を配り直す手順です (#1094)。直すのは main への
+revert の PR で、この手順はそれまでの間のものです。repo の checkout は変えず、戻す commit を別の directory に出して、
+その中の script で配ります。
+
+1. 戻す commit を選びます。main の履歴 (`git log --oneline -n 20 origin/main`) から、問題の無かった版の OID を取ります。
+   配備の履歴は記録していないので、1 つ前の commit を配っていたとは限りません。
+2. 戻す commit を、新しい directory に出して dry-run します。いつもの checkout で実行し、1 行目の `<OID>` を、
+   選んだ OID に置き換えます。
+
+   ```sh
+   v=<OID>
+   d=~/src/agent/agent-tools-rollback
+   git worktree add --detach "$d" "$v" &&
+     { flag=; grep -q -e --allow-unmerged "$d/scripts/setup.sh" && flag=--allow-unmerged; true; } &&
+     "$d/scripts/setup.sh" ${flag:+"$flag"}
+   ```
+
+   `flag` は、その版の `setup.sh` が `--allow-unmerged` を知っているときだけ入ります。照合が入る前の版には無く、渡すと
+   止まるためです。`$d` がすでにあって error になったら、先に進まずに中身を見ます。
+3. dry-run の plan を読みます。`conflict:` の行があれば、`--apply` に進みません。前の版が今の配置を自分のものと
+   認識できない形なので、消したり上書きしたりせずに、原因を先に調べます。`add-import:` の行があれば、人の `CLAUDE.md` に
+   import の行が足されます。
+4. 配って、確かめます。同じ shell で続けて実行します。
+
+   ```sh
+   "$d/scripts/setup.sh" --apply ${flag:+"$flag"}
+   "$d/scripts/doctor.sh"
+   ```
+
+   doctor の exit 0 だけでは戻ったと言えません (body のずれは warn で、exit は 0 のまま)。戻したい asset の行が
+   `managed (body matches a fresh build)` であることを見ます。前の版の doctor がこの文言を出さないときは、配置先の file を
+   `$d/generated/` の下の同じ asset と `diff` で比べます。承認の要る asset が、その版で承認されていなければ、配り直されません。
+5. 前の版に無い asset は、新しい版のまま残り、doctor に `orphan` と出ます。止めたいときは、上の「配った asset を止める
+   (取り消し)」の手順 4〜6 で隔離します。hook の登録、設定、state、local の断片は、この手順では戻りません。
+6. 出した directory を外します。変えた file が残っていると止まるので、`--force` は使わずに中身を見ます。
+
+   ```sh
+   git worktree remove "$d"
+   ```
+
+main が直ったら、いつもの checkout で「アップデート」の手順をかけると、新しい版に進みます。それまでは、いつもの checkout から
+`setup.sh --apply` をかけると、問題のある版に戻ることに注意します。
 
 ### dotfiles から参照する(report-only)
 

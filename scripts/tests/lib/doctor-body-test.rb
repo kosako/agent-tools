@@ -52,7 +52,7 @@ def run!(label, *argv, extra_env: {}, ok: [0])
 end
 
 def setup_apply(label = "setup")
-  run!(label, File.join(SCRIPTS, "setup.sh"), "--apply", "--quiet", "--root", REPO, *HOMES, ok: [0])
+  run!(label, File.join(SCRIPTS, "setup.sh"), "--apply", "--allow-unmerged", "--quiet", "--root", REPO, *HOMES, ok: [0])
 end
 
 def sync_apply(label = "sync")
