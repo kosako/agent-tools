@@ -576,7 +576,7 @@ check "the codex is the first executable file in an absolute directory of the PA
   o3, _e3, s3 = Open3.capture3(other_env.merge(env), "zsh", "-f", File.join(j["run_dir"], "run.zsh"), chdir: tmp)
   later = File.readlines(File.join(state, "exec.log")).drop(calls).map { |line| JSON.parse(line)["argv"] }
   line = "#{j['sentinel']} exit=91 not-started\n"
-  check "the codex never starts (#{label})", s3.exitstatus == 91 && later == [["--version"]] && o3.include?("版が違う") && o3.end_with?(line) &&
+  check "the codex never starts (#{label})", s3.exitstatus == 91 && later == [["--version"]] && o3.include?("同じ版だと確かめられない") && o3.end_with?(line) &&
     File.read(File.join(j["run_dir"], "done.txt")) == line
   o4, _e4, s4, = run_cli(["collect", "--run-dir", j["run_dir"]])
   check "the collection says that the codex never started (#{label})",

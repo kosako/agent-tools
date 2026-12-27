@@ -79,7 +79,7 @@ module CodexLaunch
   REGULAR_MODES = %w[100644 100755].freeze
   # `codex --version` の 1 行。
   VERSION_RE = /\A[^\x00-\x1f\x7f]{1,200}\z/.freeze
-  # run.zsh が、効き目を確かめた codex と版が違うので codex exec を起動しなかったときの終わり方。codex 自身が同じ code で
+  # run.zsh が、効き目を確かめた codex と同じ版だと確かめられず、codex exec を起動しなかったときの終わり方。codex 自身が同じ code で
   # 終わったときと区別するため、done.txt の行に IDLE_MARK を付ける。
   EXIT_OTHER_CODEX = 91
   IDLE_MARK = "not-started"
@@ -701,7 +701,7 @@ module CodexLaunch
     if req[:codex]
       # 指定が効くと確かめた codex だけを起動する。shim は directory ごとに版を選ぶので、ここで版を見る。
       command = ['if found="$("$codex" --version 2>/dev/null < /dev/null)" && [ "$found" = "$version" ]; then', *command, "else",
-                 "echo '指示を読み込ませない指定が効くと確かめた codex と版が違うので、起動しません'",
+                 "echo '指示を読み込ませない指定が効くと確かめた codex と、同じ版だと確かめられないので、起動しません'",
                  %(printf '#{spec[:sentinel]}-%s exit=#{EXIT_OTHER_CODEX} #{IDLE_MARK}\\n' "$nonce" | tee "$run/done.txt"),
                  "exit #{EXIT_OTHER_CODEX}", "fi"]
     end
@@ -902,7 +902,7 @@ module CodexLaunch
   def check_done(done_file, sentinel, base)
     line = File.size(done_file) <= 4096 ? File.read(done_file, encoding: "UTF-8").lines.first.to_s.chomp : ""
     if line == "#{sentinel} exit=#{EXIT_OTHER_CODEX} #{IDLE_MARK}"
-      raise Blocked.new("executor-exit", "効くと確かめた codex と版が違うので、codex exec を起動していない",
+      raise Blocked.new("executor-exit", "効くと確かめた codex と同じ版だと確かめられず、codex exec を起動していない",
                         base.merge("exit_code" => EXIT_OTHER_CODEX, "codex_started" => false))
     end
     match = line.valid_encoding? ? /\A#{Regexp.escape(sentinel)} exit=(?<code>\d{1,3})\z/.match(line) : nil

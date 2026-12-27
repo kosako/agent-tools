@@ -77,8 +77,8 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
    - `RUNNING` (exit 3): review はまだ動いています。`Status: RUNNING` で pane id・run dir・nonce を返し、process を止めず、
      同じ対象を起動し直しません。後から、同じ run dir にもう一度 `collect` をかけて回収します。
    - `BLOCKED` で `executor-exit`: `Blocked at: executor-exit`。pane は残っています。`codex_started` が false なら、読み込ませない
-     指定が効くと確かめた `codex` と版が違うので、Codex を起動していません。`launch` からやり直します。この key が無ければ Codex は
-     起動しているので、`exit_code` だけを見て未起動と判断しません。
+     指定が効くと確かめた `codex` と同じ版だと確かめられなかったので、Codex を起動していません。`launch` からやり直します。この key が
+     無いときは、`exit_code` だけを見て未起動と判断しません。
    - `BLOCKED` で `executor-result`: `retryable` が true なら空振りなので、新しい `launch` で同じ brief を 1 回だけ起動し直します。
      false なら verdict の無い結果で、再実行せずに `Blocked at: executor-result` で停止します (`SKILL.md` §5)。
    - `launch-path` で止まった run を、直接起動や人手 hand-off で走らせたときも、`done.txt` と結果の file の判定には同じ `collect` を
