@@ -65,7 +65,7 @@ def script(name, *args, ok: [0], root: REPO, home: HOME)
 end
 
 def setup_apply
-  script("setup.sh", "--apply", "--quiet", *HOMES)
+  script("setup.sh", "--apply", "--allow-unmerged", "--quiet", *HOMES)
 end
 
 def register(ok: [0, 3])
@@ -505,7 +505,7 @@ FileUtils.mkdir_p(File.join(repo2, "shared/skills"))
 FileUtils.cp(File.join(REPO, "shared/skills/personal-single.md"), File.join(repo2, "shared/skills/"))
 FileUtils.cp(File.join(REPO, "shared/skills/personal-single.asset.yml"), File.join(repo2, "shared/skills/"))
 [".codex", ".claude", ".config/opencode"].each { |d| FileUtils.mkdir_p(File.join(home2, d)) }
-script("setup.sh", "--apply", "--quiet", *homes2, root: repo2, home: home2)
+script("setup.sh", "--apply", "--allow-unmerged", "--quiet", *homes2, root: repo2, home: home2)
 last = [File.join(home2, ".codex/skills/personal-single"), File.join(home2, ".claude/skills/personal-single")]
 check(last.all? { |d| File.directory?(d) }, "R6: the only asset is deployed to both tools")
 last_files = %w[personal-single.md personal-single.asset.yml]

@@ -98,12 +98,15 @@ skill、instruction、docs の文を期待値に写して照合する test は�
   [Install & Usage](../docs/install-and-usage.md)。
 
 ```text
-usage: setup.sh [--apply] [--root DIR] [--codex-home DIR] [--claude-home DIR] [--opencode-home DIR] [--quiet]
+usage: setup.sh [--apply] [--allow-unmerged] [--root DIR] [--codex-home DIR] [--claude-home DIR] [--opencode-home DIR] [--quiet]
 ```
 
 - **既定は dry-run**(connect / sync は plan 表示のみ・tool home に書き込まない。
   build / register は dry-run でも `generated/` と catalog を更新する)。`--apply` を
   付けたときだけ connect / sync に `--apply` を渡す。
+- `--apply` は、build の前に、配る元が手元の `origin/main` の先端と同じかを `lib/source_state.rb` で照合する (#1094)。違えば
+  exit 1、判定できなければ exit 2 で、何も書かない。`--allow-unmerged` を付けたときだけ続ける。条件と限界は
+  [Install & Usage](../docs/install-and-usage.md) の「配る元の照合」。self-test: `tests/setup-source-test.sh`
 - build の gate fail / connect・sync の conflict では停止する。register の exit 3
   (承認が要るのに有効な承認が無い entry がある)は非致命として継続し、note を出す(sync は registered のものだけ配置)。
 - 引数は各 sub-script へ forward する(`--root` / `--quiet` は全段、`--codex-home` /

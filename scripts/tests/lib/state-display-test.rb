@@ -170,7 +170,7 @@ plug(:approved)
 write(File.join(REPO, "shared/instructions/personal-ops.md"), "# ops\n")
 manifest(File.join(REPO, "shared/instructions/personal-ops.asset.yml"), "personal-ops", "instruction",
          "shared/instructions/personal-ops.md", "markdown", %w[codex claude-code])
-run!("setup", File.join(SCRIPTS, "setup.sh"), "--apply", "--quiet", "--root", REPO, *HOMES)
+run!("setup", File.join(SCRIPTS, "setup.sh"), "--apply", "--allow-unmerged", "--quiet", "--root", REPO, *HOMES)
 
 # --- S6・C1: すべて managed のとき、注は最後に 1 回だけ。target の行には何も足さない ---
 out = status_human
@@ -251,7 +251,7 @@ expect_contract("orphan", json)
 
 # --- S6: instruction は、local の断片を足した内容で配っても managed のまま (注の「plus the local fragment」) ---
 write(File.join(XDG, "agent-tools", "instructions.local.md"), "local rule\n")
-run!("setup with a fragment", File.join(SCRIPTS, "setup.sh"), "--apply", "--quiet", "--root", REPO, *HOMES)
+run!("setup with a fragment", File.join(SCRIPTS, "setup.sh"), "--apply", "--allow-unmerged", "--quiet", "--root", REPO, *HOMES)
 json = status_json
 %w[codex claude-code].each do |t|
   check(state_of(json, t, "personal-ops") == "managed", "S6: [#{t}] instruction with a fragment stays managed: #{json}")

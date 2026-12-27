@@ -33,7 +33,8 @@ doctor の既定期待パスに一致)。任意のパスでも動作しますが
 [docs/boundary-with-dotfiles.md](docs/boundary-with-dotfiles.md) で定義します。
 
 `setup.sh` は初回 install と更新の両方に使えます(`git pull` 後に再実行するだけ)。
-既定は dry-run で、`--apply` のときだけ実環境 (tool home) へ書き込みます。dry-run でも
+既定は dry-run で、`--apply` のときだけ実環境 (tool home) へ書き込みます。`--apply` は、手元の
+`origin/main` と同じ内容の checkout からでなければ止まります。dry-run でも
 build / register は実行するので、repo 内の `generated/` と catalog は更新されます
 (どちらも gitignore 済み)。build / register /
 connect / sync を1つずつ個別に実行することもできます。前提条件・配置先・

@@ -1,6 +1,8 @@
 #!/bin/sh
 # setup.sh の self-test。
 # fake home でだけ検証し、実 tool homes には決して触れない。network access なし。
+# fixture の root は配る元の照合 (#1094) を通らないので、--apply には --allow-unmerged を付ける。照合そのものは
+# setup-source-test.sh が見る。
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -56,7 +58,7 @@ echo "$out" | grep -q "==> sync" || fail "dry-run: sync step missing"
 echo "$out" | grep -q "dry-run のみ" || fail "dry-run: hint missing"
 
 # --- case 2: --apply は skill を実 home (fake) に配置する ---
-out=$("$setup" --apply --root "$tmp" --codex-home "$tmp/codex" --claude-home "$tmp/claude" --opencode-home "$tmp/opencode" 2>&1) \
+out=$("$setup" --apply --allow-unmerged --root "$tmp" --codex-home "$tmp/codex" --claude-home "$tmp/claude" --opencode-home "$tmp/opencode" 2>&1) \
   || fail "apply exited non-zero: $out"
 [ -f "$tmp/codex/skills/personal-demo-skill/SKILL.md" ] || fail "apply did not place codex skill"
 [ -f "$tmp/claude/skills/personal-demo-skill/SKILL.md" ] || fail "apply did not place claude skill"
@@ -73,7 +75,7 @@ mv "$tmp/shared/skills/personal-demo-skill.md" "$tmp/shared/skills/personal-demo
 mkdir -p "$tmp/codex/skills/personal-handmade" "$tmp/elsewhere"
 echo "user-owned" > "$tmp/codex/skills/personal-handmade/SKILL.md"
 ln -s "$tmp/elsewhere" "$tmp/claude/skills/personal-linked"
-out=$("$setup" --apply --root "$tmp" --codex-home "$tmp/codex" --claude-home "$tmp/claude" --opencode-home "$tmp/opencode" 2>&1) \
+out=$("$setup" --apply --allow-unmerged --root "$tmp" --codex-home "$tmp/codex" --claude-home "$tmp/claude" --opencode-home "$tmp/opencode" 2>&1) \
   || fail "apply after removing an asset exited non-zero: $out"
 [ ! -e "$tmp/generated/codex/skills/personal-demo-skill" ] || fail "setup should prune the removed asset from generated/ (codex): $out"
 [ ! -e "$tmp/generated/claude-code/skills/personal-demo-skill" ] || fail "setup should prune the removed asset from generated/ (claude-code): $out"
@@ -124,7 +126,7 @@ write_asset_manifest "$proot/shared/skills/personal-pending-skill.asset.yml" \
 sed 's/prompt_injection: low/prompt_injection: medium/' "$proot/shared/skills/personal-pending-skill.asset.yml" \
   > "$tmp/pending.asset.yml"
 mv "$tmp/pending.asset.yml" "$proot/shared/skills/personal-pending-skill.asset.yml"
-out=$("$setup" --apply --root "$proot" --codex-home "$tmp/p-codex" --claude-home "$tmp/p-claude" \
+out=$("$setup" --apply --allow-unmerged --root "$proot" --codex-home "$tmp/p-codex" --claude-home "$tmp/p-claude" \
   --opencode-home "$tmp/p-opencode" 2>&1) || fail "setup should continue past a pending registration: $out"
 # 注記は register の exit 3 の分岐でだけ出る (exit 3 の経路を通ったことの確認)
 echo "$out" | grep -q "note: human review 待ちの asset があります" || fail "setup should note the pending asset: $out"
@@ -151,7 +153,7 @@ echo "$out" | grep -q "create: \[codex\] owned" || fail "instruction dry-run: co
 [ ! -e "$tmp/i-claude/agent-tools/CLAUDE.md" ] || fail "instruction dry-run wrote the claude owned file"
 [ ! -e "$tmp/i-codex/AGENTS.md" ] || fail "instruction dry-run wrote the codex owned file"
 cmp -s "$tmp/i-claude/CLAUDE.md" "$tmp/i-claude-before.md" || fail "instruction dry-run changed the hand-written CLAUDE.md"
-out=$("$setup" --apply --root "$iroot" --codex-home "$tmp/i-codex" --claude-home "$tmp/i-claude" \
+out=$("$setup" --apply --allow-unmerged --root "$iroot" --codex-home "$tmp/i-codex" --claude-home "$tmp/i-claude" \
   --opencode-home "$tmp/i-opencode" 2>&1) || fail "instruction apply exited non-zero: $out"
 [ -f "$tmp/i-claude/agent-tools/CLAUDE.md" ] || fail "setup --apply did not create the claude owned file: $out"
 head -1 "$tmp/i-claude/agent-tools/CLAUDE.md" | grep -q "agent-tools:managed" || fail "the claude owned file has no marker"
@@ -171,7 +173,7 @@ printf '*.log\n' > "$groot/.gitignore"
 echo log > "$groot/shared/skills/personal-demo/debug.log"
 mkdir -p "$tmp/g-codex" "$tmp/g-claude" "$tmp/g-opencode"
 rc=0
-out=$("$setup" --apply --root "$groot" --codex-home "$tmp/g-codex" --claude-home "$tmp/g-claude" \
+out=$("$setup" --apply --allow-unmerged --root "$groot" --codex-home "$tmp/g-codex" --claude-home "$tmp/g-claude" \
   --opencode-home "$tmp/g-opencode" 2>&1) || rc=$?
 [ "$rc" -eq 1 ] || fail "E33: setup must exit 1 on an ignored file, got $rc: $out"
 echo "$out" | grep -q "==> build" || fail "E33: setup should run build: $out"
