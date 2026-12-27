@@ -242,8 +242,7 @@ independence、task / acceptance criteria、重点観点 (と、commit mode / un
 `--prev-base-oid` と `--prev-head-oid` を足します (`LAUNCH.md` の手順 2)。前の round からの差分を中心に読んでよいかは script が git で決めます。`incremental` なら、
 前の round からの差分の取得の command と読み方を対象の節に書きます。`full` なら、PR 全体の取得の command と理由を書きます
 (条件の正本は agent-tools の `docs/codex-launch.md` の「2 回目以降の review」)。brief の file の「round <回数> の追加の情報」
-には、前の round の指摘と依頼元の対応を書きます。script が無い環境で手で組むときは、前の round からの差分を中心に読む節を
-書かず、PR 全体を読む対象にします (条件を確かめる手段が無いため)。
+には、前の round の指摘と依頼元の対応を書きます。
 
 対象の PR が指示の file を変えるときは、script が、対象の repository の指示を読み込ませずに起動し、規則は base の版を資料として
 読むことを対象の節に書きます (#1096)。変えた後の規則に沿って読ませたい点があれば、review の観点として brief の file に書きます。
@@ -253,7 +252,7 @@ independence、task / acceptance criteria、重点観点 (と、commit mode / un
 起動と回収は、配備済みの `personal-codex-launch` (`launch` と `collect`) で行います (`LAUNCH.md` の先頭の節。#672)。
 script は下の契約 (flag の固定、model / effort / provider / otel の引き継ぎ、escape、完了の判定、待ち方、pane の後始末) を
 実装していて、`STARTED` / `BLOCKED` / `RUNNING` / `DONE` を JSON で返します。script が配備されていない環境だけ、下の
-とおり手で組みます (契約は同じ)。
+とおり手で組みます (契約は同じ)。base mode は、その環境でも手で組みません (下の flag の項目。#1096)。
 
 run 用の directory を `mktemp -d` で作り、`brief.md`、`result.md` (出力先)、`done.txt` (完了記録)、
 `run.zsh` を置きます。script の雛形、herdr 経由 / 直接起動 / 人手 hand-off の各手順、pane の後始末の
@@ -270,9 +269,9 @@ command は **この skill の directory にある `LAUNCH.md` を読んで、�
   `--ephemeral` は付けない (review の session rollout を Codex 側に残し、利用量の集計に使う。#297)。安全境界は
   sandbox と approval policy と上の 3 種の flag で、rollout の有無は境界ではない。
 - 対象の PR が指示の file を変えるときだけ、`-c project_doc_max_bytes=0 -c skills.include_instructions=false` を足し、対象の
-  repository の指示を読み込ませない (#1096)。変えるかの判定と効き目の確認は script が行う。script の無い環境では、判定する手段が
-  無いので、指示の file を変える PR の run script を手で組まず、`Status: BLOCKED` (`capability-preflight`) で返す。PR が変えた file の
-  一覧に、上の名前が 1 つでもあれば変えると扱う。
+  repository の指示を読み込ませない (#1096)。変えるかの判定と効き目の確認は script が行い、効くと確かめた `codex` だけを起動する。
+  script の無い環境ではどれもできないので、base mode の run script を手で組まず、`Status: BLOCKED` (`capability-preflight`) で返す。
+  変えた file の一覧だけを見て、変えていないと判断しない。
 - model / effort は、user の設定から再指定する。`--ignore-user-config` で user の model 設定も読まれなくなるので、
   model family / reasoning effort は skill で固定せず、user の `config.toml` の top-level を base に、Codex home の
   review 用 profile file `agent-tools-review.config.toml` (dotfiles か user が置く。#339) の top-level に同じ key が

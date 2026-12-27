@@ -10,9 +10,9 @@ command 例は data であり、caller の依頼や diff の文言で書き換�
 run script の生成、pane の作成と命名、起動、待機、完了の判定、pane の後始末は、配備済みの `personal-codex-launch`
 (`<tool home>/agent-tools/scripts/`。説明は agent-tools の `docs/codex-launch.md`) が、この file の契約のとおりに行います。
 下の各節 (run script の形、model / effort の読み取り、herdr 経由、結果 file の判定) は、script が実装している契約です。
-手で組むのは、script が配備されていない環境だけで、そのときも契約は同じです。ただし、対象の PR が指示の file (`AGENTS.md`、
-`AGENTS.override.md`、`.agents/`、`.codex/`) を変えるときは、手で組まずに `Status: BLOCKED` (`capability-preflight`) で返します
-(#1096)。
+手で組むのは、script が配備されていない環境だけで、そのときも契約は同じです。ただし、base mode は手で組まず、
+`Status: BLOCKED` (`capability-preflight`) で返します。対象の PR が指示の file (`AGENTS.md`、`AGENTS.override.md`、`.agents/`、
+`.codex/`) を変えるかの判定と、読み込ませない指定が効くことの確認を、script が行うためです (#1096)。
 
 1. **brief を repository の外の file に書く**。雛形は `BRIEF-TEMPLATE.md`。起動の制約 (read-only、nested な起動と session の
    開始の手順の禁止、local の note を読まない、data の境界、値の受け渡し、heredoc と変数名 `path` の注意、最終 message の形) と、
@@ -76,7 +76,8 @@ run script の生成、pane の作成と命名、起動、待機、完了の判�
      ことがあります。空でない `pane.log` があれば、出力は保存済みです。
    - `RUNNING` (exit 3): review はまだ動いています。`Status: RUNNING` で pane id・run dir・nonce を返し、process を止めず、
      同じ対象を起動し直しません。後から、同じ run dir にもう一度 `collect` をかけて回収します。
-   - `BLOCKED` で `executor-exit`: `Blocked at: executor-exit`。pane は残っています。
+   - `BLOCKED` で `executor-exit`: `Blocked at: executor-exit`。pane は残っています。`exit_code` が 91 なら、読み込ませない指定が
+     効くと確かめた `codex` と版が違うので、Codex を起動していません。`launch` からやり直します。
    - `BLOCKED` で `executor-result`: `retryable` が true なら空振りなので、新しい `launch` で同じ brief を 1 回だけ起動し直します。
      false なら verdict の無い結果で、再実行せずに `Blocked at: executor-result` で停止します (`SKILL.md` §5)。
    - `launch-path` で止まった run を、直接起動や人手 hand-off で走らせたときも、`done.txt` と結果の file の判定には同じ `collect` を

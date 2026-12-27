@@ -60,12 +60,16 @@ RB
 File.write(File.join(fakebin, "codex"), <<~'RB')
   #!/usr/bin/env ruby
   require "json"
-  File.open(ENV.fetch("FAKE_CODEX_LOG"), "a") { |f| f.puts JSON.generate("argv" => ARGV, "cwd" => Dir.pwd, "home" => ENV["CODEX_HOME"]) }
+  File.open(ENV.fetch("FAKE_CODEX_LOG"), "a") { |f| f.puts JSON.generate("argv" => ARGV, "cwd" => Dir.pwd, "home" => ENV["CODEX_HOME"], "HOME" => ENV["HOME"]) }
   fail_on = ENV.fetch("FAKE_CODEX_FAIL", "")
+  mode = ENV["CODEX_HOME"].to_s.include?("/codex-probe-") ? ENV.fetch("FAKE_CODEX_PROBE", "") : ""
   case ARGV
   when ["--version"]
     exit 1 if fail_on == "version"
-    puts "codex-cli 0.0.0-fake"
+    exit 1 if mode == "no version"
+    puts ENV.fetch("FAKE_CODEX_VERSION", "codex-cli 0.0.0-fake")
+    puts "x" if mode == "a version of two lines"
+    exit 1 if mode == "a version that fails"
   when ["exec", "--help"]
     exit 1 if fail_on == "help"
     print File.read(ENV.fetch("FAKE_CODEX_HELP"))
@@ -75,14 +79,15 @@ File.write(File.join(fakebin, "codex"), <<~'RB')
   when ->(argv) { argv[-3, 2] == %w[debug prompt-input] }
     # 指定が効くことの確認 (#1096)。本物 (0.177.4) と同じく、指定に従って、Codex home と directory の指示、skill の名前、
     # 渡した文を JSON の配列で出す。FAKE_CODEX_PROBE で、指定の一部が効かない codex にする。
-    mode = ENV.fetch("FAKE_CODEX_PROBE", "")
     off = ARGV.include?("project_doc_max_bytes=0")
     exit 1 if mode == "fails" || (mode == "off fails" && off)
     work = ARGV[ARGV.index("-C") + 1]
     seen = mode == "no home" ? [] : [File.read(File.join(ENV.fetch("CODEX_HOME"), "AGENTS.md"))]
     seen << File.read(File.join(work, "AGENTS.md")) unless (off && mode != "keeps the document") || mode == "never the document"
-    unless (ARGV.include?("skills.include_instructions=false") && mode != "keeps the skills") || mode == "never the skills"
-      seen.concat(Dir.children(File.join(work, ".agents/skills")))
+    listed = !ARGV.include?("skills.include_instructions=false")
+    %w[agents codex].each do |dir|
+      next if mode == "never the .#{dir} skills" || !(listed || mode == "keeps the .#{dir} skills")
+      seen.concat(Dir.children(File.join(work, ".#{dir}/skills")))
     end
     seen << ARGV.last unless mode == "no text"
     print(mode == "not JSON" ? seen.join("\n") : JSON.generate(mode == "an object" ? { "input" => seen } : [{ "content" => seen }]))
@@ -436,6 +441,7 @@ ig = lambda do |*args, stdin: "", env: {}|
 end
 ig.call("init", "-q")
 # 作業ツリーに置けない名前 (大文字小文字だけの違いなど) も比べるので、tree を直接作る。entries は 場所 => 中身 か [mode, 中身]。
+serial = 0
 tree_commit = lambda do |entries, parents = []|
   index = File.join(TMP, "instruction-index")
   FileUtils.rm_f(index)
@@ -446,7 +452,8 @@ tree_commit = lambda do |entries, parents = []|
   end.join
   ig.call("update-index", "-z", "--index-info", stdin: info, env: { "GIT_INDEX_FILE" => index }) unless info.empty?
   tree = ig.call("write-tree", env: { "GIT_INDEX_FILE" => index })
-  ig.call("commit-tree", tree, *parents.flat_map { |oid| ["-p", oid] }, stdin: "x")
+  # message を毎回変える。同じ秒に作った同じ中身の commit が、同じ OID にならないようにする。
+  ig.call("commit-tree", tree, *parents.flat_map { |oid| ["-p", oid] }, stdin: "commit #{serial += 1}")
 end
 compare = lambda do |base, head|
   given = { base: base, head: head }
@@ -494,6 +501,19 @@ left, right_side = %w[l r].map { |name| tree_commit.call(rules.merge(name => "x\
 crossed = [[left, right_side], [right_side, left]].map { |parents| tree_commit.call(rules.merge("l" => "x\n", "r" => "x\n"), parents) }
 check "two merge bases count as a change", ig.call("merge-base", "--all", *crossed).lines.size == 2 && compare.call(*crossed) == ["off", ["AGENTS.md"]]
 
+# base の版の規則の file を、brief に command で示せるものと、示せないものに分ける。
+{
+  "the override comes first" => [rules.merge("AGENTS.override.md" => "x\n"), %w[AGENTS.override.md AGENTS.md], 0],
+  "another case of the name" => [{ "Agents.MD" => "x\n", "agents.md" => "y\n" }, %w[Agents.MD agents.md], 0],
+  "a nested document" => [{ "sub/AGENTS.md" => "x\n", ".agents/AGENTS.md" => "x\n" }, [], 0],
+  "a special spelling" => [rules.merge("AGENT\u017F.md" => "x\n"), ["AGENTS.md"], 1],
+  "a symbolic link" => [{ "AGENTS.md" => ["120000", "a.txt"], "a.txt" => "one\n" }, [], 1],
+}.each do |label, (entries, shown, unread)|
+  given = { base: tree_commit.call(entries), head: fork_oid }
+  CL.compare_instructions(IR, given, ->(reason) { raise reason })
+  check "the documents of the base commit (#{label})", given.values_at(:instruction_docs, :unread_docs) == [shown, unread]
+end
+
 # 作業ツリーのある repository で、launch の全体を通す。
 IB = tree_commit.call(rules)
 IH = tree_commit.call(rules.merge("AGENTS.md" => "CHANGED-RULES\n"), [IB])
@@ -508,11 +528,21 @@ check "a PR that changes the instructions starts with them off", s == 0 && e.emp
 check "the reason is one line in the notes", j["notes"].size == 1 && j["notes"][0].include?("対象の repository の指示を読み込ませない")
 check "the check leaves nothing next to the run dir", (run_dirs - before) == [File.basename(j["run_dir"])]
 probes = codex.select { |c| c["argv"].include?("prompt-input") }
+inside = File.realpath(RUN_ROOT) + "/codex-probe-"
+checked = codex.select { |c| c["home"].to_s.start_with?(inside) }
 check "the effect is checked with a control and with the setting", probes.size == 2 &&
   probes[0]["argv"].each_cons(2).include?(%w[-c project_doc_max_bytes=32768]) && (off_flags - probes[1]["argv"]).empty?
 check "the check never runs in the target repository or the user's Codex home",
-      probes.all? { |c| c["argv"][0] == "-C" && c["argv"][1].start_with?(File.realpath(RUN_ROOT) + "/codex-probe-") && c["home"].start_with?(File.realpath(RUN_ROOT) + "/codex-probe-") }
-o2, _e2, s2 = Open3.capture3(exec_env, "zsh", "-f", File.join(j["run_dir"], "run.zsh"), chdir: tmp)
+      (probes - checked).empty? && probes.all? { |c| c["argv"][0] == "-C" && c["argv"][1] == c["cwd"] } &&
+      checked.size == 3 && checked.all? { |c| c["cwd"].start_with?(inside) && c["HOME"] == ENV["HOME"] }
+# run.zsh を走らせる shell の PATH では、別の codex が先に見つかる。
+other_bin = File.join(TMP, "other-bin")
+FileUtils.mkdir_p(other_bin)
+File.write(File.join(other_bin, "codex"), "#!/bin/sh\necho called >> #{CL.shell_literal(File.join(TMP, 'other-codex-called'))}\necho codex-cli 0.0.0-fake\n")
+File.chmod(0o755, File.join(other_bin, "codex"))
+other_env = exec_env.merge("PATH" => "#{other_bin}:#{exec_env.fetch('PATH')}")
+o2, _e2, s2 = Open3.capture3(other_env, "zsh", "-f", File.join(j["run_dir"], "run.zsh"), chdir: tmp)
+check "the checked codex runs, whatever the PATH of the pane is", !File.exist?(File.join(TMP, "other-codex-called"))
 call = JSON.parse(File.readlines(File.join(state, "exec.log")).last)
 check "codex exec gets the setting next to the fixed flags", s2.success? && o2.include?("exit=0") &&
   call["argv"][0, 16] == ["exec", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "-c", "approval_policy=never",
@@ -520,6 +550,26 @@ check "codex exec gets the setting next to the fixed flags", s2.success? && o2.i
   call["argv"][16] == off_flags[3] && call["cwd"] == File.realpath(IR)
 brief = File.read(File.join(j["run_dir"], "brief.md"))
 check "the brief points at the rules of the base commit", brief.include?("git show #{IB}:AGENTS.md\n") && !brief.include?("#{IH}:AGENTS.md") && brief.include?("review の対象の data です")
+# codex の場所は、PATH の絶対 path の directory から、実行できる file を探す。symlink の先にしない (shim は呼ばれた名前で分ける)。
+places = File.join(TMP, "places")
+%w[relative closed directory/codex shim].each { |dir| FileUtils.mkdir_p(File.join(places, dir)) }
+%w[relative/codex closed/codex shim/manager].each { |file| File.write(File.join(places, file), "#!/bin/sh\n") }
+File.chmod(0o755, File.join(places, "relative/codex"), File.join(places, "shim/manager"))
+File.symlink("manager", File.join(places, "shim/codex"))
+path = ENV.fetch("PATH")
+begin
+  ENV["PATH"] = ["relative", *%w[closed directory shim].map { |dir| File.join(places, dir) }, fakebin].join(":")
+  found = Dir.chdir(places) { [CL.executable("codex"), CL.executable("no-such-command")] }
+ensure
+  ENV["PATH"] = path
+end
+check "the codex is the first executable file in an absolute directory of the PATH", found == [File.join(places, "shim/codex"), nil]
+# 起動の前に版が変わっていたら、codex exec を起動せず、回収では止まった run になる。
+calls = File.readlines(File.join(state, "exec.log")).size
+o3, _e3, s3 = Open3.capture3(other_env.merge("FAKE_CODEX_VERSION" => "codex-cli 0.0.1-fake"), "zsh", "-f", File.join(j["run_dir"], "run.zsh"), chdir: tmp)
+later = File.readlines(File.join(state, "exec.log")).drop(calls).map { |line| JSON.parse(line)["argv"] }
+check "another version of the codex never starts", s3.exitstatus == 91 && later == [["--version"]] && o3.include?("版が違う") &&
+  File.read(File.join(j["run_dir"], "done.txt")) == "#{j['sentinel']} exit=91\n"
 check "the brief and the output do not carry the changed rules", !brief.include?("CHANGED-RULES") && !o.include?("CHANGED-RULES")
 o, _e, s, = run_cli(instr_args.call(IH), map: {})
 check "a launch-path block also says that the instructions are off", s == 1 && one_json(o)["blocked_at"] == "launch-path" && one_json(o)["repo_instructions"] == "off" &&
@@ -530,6 +580,14 @@ ig.call("reset", "-q", "--hard", NH)
 o, _e, s, = run_cli(launch_args(repo: IR, extra: ["--base-oid", ND, "--head-oid", NH]))
 brief = File.read(File.join(one_json(o)["run_dir"], "brief.md"))
 check "the brief says when the base commit has no rules", s == 0 && brief.include?("base の版の root に、`AGENTS.md` はありません") && !brief.include?(":AGENTS.md")
+# command で示せない規則の file が base の版にあれば、そのことを書く。
+LB = tree_commit.call({ "AGENTS.md" => ["120000", "a.txt"], "a.txt" => "one\n" })
+LH = tree_commit.call(rules, [LB])
+ig.call("reset", "-q", "--hard", LH)
+o, _e, s, = run_cli(launch_args(repo: IR, extra: ["--base-oid", LB, "--head-oid", LH]))
+brief = File.read(File.join(one_json(o)["run_dir"], "brief.md"))
+check "the brief says when a rule of the base commit cannot be shown", s == 0 && brief.include?("規則の file が 1 個あり") &&
+  brief.include?("`git ls-tree #{LB}`") && !brief.include?("`AGENTS.md` はありません") && !brief.include?(":AGENTS.md")
 # 前の round から指示の file が変わっていなくても、PR 全体で変えていれば読み込ませない。
 ig.call("reset", "-q", "--hard", IH)
 again = tree_commit.call(rules.merge("AGENTS.md" => "CHANGED-RULES\n", "a.txt" => (1..9).map { |i| "#{i}\n" }.join), [IH])
@@ -552,11 +610,12 @@ end
 # 指定が効くと確かめられなければ起動しない。
 ig.call("reset", "-q", "--hard", IH)
 before = run_dirs
-["fails", "prints and fails", "off fails", "keeps the document", "keeps the skills", "never the document", "never the skills", "no home", "no text", "not JSON", "an object"].each do |mode|
+["fails", "prints and fails", "off fails", "keeps the document", "keeps the .agents skills", "keeps the .codex skills",
+ "never the document", "never the .agents skills", "never the .codex skills", "no version", "a version of two lines", "a version that fails", "no home", "no text", "not JSON", "an object"].each do |mode|
   o, e, s, herdr, = run_cli(instr_args.call(IH), env: { "FAKE_CODEX_PROBE" => mode })
   j = one_json(o)
   check "an unconfirmed setting (#{mode}) is a capability block without a pane",
-        s == 1 && e.empty? && j["blocked_at"] == "capability-preflight" && j["reason"].include?("prompt-input") && herdr.empty?
+        s == 1 && e.empty? && j["blocked_at"] == "capability-preflight" && j["reason"].include?(mode.include?("version") ? "codex --version" : "prompt-input") && herdr.empty?
 end
 check "an unconfirmed setting leaves nothing in the run root", run_dirs == before
 

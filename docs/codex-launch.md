@@ -148,11 +148,16 @@ review の対象の PR が変えた指示の file は、reviewer の指示にせ
 - `off` では、`run.zsh` に `-c project_doc_max_bytes=0 -c skills.include_instructions=false` を足します。Codex の home にある user の
   指示は、今までどおり読み込みます。skill の一覧は、user のものも含めて入りません。
 - `off` では、brief の対象の節に、規則は base の OID の版を `git show <base>:AGENTS.md` で資料として読むこと、head と作業ツリーに
-  ある版には従わないことを書きます。
+  ある版には従わないことを書きます。base の root の file は、上と同じ比べ方で探します。通常の file でないか、名前が英字と `.` だけで
+  ないものは、command を示さず、数だけを書きます。
 - `off` で起動する前に、この指定が効くことを `codex debug prompt-input` で確かめます。model に渡る入力を出すだけの
-  subcommand で、枠を使いません。`--run-root` の下に、目印だけを置いた使い捨ての Codex home と directory を作り、指定の無い
-  対照では目印が全部見え、指定ありでは Codex home の指示だけが見えることを求めます。終わると消します。対象の repository では
-  走らせません。
+  subcommand で、枠を使いません。`--run-root` の下に、目印だけを置いた使い捨ての Codex home と directory を作り、そこを作業
+  directory にして走らせます。指定の無い対照では、`AGENTS.md`、`.agents/` の skill、`.codex/` の skill の目印が全部見え、指定あり
+  では Codex home の指示だけが見えることを求めます。終わると消します。対象の repository では走らせません。`HOME` は差し替えません。
+  version manager の shim は `HOME` の設定で実体を選ぶので、差し替えると、別の版になるか起動できないためです。
+- `off` の `run.zsh` は、`PATH` で探さずに、効くと確かめた `codex` の場所を直接起動します。pane の shell の `PATH` は、`launch` を
+  走らせた shell と違うことがあるためです。起動の直前に `--version` も比べ、違えば `codex exec` を起動せずに exit 91 で終わります
+  (`collect` は `executor-exit`)。`launch` からやり直します。
 - git の失敗で比べられなければ、`BLOCKED` (`target-identity`) です。
 
 次のことは見ません。
@@ -161,7 +166,7 @@ review の対象の PR が変えた指示の file は、reviewer の指示にせ
   読み込みます。
 - 指示の file のほかの code と docs の文。「起動の制約」の節の、data として扱う規則で受けます。
 - `codex debug prompt-input` と `codex exec` が、同じ組み立てをすること。下の「確かめていること」の実測で見ています。
-- 起動の後に CLI が変わること。`launch-path` で止まった run を人が走らせる前に Codex を更新したら、`launch` からやり直します。
+- 版の表示が同じまま、中身だけが違う Codex。
 
 ### 起動の制約 (brief の先頭に必ず入る節)
 
@@ -187,7 +192,8 @@ review の対象の PR が変えた指示の file は、reviewer の指示にせ
   先頭の変数に 1 回だけ入れます。以降は `"$repo"` のように参照します。
 - `codex exec` の flag は `--ignore-user-config --ignore-rules -s read-only -c approval_policy="never"`
   `--disable apps --disable computer_use --disable browser_use` で固定です。PR が指示の file を変えるときだけ、
-  `-c project_doc_max_bytes=0 -c skills.include_instructions=false` が続きます (上の「指示の file を変える PR」)。
+  `-c project_doc_max_bytes=0 -c skills.include_instructions=false` が続き、`codex` の代わりに、確かめた場所の `"$codex"` を
+  起動します (上の「指示の file を変える PR」)。
 - model・effort は `-c "model=\"$model\""` の形で、provider と otel は `key="value"` / `key=value` を丸ごと 1 つの literal に
   して `-c` で渡します。model の選択に無い key は、行ごと出しません。
 - 出力は、`review` と `text` が `-o <run dir>/result.md`、`json` が `--output-schema <run dir>/schema.json -o <run dir>/result.json`。
@@ -267,7 +273,8 @@ run dir は、その下にできるただ 1 つの directory です。
 - 2 回目以降の review の範囲。前の round と今の OID の組 (祖先でない・merge commit・基点の移動・base の付け替え・
   共通の祖先が無い・merge-base が 1 つに決まらない・前の base が無い・binary・空の差分・半分の境界) ごとに、`incremental` か `full` かと理由、対象の節の command と読み方。
 - 指示の file を変える PR の判定 (追加・変更・削除・移動・mode・symlink・submodule・名前の綴り・merge-base の数・base 側の変更)、
-  足す指定と brief の文、効き目を確かめられない codex で起動しないこと。変えない PR では何も足さないこと。
+  足す指定と brief の文、効き目を確かめられない codex で起動しないこと、確かめた codex だけを起動すること。変えない PR では何も
+  足さないこと。
 - pane の置き方 (列の候補の有無、同じ高さ、読めないときの右への分割) と、`launch-path` で止まる条件。
 - collect の 3 つの状態と、pane を閉じる条件。brief と結果の本文を出力に出さない。
 

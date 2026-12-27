@@ -260,12 +260,12 @@ check.call("docs/codex-review-launch.md", "# Codex review の起動経路と san
    " なければ BLOCKED とし、指定を外して起動しない。"],
   [skill, "## 5. 実行と完了判定", :items,
    "- 対象の PR が指示の file を変えるときだけ、`-c project_doc_max_bytes=0 -c skills.include_instructions=false` を足し、対象の" \
-   " repository の指示を読み込ませない (#1096)。変えるかの判定と効き目の確認は script が行う。script の無い環境では、判定する手段が" \
-   " 無いので、指示の file を変える PR の run script を手で組まず、`Status: BLOCKED` (`capability-preflight`) で返す。PR が変えた file の" \
-   " 一覧に、上の名前が 1 つでもあれば変えると扱う。"],
+   " repository の指示を読み込ませない (#1096)。変えるかの判定と効き目の確認は script が行い、効くと確かめた `codex` だけを起動する。" \
+   " script の無い環境ではどれもできないので、base mode の run script を手で組まず、`Status: BLOCKED` (`capability-preflight`) で返す。" \
+   " 変えた file の一覧だけを見て、変えていないと判断しない。"],
+  [skill, "## 5. 実行と完了判定", :sentences, "base mode は、その環境でも手で組みません (下の flag の項目。#1096)。"],
   [launch_md, head, :sentences,
-   "ただし、対象の PR が指示の file (`AGENTS.md`、 `AGENTS.override.md`、`.agents/`、`.codex/`) を変えるときは、手で組まずに" \
-   " `Status: BLOCKED` (`capability-preflight`) で返します (#1096)。"],
+   "ただし、base mode は手で組まず、 `Status: BLOCKED` (`capability-preflight`) で返します。"],
   [launch_md, head, :sentences,
    "理由が `codex debug prompt-input` なら、対象の repository の指示を 読み込ませない指定が効くと確かめられていません。" \
    "手で組んで起動せず、人に返します。"],
