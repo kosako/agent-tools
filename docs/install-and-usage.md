@@ -115,8 +115,8 @@ branch や、未 commit の変更がある checkout から配る取り違えを�
 - `HEAD` の commit が、手元の `refs/remotes/origin/main` と同じ。branch の名前は見ません。
 - index と、追跡している file のすべてが、`HEAD` の commit と同じ。解決していない merge が無い。file は、名前 (大文字小文字を含む)、種類、実行 bit、
   byte を直接読んで比べます。
-- `shared/` の下に、commit に無い file も directory も無い。git の無視する file (`.DS_Store` など) と空の directory も
-  数えます。build が探すのも、配る file を置けるのも、ここだけだからです。
+- `shared/` と `scripts/` の下に、commit に無い file も directory も無い。git の無視する file (`.DS_Store` など) と空の directory も
+  数えます。配る file は `shared/` の下にしか無く、走らせる script は `scripts/` の下にしか無いからです。
 - `shared/` と `scripts/` の下が、通常の file だけである。symlink の先は照合できません。
 - ほかの場所に、git の追跡していない file が無い。ここでは、git の無視する file は見ません。
 

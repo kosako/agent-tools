@@ -193,6 +193,19 @@ when "stop"
       git("update-index", "--add", "--cacheinfo", "100644,#{git('rev-parse', 'HEAD:docs/closed/a.md')},Shared/a.md")
       git("commit", "-qm", "another case"); main_at(git("rev-parse", "HEAD"))
     }],
+    # 走らせる script が commit に無く、git にも無視されている。
+    "an ignored script" => ["HEAD に無い file か directory がある: scripts/lib/build.rb", lambda {
+      git("rm", "-q", "--cached", "scripts/lib/build.rb"); write(".git/info/exclude", "build.rb\n"); main_at(commit("without the script"))
+    }],
+    "an ignored link to a script" => ["HEAD に無い file か directory がある: scripts/lib/build.rb", lambda {
+      git("rm", "-q", "--cached", "scripts/lib/build.rb"); write(".git/info/exclude", "build.rb\nx.rb\n")
+      File.rename(File.join(REPO, "scripts/lib/build.rb"), File.join(REPO, "x.rb"))
+      File.symlink("../../x.rb", File.join(REPO, "scripts/lib/build.rb")); main_at(commit("without the script"))
+    }],
+    "an ignored scripts directory" => ["HEAD に無い file か directory がある: scripts", lambda {
+      git("rm", "-rq", "--cached", "scripts"); write(".git/info/exclude", "scripts\n"); main_at(commit("without scripts"))
+    }],
+    "an ignored file under scripts" => ["scripts/x.log", -> { write("scripts/x.log", "x\n") }],
     "an ignored file under shared" => ["shared/skills/x.log", -> { write("shared/skills/x.log", "x\n") }],
     "a change with a filter" => [SKILL, -> { watch_filter; write(SKILL, skill("version two")) }],
     "a change with a split index" => [SKILL, lambda {

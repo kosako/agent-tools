@@ -21,11 +21,10 @@ module SourceState
   DIFFERENT = 1
   UNKNOWN = 2
   MAIN_REF = "refs/remotes/origin/main"
-  # build が manifest を探すのも、配る source を置けるのも、この下だけ (Assets.manifest_paths と check-manifests の source.path)。
-  # ここには、tree に無い名前を 1 つも許さない。ほかの場所では、git の無視する名前を見ない。
-  EXACT = "shared".b.freeze
-  # 配る file と、走らせる script の置き場。symlink の先は照合できないので、通常の file だけを許す。
-  PLAIN = [EXACT, "scripts".b].freeze
+  # 配る file の置き場 (build が manifest を探すのも、source を置けるのも shared/ の下だけ。Assets.manifest_paths と check-manifests
+  # の source.path) と、走らせる script の置き場。この下は、名前の集合も中身も tree と同じで、通常の file だけであることを求める
+  # (symlink の先は照合できない)。ほかの場所では、git の無視する名前を見ない。
+  EXACT = ["scripts".b, "shared".b].freeze
   # git の子 process に残す GIT_ の環境変数 (CheckManifests と同じ)。ほかは外し、root とその通常の index で判定する。
   KEPT_ENV = %w[GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM].freeze
   GIT = %w[git --no-lazy-fetch --no-replace-objects -c core.fsmonitor=false].freeze
@@ -88,10 +87,11 @@ module SourceState
     children = Hash.new { |all, dir| all[dir] = {} }
     tree.each do |path, entry|
       parts = path.split("/".b)
-      unknown("通常の file でないものがある: #{show(path)}") if PLAIN.include?(parts.first) && !FILE_MODES.include?(entry.first)
+      unknown("通常の file でないものがある: #{show(path)}") if EXACT.include?(parts.first) && !FILE_MODES.include?(entry.first)
       parts.each_index { |i| children[parts[0, i].join("/")][parts[i]] ||= i + 1 == parts.size ? entry : :directory }
     end
-    different("HEAD に無い file か directory がある: #{EXACT}") if !children.key?(EXACT) && File.exist?(File.join(root, EXACT))
+    missing = EXACT.find { |dir| !children.key?(dir) && File.exist?(File.join(root, dir)) }
+    different("HEAD に無い file か directory がある: #{missing}") if missing
     children.each do |dir, expected|
       actual = Dir.children(dir.empty? ? root : File.join(root, dir)).map(&:b)
       expected.each do |name, entry|
@@ -99,7 +99,7 @@ module SourceState
         different("HEAD の file が無い: #{show(path)}") unless actual.include?(name)
         different("HEAD と違う: #{show(path)}") unless same?(File.join(root, path), entry)
       end
-      next unless dir == EXACT || dir.start_with?("#{EXACT}/")
+      next unless EXACT.include?(dir.split("/".b).first)
 
       extra = (actual - expected.keys).min
       different("HEAD に無い file か directory がある: #{show("#{dir}/#{extra}")}") if extra
