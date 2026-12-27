@@ -235,6 +235,9 @@
   untracked 内容 / check 定義を含む sha256) と結果を state に cache して無言 pass。初回 commit 前 (HEAD が
   無い) は tracked diff の代わりに stage 済みと未 stage の diff を使う。指紋の材料の git が失敗したら判定
   不能として gate しない (check を走らせず cache もしない、#373)。
+  登録された submodule は、登録された commit の変更だけを数える (#1093)。submodule の中の未 commit の変更は、
+  指紋の材料の git が中を見ないので、それだけでは検査が走らない。親の変更と混ざっているときも指紋に入らず、
+  前の結果を使う。宣言した check が submodule の中を見るかは、この hook では決めない。
   失敗 → **exit 2 + stderr 要約で block**
   (モデルに修正の続行を促す)。
 - **無限ループ対策 (仕様)**:

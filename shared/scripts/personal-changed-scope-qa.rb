@@ -40,12 +40,13 @@
 #   確定させず、state に missing として分離保持して cache-hit 時にもそれだけ再試行する
 #   (環境が直れば拾われる。実 failure の再 block はしない)。
 #
-# scope 指紋 (false pass を防ぐため QA の実入力を全部含める):
+# scope 指紋 (false pass を防ぐため QA の実入力を、submodule の中を除いて全部含める):
 #   HEAD sha + `git status --porcelain -z -uall` + `git diff HEAD` + untracked file の
 #   内容 digest + 宣言 check 定義の JSON。untracked の内容変更・dirty を保った branch
 #   切替・check 定義の変更のどれでも指紋が変わり、再検査される。初回 commit 前 (HEAD が無い)
 #   は `git diff HEAD` の代わりに stage 済み (`--cached`) と未 stage の diff を使う。材料の git が
-#   失敗したら判定不能として gate しない (#373)。
+#   失敗したら判定不能として gate しない (#373)。登録された submodule は、登録された commit の変更だけを数え、
+#   submodule の中の未 commit の変更は数えない (中で git を起動しないため。#1093)。
 #
 # 検査対象の帰属 (#203 裁定): agent の変更とユーザーの手元変更を区別せず、**working tree の
 # dirty scope 全体** (tracked の変更 + untracked) を対象にする。単純さを優先し、ユーザー
@@ -381,10 +382,16 @@ module ChangedScopeQa
     parts.join("\n")
   end
 
+  # 指紋の材料を読む git が、登録された submodule の中で git を起動しないための指定 (#1093。値は #1088 の worker の回収と
+  # 同じ)。`all` でなく `dirty` なのは、登録された commit の変更を今までどおり scope に数えるため。
+  # `--submodule=short` は、user の diff.submodule が submodule の中の差分を開くのを止める。
+  NO_SUBMODULE_STATUS = %w[--ignore-submodules=dirty].freeze
+  NO_SUBMODULE_DIFF = %w[--ignore-submodules=dirty --submodule=short].freeze
+
   # dirty scope の指紋。nil = 判定不能 / 空 = clean。材料の git のどれかが失敗したら判定不能にする
   # (空の diff として指紋を作ると、変わった内容を同じ scope とみなして cache に当たる。#373)。
   def scope_fingerprint(root, checks)
-    status = git_output(root, "status", "--porcelain", "-z", "-uall")
+    status = git_output(root, "status", "--porcelain", "-z", "-uall", *NO_SUBMODULE_STATUS)
     return nil if status.nil?
     return "" if status.empty?
 
@@ -398,7 +405,11 @@ module ChangedScopeQa
     # (test で固定。#430 の 5)。--no-textconv: textconv が変換後の内容を同じにする編集でも、同じ理由で指紋が
     # 変わらない (test で固定。#574)。--no-color: 色の設定を変えても指紋が変わらないようにする (false pass の防止
     # ではないので、test では固定していない)。
-    diff = unborn ? unborn_diff(root) : git_output(root, "diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv")
+    diff = if unborn
+             unborn_diff(root)
+           else
+             git_output(root, "diff", "HEAD", "--no-color", "--no-ext-diff", "--no-textconv", *NO_SUBMODULE_DIFF)
+           end
     return nil if diff.nil?
 
     Digest::SHA256.hexdigest(
@@ -410,8 +421,8 @@ module ChangedScopeQa
   # 初回 commit 前 (HEAD が無い) は `git diff HEAD` が使えない。stage 済み (index と空の tree の差) と
   # 未 stage (作業ツリーと index の差) を合わせて読む (#373)。どちらかが失敗したら nil。
   def unborn_diff(root)
-    staged = git_output(root, "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv")
-    unstaged = git_output(root, "diff", "--no-color", "--no-ext-diff", "--no-textconv")
+    staged = git_output(root, "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", *NO_SUBMODULE_DIFF)
+    unstaged = git_output(root, "diff", "--no-color", "--no-ext-diff", "--no-textconv", *NO_SUBMODULE_DIFF)
     staged && unstaged && "#{staged}\0#{unstaged}"
   end
 
