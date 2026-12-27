@@ -85,6 +85,7 @@ directory 形式の配置ルールと、両 source 形式に共通する frontma
   directory の `SKILL.md` と、既存 frontmatter を持つ単一 source に共通で適用する。
   frontmatter が在る (先頭が `---` 行) のに閉じ marker 欠落 / YAML parse 不能 (alias 等) /
   非 mapping / name 欠落・空・型不正なら **fail-closed** で拒否する。LF / CRLF に対応する。
+  frontmatter の範囲の形は、下の「frontmatter の範囲」で 1 つに限る (#1095)。
   frontmatter の YAML が 1 文書でない (`--- ` のように newline 以外が続く marker で始まる 2 文書目を
   含む)、明示の document marker (`---` / `...`) を含む、重複 key を含む、明示の tag (`!!binary` など)
   や merge key (`<<`) を使う、key が load 後に衝突する (tag の解決や `true` / `yes` のような plain
@@ -113,8 +114,9 @@ directory 形式の配置ルールと、両 source 形式に共通する frontma
   省略時は本文の先頭段落を使う。runtime loader を起動した検証ではない。
 - **Claude Code skill の native 実行・事前許可機能は未対応として拒否**する (#233)。
   検査対象は source entrypoint (directory の `SKILL.md` / 単一 source) に限る。
-  実 frontmatter の `allowed-tools` / `hooks` は空値も含めて拒否し、本文の inline / fenced
-  dynamic shell command は非空 command を含む場合に拒否する。理由は下記「Native skill 機能」。
+  実 frontmatter の `allowed-tools` / `hooks` は空値も含めて拒否し、inline / fenced の
+  dynamic shell command は、file のどこにあっても、非空 command を含む場合に拒否する (#1095)。
+  理由は下記「Native skill 機能」。
 - **skill の frontmatter で許す key は `name` と `description` だけ** (#217)。それ以外の key
   (`model` / `context` / `disable-model-invocation` / `metadata` / 未知の key 等) は target に
   よらず fail-closed で拒否し、診断にどの key かを出す。directory skill の top-level の `agents/`
@@ -138,6 +140,22 @@ manifest metadata を asset 本体の frontmatter と分ける理由:
 - shared metadata と target-specific metadata を混ぜない。
 - markdown 以外の asset にも同じ考え方を使える。
 
+### frontmatter の範囲
+
+skill の source (directory の `SKILL.md` / 単一 source) が frontmatter を持つか、どこで終わるかは、読む側によって
+決め方が違いうる。`check-manifests` は、範囲が 1 つに決まる形だけを受け付け、それ以外を拒否する (#1095)。配布先の
+loader がどう読むかを確かめたものではない。
+
+- frontmatter があるときは、1 行目がちょうど `---`。行末は LF か CRLF で、`---` の後ろに空白や文字を置かない。
+- 終わりは、その後で最初に現れる `---`。LF の直後から始まり、行末が LF か CRLF の、`---` だけの行であること。値や
+  コメントの中に `---` があると、YAML としては正しくても拒否する (`----` のような長い並びと、字下げした `---` も同じ)。
+  終わりより後の本文には、Markdown の水平線や表の `---` を書いてよい。
+- frontmatter が無いとき (Claude-only で許す形) は、最初の 1 文字が、`-` 以外の見える文字 (文字、数字、記号)。空の file、
+  空行、字下げ、箇条書きの `-`、BOM などの見えない文字から始まる形は拒否する。
+- file の全体が正しい UTF-8。
+
+始まりの行と終わりの行で、LF と CRLF が違っていてもよい。開始と終わりの間の YAML の規則は、上の項目のとおり。
+
 ### Native skill 機能
 
 `allowed-tools` は事前許可の grant であり、利用可能 tool の制限ではない。`hooks` と dynamic
@@ -160,6 +178,8 @@ Codex でこれらの機能の実行を承認したりする仕組みではな�
 三連 backtick + bang で始まる構文を扱う (改行無しの fenced 形も含む)。空または空白だけの
 command は実行形に数えない。通常の inline-code span に隠れた説明は除外するが、Markdown の
 code fence 全体を一律には除外しない。コード例でも host が実行する形をそのまま載せれば拒否する。
+検査は frontmatter と本文を分けずに file の全体に当てるので、`description` の値や YAML のコメントに
+書いた例も拒否する (#1095)。
 `KEY=` 直後や backslash 直後の bang は inline command の開始にならない。
 
 本文中の `allowed-tools` / `hooks` という説明や YAML コード例はこの検査の対象外。frontmatter の

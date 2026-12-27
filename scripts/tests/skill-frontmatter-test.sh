@@ -67,10 +67,10 @@ end
 # frontmatter は 1 文書・明示の marker なし・重複 key なし (#427 の 4)。safe_load は最初の文書だけを返し、
 # 重複 key は後勝ちなので、2 文書目の key と重複した name の先の値が allowlist と照合をすり抜けていた。
 %w[directory markdown].each do |format|
-  # `--- ` (末尾に空白) は閉じ marker の split (`^---\r?\n`) に当たらず、frontmatter の中で 2 文書目を始める
+  # `--- ` (末尾に空白) は、YAML を読む前に、終わりの形の検査 (#1095) が拒む。YAML の側の検査は下で直に見る。
   check_case(format, "second-document",
              "---\nname: personal-frontmatter\ndescription: Public fixture\n--- \nallowed-tools: Read\n---\n\n# Fixture\n",
-             %w[codex claude-code], "exactly one YAML document")
+             %w[codex claude-code], "frontmatter must end at the first ---")
   check_case(format, "explicit-end",
              "---\nname: personal-frontmatter\ndescription: Public fixture\n...\n---\n\n# Fixture\n",
              %w[codex claude-code], "explicit document markers")
@@ -216,6 +216,12 @@ rescue YamlUtil::DocumentError => e
   abort "FAIL: the comment must be located by characters: #{e.message}" unless e.message.include?("line 2 column 26;")
 end
 YamlUtil.load_frontmatter(ascii.call("name: personal-frontmatter\ndescription: \"日本語の「packet #N を」\"\n"), "fm")
+begin
+  YamlUtil.load_frontmatter("name: personal-frontmatter\ndescription: Public fixture\n--- \nallowed-tools: Read\n", "fm")
+  abort "FAIL: a second YAML document must be rejected"
+rescue YamlUtil::DocumentError => e
+  abort "FAIL: the second document must be named: #{e.message}" unless e.message.include?("exactly one YAML document")
+end
 # 単一 file の skill も directory と同じ規則 (build は frontmatter を生成しない、#376)。
 %w[directory markdown].each do |format|
   check_case(format, "codex-frontmatter-required", "# Fixture\n", %w[codex], "must contain YAML frontmatter")
@@ -224,6 +230,74 @@ YamlUtil.load_frontmatter(ascii.call("name: personal-frontmatter\ndescription: \
 end
 check_case("markdown", "codex-instruction", missing_description, %w[codex claude-code], nil,
            { "codex" => { "artifact_kind" => "instruction" } })
+
+# 範囲の形 (#1095)。始まりと終わりの行を 1 つの形に限り、それ以外は、どちらの配布先でも範囲の問題として拒む。
+START = "must start with a line that is exactly --- or with visible text"
+FINISH = "frontmatter must end at the first ---"
+fields = "name: personal-frontmatter\ndescription: Public fixture\n"
+body = "\n# Fixture\n"
+all_targets = [%w[codex claude-code], %w[codex], %w[claude-code]]
+bad_starts = {
+  "trailing-space" => "--- \n#{fields}---\n#{body}", "trailing-tab" => "---\t\n#{fields}---\n#{body}",
+  "trailing-text" => "--- x\n#{fields}---\n#{body}", "four-hyphens" => "----\n#{fields}---\n#{body}",
+  "cr-only" => "---\r#{fields}---\n#{body}", "end-of-file" => "---",
+  "nel" => "---\u0085\n#{fields}---\n#{body}", "no-break-space" => "---\u00A0\n#{fields}---\n#{body}",
+  "blank-line" => "\n#{valid}", "crlf-blank-line" => "\r\n#{valid}", "space" => " #{valid}", "tab" => "\t#{valid}",
+  "bom" => "\uFEFF#{valid}", "zero-width-space" => "\u200B#{valid}", "no-break-space-first" => "\u00A0#{valid}",
+  "ideographic-space" => "\u3000#{valid}", "line-separator" => "\u2028#{valid}", "nul" => "\0#{valid}",
+  "combining-mark" => "\u0301#{valid}", "private-use" => "\uE000#{valid}",
+  "empty" => "", "blank-only" => "\n\n", "bullet" => "- item\n", "indented-heading" => "  # Fixture\n",
+}
+bad_ends = {
+  "in-plain-value" => "---\nname: personal-frontmatter\ndescription: a --- b\n---\n#{body}",
+  "in-quoted-value" => "---\nname: personal-frontmatter\ndescription: \"a ---\"\n---\n#{body}",
+  "in-block-value" => "---\nname: personal-frontmatter\ndescription: |\n  ---\n  text\n---\n#{body}",
+  "in-comment" => "---\n# --- note\n#{fields}---\n#{body}",
+  "indented" => "---\n#{fields} ---\n---\n#{body}", "trailing-space" => "---\n#{fields}--- \n---\n#{body}",
+  "trailing-tab" => "---\n#{fields}---\t\n---\n#{body}", "trailing-text" => "---\n#{fields}--- x\n---\n#{body}",
+  "four-hyphens" => "---\n#{fields}----\n---\n#{body}", "cr-only" => "---\n#{fields}---\r---\n#{body}",
+  "end-of-file" => "---\n#{fields}---", "after-cr" => "---\nname: personal-frontmatter\r---\n#{body}",
+  "after-nel" => "---\nname: personal-frontmatter\u0085---\n#{body}",
+  "after-line-separator" => "---\nname: personal-frontmatter\u2028---\n#{body}",
+}
+%w[directory markdown].each do |format|
+  all_targets.each do |targets|
+    bad_starts.each { |label, content| check_case(format, "start-#{label}", content, targets, START) }
+    bad_ends.each { |label, content| check_case(format, "end-#{label}", content, targets, FINISH) }
+    check_case(format, "no-closing", "---\n#{fields}", targets, "missing its closing --- marker")
+    check_case(format, "empty-frontmatter", "---\n---\n#{body}", targets, "exactly one YAML document")
+    check_case(format, "empty-frontmatter-no-final-newline", "---\n---\n# Fixture", targets, "exactly one YAML document")
+    # 通す形: 始まりと終わりの改行の混在、空の本文、本文の中の `---`、多 byte の文字
+    check_case(format, "mixed-line-breaks", "---\r\n#{fields}---\n#{body}", targets, nil)
+    check_case(format, "mixed-line-breaks-reverse", "---\n#{fields}---\r\n#{body}", targets, nil)
+    check_case(format, "empty-body", "---\n#{fields}---\n", targets, nil)
+    check_case(format, "body-rules", "#{valid}\n---\n\n| a |\n| --- |\n\n --- x\n----\n", targets, nil)
+    check_case(format, "multibyte", valid.sub("Public fixture", "日本語 😀 の説明"), targets, nil)
+    # 不正な UTF-8 は、本文だけでも普通のエラーにする
+    check_case(format, "invalid-utf8-body", valid.b + "\xFF\n".b, targets, "must be valid UTF-8")
+    check_case(format, "invalid-utf8-start", "\xFF".b + valid.b, targets, "must be valid UTF-8")
+  end
+  ["# Fixture", "日本語の見出し", "**Fixture**", "[link](x) --- text\n---\n", "1. item\n"].each do |content|
+    check_case(format, "plain-start", content, %w[claude-code], nil)
+  end
+end
+
+# 不正な source が 1 つあっても、ほかの manifest の検査は続く。
+Dir.mktmpdir("skill-frontmatter-continue-") do |root|
+  fixture(root, "markdown", "\xFF".b, %w[claude-code])
+  other = "shared/skills/personal-other"
+  FileUtils.mkdir_p(File.join(root, other))
+  File.write(File.join(root, other, "SKILL.md"), "---\nname: personal-wrong\ndescription: x\n---\n")
+  File.write(File.join(root, other, "asset.yml"), YAML.dump(
+    "schema_version" => 1, "name" => "personal-other", "kind" => "skill", "visibility" => "public",
+    "targets" => %w[codex], "risk" => { "prompt_injection" => "low", "privacy" => "low" },
+    "source" => { "path" => other, "format" => "directory" }, "summary" => "Another fixture"
+  ))
+  _, errors = CheckManifests::Runner.new(root).run
+  ["must be valid UTF-8", "does not match manifest name"].each do |expected|
+    abort "FAIL: checking must continue after invalid UTF-8: #{errors.inspect}" unless errors.any? { |e| e.include?(expected) }
+  end
+end
 
 native_fields = [
   "allowed-tools: Bash(*)",
@@ -272,6 +346,44 @@ dynamic_commands = [
   content = valid.sub("description: Public fixture", "description: Public fixture\nmetadata:\n  hooks: example\n  allowed-tools: example")
   check_case(format, "nested-metadata", content, %w[codex claude-code], "unsupported skill frontmatter key: \"metadata\"")
 end
+# 範囲の形の検査と、全体に当てる検査は、それぞれ片方だけでも効く (#1095)。片方を変更前の形に戻した runner で見る。
+feature = "unsupported Claude Code skill feature: dynamic shell command"
+command = dynamic_commands.first
+guarded = {
+  "start" => "--- \nname: personal-frontmatter\ndescription: Public fixture\n---\n#{command}",
+  "end" => "---\nname: personal-frontmatter\ndescription: a ---\n#{command}\n---\n#{body}",
+  "value" => "---\nname: personal-frontmatter\ndescription: |\n  x\n  #{command}---\n#{body}",
+}
+old_split = Module.new do
+  def split_skill_source(content)
+    return [nil, nil] unless content.start_with?("---\n", "---\r\n")
+
+    parts = content.sub(/\A---\r?\n/, "").split(/^---\r?\n/, 2)
+    parts.length < 2 ? [nil, "frontmatter is missing its closing --- marker"] : [parts[0], nil]
+  end
+end
+no_feature_check = Module.new { def check_claude_skill_features(*); end }
+errors_with = lambda do |content, *modules|
+  Dir.mktmpdir("skill-frontmatter-one-guard-") do |root|
+    fixture(root, "directory", content, %w[claude-code])
+    runner = CheckManifests::Runner.new(root)
+    modules.each { |mod| runner.singleton_class.prepend(mod) }
+    runner.run.last
+  end
+end
+guarded.each do |label, content|
+  whole = errors_with.call(content, old_split)
+  abort "FAIL: #{label}: the whole-file check alone must reject: #{whole.inspect}" unless whole.any? { |e| e.include?(feature) }
+  next if label == "value" # 範囲は 1 つに決まる形。全体に当てる検査だけが見る
+
+  shape = errors_with.call(content, no_feature_check)
+  abort "FAIL: #{label}: the shape check alone must reject: #{shape.inspect}" unless shape.any? { |e| e.include?(START) || e.include?(FINISH) }
+  neither = errors_with.call(content, old_split, no_feature_check).reject { |e| e.include?("YAML error") }
+  abort "FAIL: #{label}: the control must reach neither check: #{neither.inspect}" unless neither.empty?
+end
+# 両方に当たるときは、両方の問題を出す。
+both = errors_with.call(guarded.fetch("start"))
+abort "FAIL: both problems must be reported: #{both.inspect}" unless both.size == 2 && both.any? { |e| e.include?(feature) } && both.any? { |e| e.include?(START) }
 check_case("markdown", "claude-instruction", valid + dynamic_commands.first, %w[codex claude-code], nil,
            { "claude-code" => { "artifact_kind" => "instruction" } })
 

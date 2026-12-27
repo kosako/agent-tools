@@ -63,6 +63,10 @@ module CheckManifests
   SKILL_TARGET_METADATA_DIRS = %w[agents].freeze
   # JavaScript の whitespace / trim と同じ集合。Ruby の [:space:] は U+0085 等で異なる。
   CLAUDE_DYNAMIC_SPACE = /[\t\n\v\f\r \u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]/.freeze
+  # skill の source の始まり (#1095)。frontmatter があるなら 1 行目は `---` だけ、無いなら最初の 1 文字は見える文字
+  # (文字・数字・記号) で `-` 以外。空白・制御文字・BOM から始まる形は、frontmatter があるとも無いとも読めるので拒む。
+  SKILL_FRONTMATTER_OPENING = /\A---\r?\n/.freeze
+  SKILL_PLAIN_START = /\A[[\p{L}\p{N}\p{P}\p{S}]&&[^-]]/.freeze
   # git の無視する entry の検査 (#998) で、git の子 process に残す環境変数。GIT_ で始まるほかの変数 (hook が渡す
   # GIT_DIR・GIT_INDEX_FILE、GIT_LITERAL_PATHSPECS、GIT_CONFIG_COUNT など) は外し、root と root の通常の index で
   # 判定する。user や test が選んだ設定の置き場だけを残す。
@@ -808,7 +812,7 @@ module CheckManifests
     end
 
     # 両 source 形式とも source を無改変で配る (build は frontmatter を生成しない。#376) ため、
-    # 同じ境界で検証する。開始 marker は LF / CRLF の両方を読む。Codex に配る skill は
+    # 同じ境界で検証する (範囲の決め方は split_skill_source)。Codex に配る skill は
     # frontmatter (name と description) が必須で、Claude-only は省略できる。
     # frontmatter 不在は source による identity 主張が無く、Claude-only の skill は
     # loader が directory 名へ fallback するため name 照合を行わない。
@@ -817,21 +821,25 @@ module CheckManifests
     # YAML を読めない場合は target parser との identity 解釈差を fail-closed で止める。
     def validate_skill_entrypoint(path, skill_md, manifest_name, required:, require_description:, claude_skill:)
       source_path = rel(skill_md)
-      content = File.read(skill_md)
-      unless content.start_with?("---\n", "---\r\n")
-        error(path, "Codex #{source_path} must contain YAML frontmatter with name and description") if required
-        check_claude_skill_features(path, source_path, content) if claude_skill
+      content = File.read(skill_md, encoding: Encoding::UTF_8)
+      unless content.valid_encoding?
+        error(path, "#{source_path} must be valid UTF-8")
         return
       end
-
-      parts = content.sub(/\A---\r?\n/, "").split(/^---\r?\n/, 2)
-      if parts.length < 2
-        error(path, "#{source_path} frontmatter is missing its closing --- marker")
+      # 範囲の判定に依らず、file の全体に当てる (#1095)。
+      check_claude_skill_features(path, source_path, content) if claude_skill
+      frontmatter, problem = split_skill_source(content)
+      if problem
+        error(path, "#{source_path} #{problem}")
+        return
+      end
+      if frontmatter.nil?
+        error(path, "Codex #{source_path} must contain YAML frontmatter with name and description") if required
         return
       end
       fm = begin
         # 1 文書・明示の marker なし・重複 key なし (YamlUtil.load_frontmatter, #427 の 4)
-        YamlUtil.load_frontmatter(parts[0], skill_md)
+        YamlUtil.load_frontmatter(frontmatter, skill_md)
       rescue Psych::Exception => e
         error(path, "#{source_path} frontmatter has a YAML error: #{e.message}")
         return
@@ -841,7 +849,6 @@ module CheckManifests
         return
       end
       check_skill_frontmatter_keys(path, source_path, fm, claude_skill: claude_skill)
-      check_claude_skill_features(path, source_path, parts[1]) if claude_skill
       fm_name = fm["name"]
       unless fm_name.is_a?(String) && !fm_name.strip.empty?
         error(path, "#{source_path} frontmatter must declare a non-empty string name")
@@ -853,6 +860,29 @@ module CheckManifests
       if require_description && !(fm["description"].is_a?(String) && !fm["description"].strip.empty?)
         error(path, "Codex #{source_path} frontmatter must declare a non-empty string description")
       end
+    end
+
+    # source の frontmatter の範囲を決め、[frontmatter の中身, 問題の説明] を返す。frontmatter が無ければ中身は nil。
+    # 始まりと終わりの形を 1 つに限り、それ以外は、読む側によって範囲が変わりうるので問題として返す (#1095)。
+    # 終わりは、最初に現れる `---` が LF の直後から始まる 1 行であること。値やコメントの中の `---` も拒む
+    # (先に現れたほうを終わりと読む側がありうる)。本文の `---` は、終わりより後なので見ない。
+    def split_skill_source(content)
+      opening = content[SKILL_FRONTMATTER_OPENING]
+      if opening.nil?
+        return [nil, nil] if content.match?(SKILL_PLAIN_START)
+
+        return [nil, "must start with a line that is exactly --- or with visible text " \
+                     "(no empty file, blank line, indentation, BOM, or leading hyphen)"]
+      end
+
+      rest = content[opening.length..-1]
+      close = rest.index("---")
+      return [nil, "frontmatter is missing its closing --- marker"] if close.nil?
+      unless (close.zero? || rest[close - 1] == "\n") && rest[(close + 3)..-1].match?(/\A\r?\n/)
+        return [nil, "frontmatter must end at the first --- after its opening, alone on a line " \
+                     "(no indentation, trailing text, or --- inside a value or comment)"]
+      end
+      [rest[0...close], nil]
     end
 
     # shared の skill source は target metadata を所有しない (#217)。frontmatter の key は
@@ -888,8 +918,8 @@ module CheckManifests
 
     # native の shell 実行は prose ではない。未対応なので承認で迂回させない (#233)。
     # 事前許可 (allowed-tools) と hooks は check_skill_frontmatter_keys が拒否する。
-    def check_claude_skill_features(path, source_path, body)
-      if claude_dynamic_command?(body)
+    def check_claude_skill_features(path, source_path, content)
+      if claude_dynamic_command?(content)
         error(path, "#{source_path}: unsupported Claude Code skill feature: dynamic shell command (see #233)")
       end
     end
