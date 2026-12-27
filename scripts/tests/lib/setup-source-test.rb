@@ -73,7 +73,26 @@ def make_repo
   write(".gitignore", "generated/\n*.log\n*.ignored.asset.yml\n")
   write(SKILL, skill("version one"))
   write(MANIFEST, manifest("personal-demo"))
+  write("docs/closed/a.md", "a\n")
+  write("docs/名前.md", "a\n")
+  File.symlink("closed/a.md", File.join(REPO, "docs/link.md"))
   main_at(commit("one"))
+end
+
+# 中身を変えても、git の index の記録 (大きさと時刻) では気づけないようにする。
+def keep_time(path)
+  full = File.join(REPO, path)
+  time = File.mtime(full)
+  yield full
+  File.utime(time, time, full)
+end
+
+# 呼ばれたら HOME の下に file を残す filter を、全部の file に付ける。
+def watch_filter
+  write(".git/watch", "#!/bin/sh\necho ran >> '#{File.join(HOME, 'filter-ran')}'\ncat\n")
+  File.chmod(0o755, File.join(REPO, ".git/watch"))
+  %w[clean smudge].each { |side| git("config", "filter.watch.#{side}", File.join(REPO, ".git/watch")) }
+  write(".git/info/attributes", "* filter=watch\n")
 end
 
 HOMES = { "codex" => ".codex", "claude" => ".claude", "opencode" => ".config/opencode" }.freeze
@@ -129,19 +148,51 @@ when "stop"
     }],
     "a deleted file" => [MANIFEST, -> { File.delete(File.join(REPO, MANIFEST)) }],
     "a changed script" => ["scripts/build.sh", -> { File.open(File.join(REPO, "scripts/build.sh"), "a") { |io| io.puts "# x" } }],
+    "a change of the same size and time" => [SKILL, lambda {
+      git("config", "core.checkStat", "minimal"); git("config", "core.trustctime", "false")
+      sleep(1.1); git("update-index", "--refresh")
+      keep_time(SKILL) { |full| File.write(full, skill("version two")) }
+    }],
+    "a file marked assume-unchanged" => [SKILL, -> { git("update-index", "--assume-unchanged", SKILL); write(SKILL, skill("two")) }],
+    "a file marked skip-worktree" => [SKILL, -> { git("update-index", "--skip-worktree", SKILL); File.delete(File.join(REPO, SKILL)) }],
+    "a name that differs only in case" => [SKILL, lambda {
+      git("config", "core.ignoreCase", "true")
+      File.rename(File.join(REPO, SKILL), File.join(REPO, SKILL.sub("demo.md", "DEMO.md")))
+    }],
+    "a directory that differs only in case" => ["shared/skills", lambda {
+      git("config", "core.ignoreCase", "true")
+      File.rename(File.join(REPO, "shared/skills"), File.join(REPO, "shared/Skills"))
+    }],
+    "an execute bit hidden by the settings" => [SKILL, lambda {
+      git("config", "core.fileMode", "false"); File.chmod(0o755, File.join(REPO, SKILL))
+    }],
+    # 実行できる file で見る (symlink の mode には実行 bit があるので、実行できない file では mode の違いで先に止まる)。
+    "a symlink in place of a file" => ["HEAD と違う: scripts/build.sh", lambda {
+      file = File.join(REPO, "scripts/build.sh")
+      FileUtils.mv(file, File.join(ROOT, "moved.sh")); File.symlink(File.join(ROOT, "moved.sh"), file)
+    }],
+    "a file in place of a symlink" => ["docs/link.md", lambda {
+      File.delete(File.join(REPO, "docs/link.md")); write("docs/link.md", "closed/a.md")
+    }],
+    "a symlink that points elsewhere" => ["docs/link.md", lambda {
+      File.delete(File.join(REPO, "docs/link.md")); File.symlink("other.md", File.join(REPO, "docs/link.md"))
+    }],
+    "a symlink in place of a directory" => ["HEAD と違う: shared", lambda {
+      FileUtils.rm_rf(File.join(ROOT, "moved")); File.rename(File.join(REPO, "shared"), File.join(ROOT, "moved"))
+      File.symlink(File.join(ROOT, "moved"), File.join(REPO, "shared"))
+    }],
+    "an empty directory under shared" => ["shared/skills/empty", -> { FileUtils.mkdir(File.join(REPO, "shared/skills/empty")) }],
+    "an ignored file under shared" => ["shared/skills/x.log", -> { write("shared/skills/x.log", "x\n") }],
+    "a change with a filter" => [SKILL, -> { watch_filter; write(SKILL, skill("version two")) }],
+    "an unresolved merge" => ["index", lambda {
+      blob = git("rev-parse", "HEAD:#{SKILL}")
+      write(".git/entries", "0 #{'0' * 40}\t#{SKILL}\n100644 #{blob} 1\t#{SKILL}\n100644 #{blob} 2\t#{SKILL}\n")
+      run("sh", "-c", "git update-index --index-info < .git/entries")
+    }],
+    "a staged new file outside shared" => ["note.txt", -> { write("note.txt", "x\n"); git("add", "note.txt") }],
     "an untracked file outside shared" => ["note.txt", -> { write("note.txt", "x\n") }],
     "an untracked file hidden by the settings" => ["note.txt", -> { write("note.txt", "x\n"); git("config", "status.showUntrackedFiles", "no") }],
     "an ignored manifest" => ["shared/skills/personal-x.ignored.asset.yml", -> { write("shared/skills/personal-x.ignored.asset.yml", manifest("personal-x")) }],
-    "a dirty submodule" => ["n", lambda {
-      dir = File.join(REPO, "n")
-      git("init", "-q", dir)
-      File.write(File.join(dir, "f"), "x\n")
-      git("add", "f", chdir: dir)
-      git("commit", "-qm", "n", chdir: dir)
-      write(".gitmodules", "[submodule \"n\"]\n\tpath = n\n\turl = ./n\n\tignore = all\n")
-      main_at(commit("link"))
-      File.write(File.join(dir, "f"), "changed\n")
-    }],
   }
   cases.each do |label, (reason, change)|
     make_repo
@@ -176,16 +227,25 @@ when "unknown"
       File.delete(File.join(REPO, ".git/objects", oid[0, 2], oid[2..-1]))
     }],
     "a broken index" => ["ls-files", -> { File.binwrite(File.join(REPO, ".git/index"), "broken") }],
-    "assume-unchanged" => [SKILL, -> { git("update-index", "--assume-unchanged", SKILL); write(SKILL, skill("two")) }],
-    "skip-worktree" => [SKILL, -> { git("update-index", "--skip-worktree", SKILL); File.delete(File.join(REPO, SKILL)) }],
-    "an unreadable directory" => ["status", -> { FileUtils.mkdir(File.join(REPO, "closed")); File.chmod(0, File.join(REPO, "closed")) }],
+    "a submodule" => ["submodule", lambda {
+      dir = File.join(REPO, "n")
+      git("init", "-q", dir)
+      File.write(File.join(dir, "f"), "x\n")
+      git("add", "f", chdir: dir)
+      git("commit", "-qm", "n", chdir: dir)
+      write(".gitmodules", "[submodule \"n\"]\n\tpath = n\n\turl = ./n\n")
+      main_at(commit("link"))
+    }],
+    "an unreadable directory" => ["ls-files", -> { FileUtils.mkdir(File.join(REPO, "closed")); File.chmod(0, File.join(REPO, "closed")) }],
+    "an unreadable directory of the main" => ["EACCES", -> { File.chmod(0, File.join(REPO, "docs/closed")) }],
+    "an unreadable file" => ["EACCES", -> { File.chmod(0, File.join(REPO, "docs/closed/a.md")) }],
   }
   cases.each do |label, (reason, change)|
     make_repo
     change.call
     stops(label, 2, reason)
     assert(setup("--apply")[2].include?(UNSURE), "#{label}: the message must say it cannot tell")
-    File.chmod(0o755, File.join(REPO, "closed")) if File.exist?(File.join(REPO, "closed"))
+    %w[closed docs/closed docs/closed/a.md].map { |path| File.join(REPO, path) }.each { |path| File.chmod(0o755, path) if File.exist?(path) }
     FileUtils.rm_rf(File.join(File.dirname(REPO), ".git"))
   end
 
@@ -194,6 +254,11 @@ when "unknown"
   other = File.join(HOME, "other")
   git("worktree", "add", "-q", "--detach", other, "HEAD")
   stops("another checkout", 2, "別の checkout", "--root", other)
+  # 照合の script だけが配る元への symlink でも、走る setup.sh のある checkout で決める。
+  checker = File.join(other, "scripts/lib/source_state.rb")
+  File.delete(checker)
+  File.symlink(File.join(REPO, "scripts/lib/source_state.rb"), checker)
+  stops("another checkout with a linked check", 2, "別の checkout", "--root", REPO, script: File.join(other, "scripts/setup.sh"))
   code, _out, err = setup("--apply", "--root", File.join(HOME, "missing"))
   assert(code == 2 && err.include?("--root"), "a missing root must stop: #{err}")
   code, _out, err = setup("--apply", "--root", "")
@@ -231,6 +296,28 @@ when "go"
   code, out, err = setup("--apply", "--allow-unmerged", "--root", File.join(ROOT, "link/.."))
   assert(code.zero? && out.start_with?(same) && !out.include?("note: source:"), "the flag changes nothing on the main: #{out}#{err}")
 
+  # 全部の file に filter があり、時刻が index の記録より新しくても、filter を起動せずに同じと分かる。
+  watch_filter
+  now = Time.now + 5
+  git("ls-files", "-z").split("\0").each { |path| File.utime(now, now, File.join(REPO, path)) unless File.symlink?(File.join(REPO, path)) }
+  code, out, err = setup("--quiet")
+  assert(code.zero? && out.start_with?(same) && !File.exist?(File.join(HOME, "filter-ran")), "no filter may run: #{out}#{err}")
+  File.delete(File.join(REPO, ".git/info/attributes"))
+  # 中身の同じ file に、変更を隠すフラグが付いていても、同じと分かる。
+  git("update-index", "--assume-unchanged", SKILL)
+  code, out, err = setup("--quiet")
+  assert(code.zero? && out.start_with?(same), "a flag without a change: #{out}#{err}")
+  git("update-index", "--no-assume-unchanged", SKILL)
+  # ASCII でない名前の directory にある checkout でも、locale に依らず照合できる。
+  named = File.join(HOME, "配る元/agent-tools")
+  git("worktree", "add", "-q", "--detach", named, "HEAD")
+  [{}, { "LC_ALL" => "C" }, { "LC_ALL" => "en_US.UTF-8" }].each do |locale|
+    code, out, err = setup("--quiet", env: locale, script: File.join(named, "scripts/setup.sh"))
+    assert(out.start_with?(same), "a checkout in a named directory: #{locale} #{code} #{out}#{err}")
+  end
+  FileUtils.rm_rf(File.join(named, "generated"))
+  git("worktree", "remove", named)
+
   # 違うとき: dry-run は理由を出して続き、flag を付けた --apply は配る。
   write(SKILL, skill("version two"))
   code, out, = setup("--quiet")
@@ -264,7 +351,8 @@ when "rollback"
   assert(blocks.size == 3, "the section has three sh blocks: #{blocks.size}")
   placed = ->(name) { %w[.codex .claude].map { |dir| File.join(HOME, dir, "skills", name, "SKILL.md") } }
   rollback = lambda do |oid, count|
-    script = blocks.first(count).join("\n").sub("<OID>", oid)
+    # 前の block が失敗したら、次へ進まない。
+    script = blocks.first(count).map { |body| "{\n#{body}\n}" }.join(" && ").sub("<OID>", oid)
     run("sh", "-c", script)
   end
 
@@ -290,6 +378,27 @@ when "rollback"
   code, out, err = rollback.call(one, 1)
   assert(code.zero? && out.include?("note: source: #{DIFFERS}") && out.include?("update: "), "the dry run of the older version: #{out}#{err}")
   assert(placed.call("personal-demo").all? { |path| File.read(path).include?("version two") }, "the dry run must not write")
+  git("worktree", "remove", target)
+
+  # 配る途中で止まったら、doctor へ進まず、出した directory が残る。
+  # dry-run は通り、書き込みだけが失敗する形にする。
+  closed = [File.join(HOME, ".codex/skills/personal-demo"), File.join(HOME, ".codex/skills")]
+  closed.each { |dir| File.chmod(0o555, dir) }
+  code, out, err = rollback.call(one, 3)
+  closed.each { |dir| File.chmod(0o755, dir) }
+  assert(code != 0 && out.include?("==> sync (apply)") && !out.include?(": target: "), "a failed apply must stop the procedure: #{out}#{err}")
+  assert(File.directory?(target), "a failed apply must keep the directory")
+  git("worktree", "remove", target)
+
+  # 残った新しい asset を隔離した後の確かめは、出した directory の status で行う (いつもの checkout では missing になる)。
+  code, out, err = rollback.call(one, 2)
+  assert(code.zero?, "the first two blocks: #{out}#{err}")
+  state = ->(root) { run(File.join(root, "scripts/status.sh"), *FLAGS, chdir: root)[1].lines.grep(/personal-new/) }
+  assert(state.call(target).any? { |line| line.include?("orphan") }, "the older status must name what is left")
+  parked = placed.call("personal-new").map { |path| File.dirname(path) }
+  parked.each_with_index { |dir, i| FileUtils.mv(dir, File.join(ROOT, "parked-#{i}")) }
+  assert(state.call(target).empty? && state.call(REPO).any? { |line| line.include?("missing") }, "only the older status is right after the quarantine")
+  parked.each_with_index { |dir, i| FileUtils.mv(File.join(ROOT, "parked-#{i}"), dir) }
   git("worktree", "remove", target)
 
   code, out, err = rollback.call(one, 3)

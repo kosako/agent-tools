@@ -112,21 +112,29 @@ branch や、未 commit の変更がある checkout から配る取り違えを�
 
 - 走らせている `setup.sh` と配る元が、同じ checkout にある。配る元が、その作業ツリーの root である。
 - `HEAD` の commit が、手元の `refs/remotes/origin/main` と同じ。branch の名前は見ません。
-- 未 commit の変更と、git の追跡していない file が無い。git の無視する file は見ませんが、`shared/` の manifest
-  (`asset.yml` と `*.asset.yml`) だけは、無視されていても数えます。build が作業ツリーから探して配るからです。
-- index に、変更を隠すフラグ (assume-unchanged と skip-worktree。sparse checkout を含む) が無い。
+- index と、追跡している file のすべてが、`HEAD` の commit と同じ。file は、名前 (大文字小文字を含む)、種類、実行 bit、
+  byte を直接読んで比べます。
+- `shared/` の下に、commit に無い file も directory も無い。git の無視する file (`.DS_Store` など) と空の directory も
+  数えます。build がそこから探して配るからです。
+- ほかの場所に、git の追跡していない file が無い。ここでは、git の無視する file は見ません。
 
-違えば exit 1、判定できなければ (git が失敗した、警告を出した、`origin/main` が無い、など) exit 2 で、`generated/` も
-tool home も変えずに止まります。main を `git pull` した、変更の無い checkout から実行し直してください。dry-run は止まらず、
-`note: source:` の行で、`--apply` なら止まることと理由を出します。
+違えば exit 1、判定できなければ (git が失敗した、警告を出した、`origin/main` が無い、file を読めない、submodule がある、
+など) exit 2 で、`generated/` も tool home も変えずに止まります。main を `git pull` した、変更の無い checkout から実行し
+直してください。dry-run は止まらず、`note: source:` の行で、`--apply` なら止まることと理由を出します。
+
+`git status` が空でも、この照合は止まることがあります。`git status` は、時刻の記録、大文字小文字の設定、index のフラグ
+(assume-unchanged など) によって、実物の違いを出さないからです。改行の変換や filter の設定で byte が commit と違う
+checkout も、配る byte が違うので止まります。照合は、設定された filter を起動しません。
 
 `--allow-unmerged` を付けると、理由を出して続けます。使うのは、下の「前の版へ戻す」と、test 用の home に配る確認だけです。
 agent が実際の tool home に使うときは、先に user の確認を取ります。
 
-この照合は network を使いません。`origin/main` を最後に取ってきた時点の main と比べるので、それが古いことや、`origin` が
-fork であることは分かりません。git の filter や改行の変換で commit と作業ツリーの byte が違うこと、照合の後の変更、
-`connect.sh --apply` と `sync.sh --apply` を直接走らせたときも、見ません。instruction の末尾に足す local の断片は、配る元の
-commit に入っていないので、照合の対象の外です。
+この照合は network を使わず、`origin/main` を最後に取ってきた時点の main と比べます。それが古いことや、`origin` が fork で
+あることは分かりません。次のことも対象の外です。
+
+- 照合の後の変更と、`connect.sh --apply` や `sync.sh --apply` を直接走らせたとき。
+- 同じ OS user による改ざん。この照合は、取り違えを見つけるためのものです。
+- instruction の末尾に足す local の断片。配る元の commit に入っていないためです。
 
 ### 個別に実行する場合
 
@@ -356,16 +364,23 @@ revert の PR で、この手順はそれまでの間のものです。repo の 
 4. 配って、確かめます。同じ shell で続けて実行します。
 
    ```sh
-   "$d/scripts/setup.sh" --apply ${flag:+"$flag"}
-   "$d/scripts/doctor.sh"
+   "$d/scripts/setup.sh" --apply ${flag:+"$flag"} &&
+     "$d/scripts/doctor.sh"
    ```
+
+   `setup.sh` が途中で止まると、doctor は走りません。一部だけが前の版になっていることがあるので、`$d` を外さずに残し、
+   error の理由を直してから、同じ block をかけ直します。
 
    doctor の exit 0 だけでは戻ったと言えません (body のずれは warn で、exit は 0 のまま)。戻したい asset の行が
    `managed (body matches a fresh build)` であることを見ます。前の版の doctor がこの文言を出さないときは、配置先の file を
    `$d/generated/` の下の同じ asset と `diff` で比べます。承認の要る asset が、その版で承認されていなければ、配り直されません。
 5. 前の版に無い asset は、新しい版のまま残り、doctor に `orphan` と出ます。止めたいときは、上の「配った asset を止める
-   (取り消し)」の手順 4〜6 で隔離します。hook の登録、設定、state、local の断片は、この手順では戻りません。
-6. 出した directory を外します。変えた file が残っていると止まるので、`--force` は使わずに中身を見ます。
+   (取り消し)」を、手順 3 を除いて順に行います。手順 1 の呼び手は、いつもの checkout で調べます (残っているのは新しい版
+   なので)。手順 2 の控えと手順 6 の確かめには、`$d/scripts/status.sh` と `$d/scripts/doctor.sh` を使います。いつもの
+   checkout の status は新しい版の catalog と比べるので、隔離した asset を `missing` と出します。hook の登録、設定、state、
+   local の断片は、この手順では戻りません。
+6. 4 と 5 が済んでから、出した directory を外します。変えた file が残っていると止まるので、`--force` は使わずに中身を
+   見ます。
 
    ```sh
    git worktree remove "$d"

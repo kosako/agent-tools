@@ -1,28 +1,37 @@
 # frozen_string_literal: true
 
 # 配る元の作業ツリーが、手元にある origin/main の先端と同じかを照合する (#1094)。setup.sh が build の前に呼ぶ。
-# 使い方: ruby scripts/lib/source_state.rb ROOT
+# 使い方: ruby scripts/lib/source_state.rb SCRIPT_ROOT ROOT (走らせている setup.sh のある checkout と、配る元)
 # stdout に 1 行だけ出す。exit: 0 = 同じ (commit の OID) / 1 = 違う (理由) / 2 = 判定できない (理由)。
 #
-# 読むだけで、何も書かない。index の情報も更新せず (GIT_OPTIONAL_LOCKS=0)、network にも出ない (fetch はせず、partial clone
-# で足りない object も取りに行かない)。比べる相手は手元の refs/remotes/origin/main なので、それが古いことは分からない。
+# build が読むのは作業ツリーの file そのものなので、git の見立て (git status や git diff) を使わず、名前・種類・実行 bit・
+# byte を直接読んで commit の tree と比べる。git の見立ては、時刻の記録、大文字小文字の設定、index のフラグ、filter で
+# 実物と違うことがあり、filter は外の command も起動する。
 #
-# git が失敗したときと、git が stderr に何か出したときは、判定できないとする。git の一覧は、読めない directory を警告だけで
-# 飛ばして exit 0 になることがあるため。
+# 読むだけで、何も書かない。network にも出ない (fetch はせず、partial clone で足りない object も取りに行かない)。比べる
+# 相手は手元の refs/remotes/origin/main なので、それが古いことは分からない。取り違えを見つけるためのもので、同じ OS user に
+# よる改ざんと、照合の後の変更は扱わない。
 # Spec: docs/install-and-usage.md「配る元の照合」
 
+require "digest"
 require "open3"
-require_relative "assets"
 
 module SourceState
   SAME = 0
   DIFFERENT = 1
   UNKNOWN = 2
   MAIN_REF = "refs/remotes/origin/main"
+  # この下は build が探して配るので、tree に無い名前を 1 つも許さない。ほかの場所では、git の無視する名前を見ない。
+  EXACT = "shared".b.freeze
   # git の子 process に残す GIT_ の環境変数 (CheckManifests と同じ)。ほかは外し、root とその通常の index で判定する。
   KEPT_ENV = %w[GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_CONFIG_NOSYSTEM].freeze
   GIT = %w[git --no-lazy-fetch --no-replace-objects -c core.fsmonitor=false].freeze
+  DIGESTS = { 40 => Digest::SHA1, 64 => Digest::SHA256 }.freeze
   OID_RE = /\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/.freeze
+  TREE_RE = /\A(\d{6}) \w+ (\h+)\t(.+)\z/mn.freeze
+  INDEX_RE = /\A(\d{6}) (\h+) ([0-3])\t(.+)\z/mn.freeze
+  FILE_MODES = %w[100644 100755].freeze
+  LINK_MODE = "120000"
 
   # 照合の結果。同じと確かめられなかった時点で上げる。
   class Result < StandardError
@@ -36,47 +45,92 @@ module SourceState
 
   module_function
 
-  # [exit code, 1 行の説明] を返す。
-  def check(root, script_root: File.expand_path("../..", __dir__))
-    root = real(root)
-    unknown("script と配る元が別の checkout にある") unless root == real(script_root)
-    unknown("配る元が git の作業ツリーの root でない") unless real(git(root, "rev-parse", "--show-toplevel").chomp) == root
+  # [exit code, 1 行の説明] を返す。path は byte 列で扱う (作業ツリーの場所にも中身にも、ASCII でない名前がありうる)。
+  def check(script_root, root)
+    root = root.b
+    unknown("script と配る元が別の checkout にある") unless File.identical?(script_root, root)
+    unknown("配る元が git の作業ツリーの root でない") unless File.identical?(git(root, "rev-parse", "--show-toplevel").chomp, root)
 
     head = oid(git(root, "rev-parse", "--verify", "HEAD^{commit}"))
     main = oid(git(root, "show-ref", "--verify", "--hash", MAIN_REF))
     unknown("commit の OID の形が揃わない") unless head.size == main.size
     different("HEAD (#{head[0, 12]}) が手元の origin/main (#{main[0, 12]}) と違う") unless head == main
 
-    check_flags(root)
-    check_status(root)
-    check_manifests(root)
+    tree = entries(git(root, "ls-tree", "-r", "-z", "--full-tree", head), TREE_RE) { |mode, id, path| [path, [mode, id]] }
+    check_index(root, tree)
+    check_files(root, tree)
+    check_untracked(root)
     [SAME, head]
   rescue Result => e
     [e.code, e.message]
+  rescue SystemCallError => e
+    [UNKNOWN, "作業ツリーを読めない (#{e.class.name.split('::').last})"]
   end
 
-  # status は、assume-unchanged と skip-worktree (sparse checkout を含む) のフラグが付いた file の違いを出さない。
-  # フラグがすべて「追跡中」(H) のときだけ、status の空を「違いが無い」と読む。
-  def check_flags(root)
-    marked = git(root, "ls-files", "-v", "-z").split("\0").find { |entry| !entry.start_with?("H ") }
-    unknown("index に、変更を隠すフラグか未解決の entry がある: #{show(marked[2..-1])}") if marked
+  def check_index(root, tree)
+    index = entries(git(root, "ls-files", "-s", "-z"), INDEX_RE) { |mode, id, stage, path| [path, stage == "0" ? [mode, id] : nil] }
+    path = (tree.keys | index.keys).find { |name| tree[name] != index[name] }
+    different("index が HEAD と違う: #{show(path)}") if path
   end
 
-  def check_status(root)
-    entry = git(root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=none").split("\0").first
-    different("未 commit の変更か、追跡していない file がある: #{show(entry[3..-1])}") if entry
+  # tree の directory を 1 つずつ開き、実際にある名前と突き合わせる。tree の名前で開くだけだと、大文字小文字を区別しない
+  # file system で、名前だけが違う file を同じものと読む。
+  def check_files(root, tree)
+    children = Hash.new { |all, dir| all[dir] = {} }
+    tree.each do |path, entry|
+      parts = path.split("/".b)
+      parts.each_index { |i| children[parts[0, i].join("/")][parts[i]] ||= i + 1 == parts.size ? entry : :directory }
+    end
+    children.each do |dir, expected|
+      actual = Dir.children(dir.empty? ? root : File.join(root, dir)).map(&:b)
+      expected.each do |name, entry|
+        path = dir.empty? ? name : "#{dir}/#{name}"
+        different("HEAD の file が無い: #{show(path)}") unless actual.include?(name)
+        different("HEAD と違う: #{show(path)}") unless same?(File.join(root, path), entry)
+      end
+      next unless dir == EXACT || dir.start_with?("#{EXACT}/")
+
+      extra = (actual - expected.keys).min
+      different("HEAD に無い file か directory がある: #{show("#{dir}/#{extra}")}") if extra
+    end
   end
 
-  # build は作業ツリーから manifest を探すので、git の無視する manifest も配る対象になりうる。status には出ない。
-  def check_manifests(root)
-    tracked = git(root, "ls-files", "-z", "--", "shared").split("\0")
-    extra = Assets.manifest_paths(root).map { |path| Assets.rel(root, path).b }.find { |path| !tracked.include?(path) }
-    different("git の無視する manifest がある: #{show(extra)}") if extra
+  def same?(full, entry)
+    stat = File.lstat(full)
+    return stat.directory? if entry == :directory
+
+    mode, id = entry
+    if FILE_MODES.include?(mode)
+      stat.file? && (stat.mode & 0o100 != 0) == (mode == "100755") && blob_id(File.binread(full), id.size) == id
+    elsif mode == LINK_MODE
+      stat.symlink? && blob_id(File.readlink(full).b, id.size) == id
+    else
+      unknown("submodule は照合できない")
+    end
   end
 
+  def blob_id(bytes, size)
+    DIGESTS.fetch(size).hexdigest("blob #{bytes.bytesize}\0".b + bytes)
+  end
+
+  def check_untracked(root)
+    path = git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0".b).first
+    different("追跡していない file がある: #{show(path)}") if path
+  end
+
+  # NUL 区切りの一覧を、path をキーにした表にする。1 つでも形が外れれば、判定できないとする。
+  def entries(out, pattern)
+    out.split("\0".b).map do |line|
+      match = pattern.match(line) or unknown("git の一覧を読めない")
+      yield(*match.captures)
+    end.to_h
+  end
+
+  # git が失敗したときと、stderr に何か出したときは、判定できないとする。git の一覧は、読めない directory を警告だけで
+  # 飛ばして exit 0 になることがあるため。
   def git(root, *args)
     env = ENV.keys.select { |key| key.start_with?("GIT_") && !KEPT_ENV.include?(key) }.map { |key| [key, nil] }.to_h
-    env.update("GIT_OPTIONAL_LOCKS" => "0", "LC_ALL" => "C")
+    env["LC_ALL"] = "C"
     out, err, status = Open3.capture3(env, *GIT, "-C", root, *args, stdin_data: "", binmode: true)
     return out if status.success? && err.empty?
 
@@ -89,12 +143,6 @@ module SourceState
     value = out.chomp
     unknown("commit の OID を読めない") unless OID_RE.match?(value)
     value
-  end
-
-  def real(path)
-    File.realpath(path)
-  rescue SystemCallError
-    unknown("配る元の directory を読めない")
   end
 
   # 1 行の表示に入れる値。制御文字と不正な byte を置き換え、長さを抑える。
@@ -116,7 +164,7 @@ if $PROGRAM_NAME == __FILE__
   Encoding.default_external = Encoding::UTF_8
   code, line =
     begin
-      ARGV.size == 1 ? SourceState.check(ARGV.first) : [SourceState::UNKNOWN, "引数は配る元の root 1 つ"]
+      ARGV.size == 2 ? SourceState.check(*ARGV) : [SourceState::UNKNOWN, "引数は script の checkout と配る元の 2 つ"]
     rescue StandardError => e
       [SourceState::UNKNOWN, "照合が止まった (#{e.class})"]
     end
