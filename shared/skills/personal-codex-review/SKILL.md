@@ -87,6 +87,9 @@ codex features list
   exit 0 以外 (top-level に解釈できない行、値が形に合わない、選ばれたプロバイダに引き継げない設定がある、`[otel]` が
   許可した形でない、script か preflight が配備されていない、file を読めない・regular file でない) は BLOCKED とし、推測した model で走らせず、`--ignore-user-config` を外して user config を
   読ませることもしない。
+- 対象の PR が指示の file (`AGENTS.md`、`AGENTS.override.md`、`.agents/`、`.codex/`) を変えるなら、対象の repository の指示を
+  読み込ませない指定が効く。`personal-codex-launch` が、固定した commit どうしで比べて決め、効き目を確かめる (#1096)。確かめられ
+  なければ BLOCKED とし、指定を外して起動しない。
 - current working directory が review 対象の git repository である。
 
 `codex exec review` subcommand は使いません。target selector (`--base` / `--commit` /
@@ -233,21 +236,24 @@ production review の process verdict mapping は
 読まないもの・出力契約の基本 (verdict と Finding summary の行、`file:line` と severity、絶対 path と link を書かない)・
 base mode の対象の取得の command を、script が brief の先頭に足します。brief の file には、review purpose と
 independence、task / acceptance criteria、重点観点 (と、commit mode / uncommitted の対象の読み方、2 回目以降の
-追加の情報) を書きます。雛形は `BRIEF-TEMPLATE.md`。script が無い環境で手で組むときは、一覧のすべてを brief に書きます。
+追加の情報) を書きます。雛形は `BRIEF-TEMPLATE.md`。script が無い環境で
+commit mode か uncommitted を手で組むときは、一覧のうち、その mode に当たるものをすべて brief に書きます。
 
 同じ PR の 2 回目以降の review (#673) では、caller が前の round の base と head を渡したときだけ、`launch` に
 `--prev-base-oid` と `--prev-head-oid` を足します (`LAUNCH.md` の手順 2)。前の round からの差分を中心に読んでよいかは script が git で決めます。`incremental` なら、
 前の round からの差分の取得の command と読み方を対象の節に書きます。`full` なら、PR 全体の取得の command と理由を書きます
 (条件の正本は agent-tools の `docs/codex-launch.md` の「2 回目以降の review」)。brief の file の「round <回数> の追加の情報」
-には、前の round の指摘と依頼元の対応を書きます。script が無い環境で手で組むときは、前の round からの差分を中心に読む節を
-書かず、PR 全体を読む対象にします (条件を確かめる手段が無いため)。
+には、前の round の指摘と依頼元の対応を書きます。
+
+対象の PR が指示の file を変えるときは、script が、対象の repository の指示を読み込ませずに起動し、規則は base の版を資料として
+読むことを対象の節に書きます (#1096)。変えた後の規則に沿って読ませたい点があれば、review の観点として brief の file に書きます。
 
 ## 5. 実行と完了判定
 
 起動と回収は、配備済みの `personal-codex-launch` (`launch` と `collect`) で行います (`LAUNCH.md` の先頭の節。#672)。
 script は下の契約 (flag の固定、model / effort / provider / otel の引き継ぎ、escape、完了の判定、待ち方、pane の後始末) を
 実装していて、`STARTED` / `BLOCKED` / `RUNNING` / `DONE` を JSON で返します。script が配備されていない環境だけ、下の
-とおり手で組みます (契約は同じ)。
+とおり手で組みます (契約は同じ)。base mode は、その環境でも手で組みません (下の flag の項目。#1096)。
 
 run 用の directory を `mktemp -d` で作り、`brief.md`、`result.md` (出力先)、`done.txt` (完了記録)、
 `run.zsh` を置きます。script の雛形、herdr 経由 / 直接起動 / 人手 hand-off の各手順、pane の後始末の
@@ -263,6 +269,10 @@ command は **この skill の directory にある `LAUNCH.md` を読んで、�
   `-p` は使わない (profile の他の key、例えば MCP server を、`--ignore-user-config` の起動へ持ち込まないため)。
   `--ephemeral` は付けない (review の session rollout を Codex 側に残し、利用量の集計に使う。#297)。安全境界は
   sandbox と approval policy と上の 3 種の flag で、rollout の有無は境界ではない。
+- 対象の PR が指示の file を変えるときだけ、`-c project_doc_max_bytes=0 -c skills.include_instructions=false` を足し、対象の
+  repository の指示を読み込ませない (#1096)。変えるかの判定と効き目の確認は script が行い、効くと確かめた `codex` だけを起動する。
+  script の無い環境ではどれもできないので、base mode の run script を手で組まず、`Status: BLOCKED` (`capability-preflight`) で返す。
+  変えた file の一覧だけを見て、変えていないと判断しない。
 - model / effort は、user の設定から再指定する。`--ignore-user-config` で user の model 設定も読まれなくなるので、
   model family / reasoning effort は skill で固定せず、user の `config.toml` の top-level を base に、Codex home の
   review 用 profile file `agent-tools-review.config.toml` (dotfiles か user が置く。#339) の top-level に同じ key が

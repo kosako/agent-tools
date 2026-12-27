@@ -16,6 +16,8 @@
 #   有無で判定しない句がある。相談 (CONSULT.md) と反証 (REFUTE.md) が、同じ節と自分の schema を指す。
 # - sweep の SKILL.md と RECORD.md に、起動の前に directory を記録して --run-root に渡す句と、再開で collect にかける句がある。
 # - docs/codex-launch.md の呼び方の表に、4 つの呼び出し側の行がある。script の kind の一覧は、文書に出てくる kind と一致する。
+# - PR が指示の file を変えるとき (#1096) に、起動してはいけない条件を、項目か文の全文で見る。効くと確かめられなければ指定を
+#   外して起動しないこと、script の無い環境では手で組まずに止めること。別の文で打ち消す変更は見ない (差分の review で見る)。
 # 引数で repo root を差し替えられる (変異での確認用)。
 set -eu
 
@@ -249,6 +251,36 @@ doc = "docs/codex-launch.md"
   check.call(doc, "## 各 skill からの呼び方", "#{caller} の行", :rows, "| #{caller}")
 end
 check.call("docs/codex-review-launch.md", "# Codex review の起動経路と sandbox", "script への参照", :sentences, "[codex-launch](codex-launch.md)")
+
+# 6. 指示の file を変える PR (#1096)。scripts/README.md の「文言を照合する test の基準」に従い、全文を比べる。
+[
+  [skill, "### Codex CLI", :items,
+   "- 対象の PR が指示の file (`AGENTS.md`、`AGENTS.override.md`、`.agents/`、`.codex/`) を変えるなら、対象の repository の指示を" \
+   " 読み込ませない指定が効く。`personal-codex-launch` が、固定した commit どうしで比べて決め、効き目を確かめる (#1096)。確かめられ" \
+   " なければ BLOCKED とし、指定を外して起動しない。"],
+  [skill, "## 5. 実行と完了判定", :items,
+   "- 対象の PR が指示の file を変えるときだけ、`-c project_doc_max_bytes=0 -c skills.include_instructions=false` を足し、対象の" \
+   " repository の指示を読み込ませない (#1096)。変えるかの判定と効き目の確認は script が行い、効くと確かめた `codex` だけを起動する。" \
+   " script の無い環境ではどれもできないので、base mode の run script を手で組まず、`Status: BLOCKED` (`capability-preflight`) で返す。" \
+   " 変えた file の一覧だけを見て、変えていないと判断しない。"],
+  [skill, "## 5. 実行と完了判定", :sentences, "base mode は、その環境でも手で組みません (下の flag の項目。#1096)。"],
+  [launch_md, head, :sentences,
+   "ただし、base mode は手で組まず、 `Status: BLOCKED` (`capability-preflight`) で返します。"],
+  [launch_md, head, :sentences,
+   "理由が `codex debug prompt-input` なら、対象の repository の指示を 読み込ませない指定が効くと確かめられていません。" \
+   "手で組んで起動せず、人に返します。"],
+  [launch_md, head, :sentences,
+   "`codex_started` が false なら、読み込ませない 指定が効くと確かめた `codex` と同じ版だと確かめられなかったので、Codex を起動していません。" \
+   "`launch` からやり直します。この key が 無いときは、`exit_code` だけを見て未起動と判断しません。"],
+  [tpl, "## script が足すもの (brief には書かない)", :sentences,
+   "script が配備されていない環境で手で組めるのは、commit mode と uncommitted だけです。base mode は、手で組まずに止めます (`LAUNCH.md`)。"],
+].each do |rel, heading, kind, text|
+  body = section.call(rel, heading) or next
+  # 文は、期待の文の数だけ続けて比べる。
+  units = kind == :sentences ? MU.sentence_runs(body, text[/\A[^。]+。/], text.count("。")) : MU.public_send(kind, body)
+  found = units.count { |unit| MU.squash(unit) == MU.squash(text) }
+  errors << "#{rel} の「#{heading}」に、指示の file を変える PR の条件の#{KIND_NAMES.fetch(kind)}がちょうど 1 つ無い: #{text[0, 40]}…" unless found == 1
+end
 
 unless errors.empty?
   warn errors.map { |e| "FAIL: #{e}" }.join("\n")

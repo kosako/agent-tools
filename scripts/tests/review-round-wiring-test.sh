@@ -7,8 +7,7 @@
 # - personal-codex-review の LAUNCH.md の起動の手順に、前の round の head を --prev-head-oid で渡す文と、その値 (前の round の
 #   結果の Target の head)、渡さないとき、範囲を script が決めること (条件の正本の場所) の文がある。STARTED の扱いに、
 #   review_scope と scope_reason を caller に返す文がある。
-# - SKILL.md の §4 に、2 回目以降の brief の段落 (incremental と full、条件の正本、雛形の節に書くもの) と、script が無いときは
-#   前の round からの差分を中心に読む節を書かない文がある。
+# - SKILL.md の §4 に、2 回目以降の brief の段落 (incremental と full、条件の正本、雛形の節に書くもの) がある。
 # - BRIEF-TEMPLATE.md の雛形の round の節が、前の round の結果と対応の項目だけで、差分の取得と読み方を持たない (script が書く)。
 #   雛形の外の注に、--prev-head-oid を渡すことと、読み方は script が書くことがある。policy の読み方は、索引の読む節だけを
 #   節ごとに読む形。
@@ -80,8 +79,6 @@ w = "#{skill} の「## 4. brief」"
 terms.call("#{w} の 2 回目以降の段落", one.call(w, b4, :paragraphs, "`--prev-head-oid`"),
            ["2 回目以降の review", "`--prev-base-oid`", "前の round の base と head", "`incremental`", "`full`", "`docs/codex-launch.md`", "「round <回数> の追加の情報」",
             "前の round の指摘と依頼元の対応"])
-terms.call("#{w} の script が無いときの文", one.call(w, b4, :sentences, "前の round からの差分を中心に読む節を"),
-           ["script が無い環境", "書かず", "PR 全体を読む対象"])
 
 # 3. BRIEF-TEMPLATE.md
 tpl = "#{review}/BRIEF-TEMPLATE.md"

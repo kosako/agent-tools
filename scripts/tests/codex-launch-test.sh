@@ -60,18 +60,44 @@ RB
 File.write(File.join(fakebin, "codex"), <<~'RB')
   #!/usr/bin/env ruby
   require "json"
-  File.open(ENV.fetch("FAKE_CODEX_LOG"), "a") { |f| f.puts JSON.generate("argv" => ARGV, "cwd" => Dir.pwd) }
+  File.open(ENV.fetch("FAKE_CODEX_LOG"), "a") { |f| f.puts JSON.generate("argv" => ARGV, "cwd" => Dir.pwd, "home" => ENV["CODEX_HOME"], "HOME" => ENV["HOME"]) }
   fail_on = ENV.fetch("FAKE_CODEX_FAIL", "")
+  mode = ENV["CODEX_HOME"].to_s.include?("/codex-probe-") ? ENV.fetch("FAKE_CODEX_PROBE", "") : ""
   case ARGV
   when ["--version"]
     exit 1 if fail_on == "version"
-    puts "codex-cli 0.0.0-fake"
+    exit 1 if mode == "no version"
+    puts ENV.fetch("FAKE_CODEX_VERSION", "codex-cli 0.0.0-fake")
+    puts "x" if mode == "a version of two lines"
+    exit 1 if mode == "a version that fails" || fail_on == "version after the output"
   when ["exec", "--help"]
     exit 1 if fail_on == "help"
     print File.read(ENV.fetch("FAKE_CODEX_HELP"))
   when ["features", "list"]
     exit 1 if fail_on == "features"
     print File.read(ENV.fetch("FAKE_CODEX_FEATURES"))
+  when ->(argv) { argv[-3, 2] == %w[debug prompt-input] }
+    # 指定が効くことの確認 (#1096)。本物 (0.177.4) と同じく、指定に従って、Codex home と directory の指示、skill の名前、
+    # 渡した文を JSON の配列で出す。FAKE_CODEX_PROBE で、指定の一部が効かない codex にする。
+    off = ARGV.include?("project_doc_max_bytes=0")
+    exit 1 if mode == "fails" || (mode == "off fails" && off)
+    work = ARGV[ARGV.index("-C") + 1]
+    seen = mode == "no home" ? [] : [File.read(File.join(ENV.fetch("CODEX_HOME"), "AGENTS.md"))]
+    # `.git` のある directory から cwd まで、1 つの directory につき 1 つだけ読む。
+    from = [work, File.dirname(work)].find { |dir| File.exist?(File.join(dir, ".git")) } || work
+    [from, work].uniq.each do |dir|
+      name = %w[AGENTS.override.md AGENTS.md].find { |file| File.file?(File.join(dir, file)) } or next
+      which = name == "AGENTS.md" ? "document" : "override"
+      seen << File.read(File.join(dir, name)) unless (off && mode != "keeps the #{which}") || mode == "never the #{which}"
+    end
+    listed = !ARGV.include?("skills.include_instructions=false")
+    %w[agents codex].each do |dir|
+      next if mode == "never the .#{dir} skills" || !(listed || mode == "keeps the .#{dir} skills")
+      seen.concat(Dir.children(File.join(work, ".#{dir}/skills")))
+    end
+    seen << ARGV.last unless mode == "no text"
+    print(mode == "not JSON" ? seen.join("\n") : JSON.generate(mode == "an object" ? { "input" => seen } : [{ "content" => seen }]))
+    exit 1 if mode == "prints and fails"
   else
     # run.zsh からの本番の形の起動。stdin (brief) を読み、-o の file に決めた本文を書く。
     brief = $stdin.read
@@ -410,6 +436,219 @@ check "target blocks leave no run dir", (run_dirs - before).size == 2
 o, _e, s, = run_cli(launch_args(extra: target.call(base_ref: "base")), env: { "GIT_DIR" => File.join(tmp, "elsewhere") })
 check "an inherited GIT_DIR does not redirect the checks", s == 0
 
+# ---- launch: 指示の file を変える PR (#1096)。固定した commit どうしで比べ、変えるなら、対象の repository の指示を読み込ませない。
+IR = File.join(TMP, "instruction repo")
+FileUtils.mkdir_p(IR)
+ig = lambda do |*args, stdin: "", env: {}|
+  out, err, st = Open3.capture3(env, "git", "-C", IR, *args, stdin_data: stdin)
+  raise "git #{args.first}: #{err}" unless st.success?
+
+  out.strip
+end
+ig.call("init", "-q")
+# 作業ツリーに置けない名前 (大文字小文字だけの違いなど) も比べるので、tree を直接作る。entries は 場所 => 中身 か [mode, 中身]。
+serial = 0
+tree_commit = lambda do |entries, parents = []|
+  index = File.join(TMP, "instruction-index")
+  FileUtils.rm_f(index)
+  info = entries.map do |name, value|
+    mode, text = value.is_a?(Array) ? value : ["100644", value]
+    oid = mode == "160000" ? "1" * 40 : ig.call("hash-object", "-w", "--stdin", stdin: text)
+    "#{mode} #{oid}\t#{name}\0".b
+  end.join
+  ig.call("update-index", "-z", "--index-info", stdin: info, env: { "GIT_INDEX_FILE" => index }) unless info.empty?
+  tree = ig.call("write-tree", env: { "GIT_INDEX_FILE" => index })
+  # message を毎回変える。同じ秒に作った同じ中身の commit が、同じ OID にならないようにする。
+  ig.call("commit-tree", tree, *parents.flat_map { |oid| ["-p", oid] }, stdin: "commit #{serial += 1}")
+end
+compare = lambda do |base, head|
+  given = { base: base, head: head }
+  CL.compare_instructions(IR, given, ->(reason) { raise CL::Blocked.new("target-identity", reason) })
+  given.values_at(:repo_instructions, :instruction_docs)
+end
+rules = { "AGENTS.md" => "rules\n", "a.txt" => "one\n" }
+{
+  "another file changes" => [rules, rules.merge("a.txt" => "two\n"), "loaded"],
+  "no instruction file on either side" => [{ "a.txt" => "one\n" }, { "a.txt" => "two\n" }, "loaded", []],
+  "AGENTS.md changes" => [rules, rules.merge("AGENTS.md" => "other\n"), "off"],
+  "AGENTS.md is added" => [{ "a.txt" => "one\n" }, rules, "off", []],
+  "AGENTS.md is deleted" => [rules, { "a.txt" => "one\n" }, "off"],
+  "AGENTS.md changes its mode" => [rules, rules.merge("AGENTS.md" => ["100755", "rules\n"]), "off"],
+  "AGENTS.md moves with the same content" => [rules, { "sub/AGENTS.md" => "rules\n", "a.txt" => "one\n" }, "off"],
+  "AGENTS.override.md is added" => [rules, rules.merge("AGENTS.override.md" => "x\n"), "off"],
+  "a nested AGENTS.md changes" => [rules.merge("s/t/AGENTS.md" => "x\n"), rules.merge("s/t/AGENTS.md" => "y\n"), "off"],
+  "a nested AGENTS.md under a name with a tab and a newline" => [rules, rules.merge("s\tt\nu/AGENTS.md" => "y\n"), "off"],
+  "a skill is added" => [rules, rules.merge(".agents/skills/x/SKILL.md" => "x\n"), "off"],
+  "a Codex setting is added" => [rules, rules.merge(".codex/config.toml" => "x\n"), "off"],
+  "another case of the name" => [{ "a.txt" => "one\n" }, { "Agents.MD" => "x\n" }, "off", []],
+  "another case of the directory" => [rules, rules.merge(".Agents/x" => "x\n"), "off"],
+  "a compatible character in the name" => [{ "a.txt" => "one\n" }, { "AGENT\u017F.md" => "x\n" }, "off", []],
+  "a full-width letter in the name" => [{ "a.txt" => "one\n" }, { "\uFF21GENTS.md" => "x\n" }, "off", []],
+  "an invisible character in the directory" => [rules, rules.merge(".co\u200Ddex/x" => "x\n"), "off"],
+  "a name that is not UTF-8" => [rules, rules.merge("\xFF.md".b => "x\n", "\xFF/AGENTS.md".b => "x\n"), "off"],
+  "only a name that is not UTF-8" => [rules, rules.merge("\xFF.md".b => "x\n"), "loaded"],
+  "both sides have instructions that do not change" => [rules.merge(".agents/skills/x/SKILL.md" => "x\n"), rules.merge(".agents/skills/x/SKILL.md" => "x\n", "b" => "b\n"), "loaded"],
+  "an unchanged symbolic link" => [{ "AGENTS.md" => ["120000", "a.txt"], "a.txt" => "one\n" }, { "AGENTS.md" => ["120000", "a.txt"], "a.txt" => "two\n" }, "off", []],
+  "an unchanged submodule" => [rules.merge(".agents" => ["160000", ""]), rules.merge(".agents" => ["160000", ""], "b" => "b\n"), "off"],
+  "a nested .codex directory" => [rules, rules.merge("sub/.codex/x" => "x\n"), "loaded"],
+  "a directory named AGENTS.md" => [rules, rules.merge("sub/AGENTS.md/x" => "x\n"), "loaded"],
+  "names that only look alike" => [rules, rules.merge("AGENTS.md.txt" => "x\n", "MY-AGENTS.md" => "x\n", ".agents2/x" => "x\n", "CLAUDE.md" => "x\n"), "loaded"],
+}.each do |label, (one, two, want, docs)|
+  one_oid = tree_commit.call(one)
+  got = compare.call(one_oid, tree_commit.call(two, [one_oid]))
+  check "instructions (#{label}): #{want}", got == [want, docs || ["AGENTS.md"]]
+end
+fork_oid = tree_commit.call(rules)
+tip = tree_commit.call(rules.merge("AGENTS.md" => "newer\n", "AGENTS.override.md" => "x\n"), [fork_oid])
+check "a change of the instructions on the base branch alone is not the PR's", compare.call(tip, tree_commit.call(rules.merge("b" => "b\n"), [fork_oid])) == ["loaded", %w[AGENTS.override.md AGENTS.md]]
+check "the documents come from the base commit", compare.call(tip, tree_commit.call({ "a.txt" => "one\n" }, [fork_oid])) == ["off", %w[AGENTS.override.md AGENTS.md]]
+check "histories without a common ancestor count as a change", compare.call(fork_oid, tree_commit.call(rules)) == ["off", ["AGENTS.md"]]
+left, right_side = %w[l r].map { |name| tree_commit.call(rules.merge(name => "x\n"), [fork_oid]) }
+crossed = [[left, right_side], [right_side, left]].map { |parents| tree_commit.call(rules.merge("l" => "x\n", "r" => "x\n"), parents) }
+check "two merge bases count as a change", ig.call("merge-base", "--all", *crossed).lines.size == 2 && compare.call(*crossed) == ["off", ["AGENTS.md"]]
+
+# base の版の規則の file を、brief に command で示せるものと、示せないものに分ける。
+{
+  "the override comes first" => [rules.merge("AGENTS.override.md" => "x\n"), %w[AGENTS.override.md AGENTS.md], 0],
+  "another case of the name" => [{ "Agents.MD" => "x\n", "agents.md" => "y\n" }, %w[Agents.MD agents.md], 0],
+  "a nested document" => [{ "sub/AGENTS.md" => "x\n", ".agents/AGENTS.md" => "x\n" }, [], 0],
+  "a special spelling" => [rules.merge("AGENT\u017F.md" => "x\n"), ["AGENTS.md"], 1],
+  "a symbolic link" => [{ "AGENTS.md" => ["120000", "a.txt"], "a.txt" => "one\n" }, [], 1],
+}.each do |label, (entries, shown, unread)|
+  given = { base: tree_commit.call(entries), head: fork_oid }
+  CL.compare_instructions(IR, given, ->(reason) { raise reason })
+  check "the documents of the base commit (#{label})", given.values_at(:instruction_docs, :unread_docs) == [shown, unread]
+end
+
+# 作業ツリーのある repository で、launch の全体を通す。
+IB = tree_commit.call(rules)
+IH = tree_commit.call(rules.merge("AGENTS.md" => "CHANGED-RULES\n"), [IB])
+IP = tree_commit.call(rules.merge("a.txt" => "two\n"), [IB])
+ig.call("reset", "-q", "--hard", IH)
+instr_args = ->(head, **opts) { launch_args(repo: IR, extra: ["--base-oid", IB, "--head-oid", head], **opts) }
+off_flags = %w[-c project_doc_max_bytes=0 -c skills.include_instructions=false]
+before = run_dirs
+o, e, s, _herdr, codex, = run_cli(instr_args.call(IH), env: { "CODEX_HOME" => "/nonexistent-user-home" })
+j = one_json(o)
+check "a PR that changes the instructions starts with them off", s == 0 && e.empty? && j["status"] == "STARTED" && j["repo_instructions"] == "off"
+check "the reason is one line in the notes", j["notes"].size == 1 && j["notes"][0].include?("対象の repository の指示を読み込ませない")
+check "the check leaves nothing next to the run dir", (run_dirs - before) == [File.basename(j["run_dir"])]
+probes = codex.select { |c| c["argv"].include?("prompt-input") }
+inside = File.realpath(RUN_ROOT) + "/codex-probe-"
+checked = codex.select { |c| c["home"].to_s.start_with?(inside) }
+check "the effect is checked with a control and with the setting", probes.size == 2 &&
+  probes[0]["argv"].each_cons(2).include?(%w[-c project_doc_max_bytes=32768]) && (off_flags - probes[1]["argv"]).empty?
+check "the check never runs in the target repository or the user's Codex home",
+      (probes - checked).empty? && probes.all? { |c| c["argv"][0] == "-C" && c["argv"][1] == c["cwd"] } &&
+      checked.size == 3 && checked.all? { |c| c["cwd"].start_with?(inside) && c["HOME"] == ENV["HOME"] }
+# run.zsh を走らせる shell の PATH では、別の codex が先に見つかる。
+other_bin = File.join(TMP, "other-bin")
+FileUtils.mkdir_p(other_bin)
+File.write(File.join(other_bin, "codex"), "#!/bin/sh\necho called >> #{CL.shell_literal(File.join(TMP, 'other-codex-called'))}\necho codex-cli 0.0.0-fake\n")
+File.chmod(0o755, File.join(other_bin, "codex"))
+other_env = exec_env.merge("PATH" => "#{other_bin}:#{exec_env.fetch('PATH')}")
+o2, _e2, s2 = Open3.capture3(other_env, "zsh", "-f", File.join(j["run_dir"], "run.zsh"), chdir: tmp)
+check "the checked codex runs, whatever the PATH of the pane is", !File.exist?(File.join(TMP, "other-codex-called"))
+call = JSON.parse(File.readlines(File.join(state, "exec.log")).last)
+check "codex exec gets the setting next to the fixed flags", s2.success? && o2.include?("exit=0") &&
+  call["argv"][0, 16] == ["exec", "--ignore-user-config", "--ignore-rules", "-s", "read-only", "-c", "approval_policy=never",
+                          "--disable", "apps", "--disable", "computer_use", "--disable", "browser_use"] + off_flags[0, 3] &&
+  call["argv"][16] == off_flags[3] && call["cwd"] == File.realpath(IR)
+brief = File.read(File.join(j["run_dir"], "brief.md"))
+check "the brief points at the rules of the base commit", brief.include?("git show #{IB}:AGENTS.md\n") && !brief.include?("#{IH}:AGENTS.md") && brief.include?("review の対象の data です")
+# codex の場所は、PATH の絶対 path の directory から、実行できる file を探す。symlink の先にしない (shim は呼ばれた名前で分ける)。
+places = File.join(TMP, "places")
+%w[relative closed directory/codex shim].each { |dir| FileUtils.mkdir_p(File.join(places, dir)) }
+%w[relative/codex closed/codex shim/manager].each { |file| File.write(File.join(places, file), "#!/bin/sh\n") }
+File.chmod(0o755, File.join(places, "relative/codex"), File.join(places, "shim/manager"))
+File.symlink("manager", File.join(places, "shim/codex"))
+path = ENV.fetch("PATH")
+begin
+  ENV["PATH"] = ["relative", *%w[closed directory shim].map { |dir| File.join(places, dir) }, fakebin].join(":")
+  found = Dir.chdir(places) { [CL.executable("codex"), CL.executable("no-such-command")] }
+ensure
+  ENV["PATH"] = path
+end
+check "the codex is the first executable file in an absolute directory of the PATH", found == [File.join(places, "shim/codex"), nil]
+# 起動の前に版が変わっているか、版を読めなければ、codex exec を起動しない。回収では、起動していないことが分かる。
+{ "another version" => { "FAKE_CODEX_VERSION" => "codex-cli 0.0.1-fake" }, "a version that fails" => { "FAKE_CODEX_FAIL" => "version after the output" } }.each do |label, env|
+  calls = File.readlines(File.join(state, "exec.log")).size
+  o3, _e3, s3 = Open3.capture3(other_env.merge(env), "zsh", "-f", File.join(j["run_dir"], "run.zsh"), chdir: tmp)
+  later = File.readlines(File.join(state, "exec.log")).drop(calls).map { |line| JSON.parse(line)["argv"] }
+  line = "#{j['sentinel']} exit=91 not-started\n"
+  check "the codex never starts (#{label})", s3.exitstatus == 91 && later == [["--version"]] && o3.include?("同じ版だと確かめられない") && o3.end_with?(line) &&
+    File.read(File.join(j["run_dir"], "done.txt")) == line
+  o4, _e4, s4, = run_cli(["collect", "--run-dir", j["run_dir"]])
+  check "the collection says that the codex never started (#{label})",
+        s4 == 1 && one_json(o4).values_at("blocked_at", "exit_code", "codex_started") == ["executor-exit", 91, false]
+end
+check "the brief and the output do not carry the changed rules", !brief.include?("CHANGED-RULES") && !o.include?("CHANGED-RULES")
+o, _e, s, = run_cli(instr_args.call(IH), map: {})
+check "a launch-path block also says that the instructions are off", s == 1 && one_json(o)["blocked_at"] == "launch-path" && one_json(o)["repo_instructions"] == "off" &&
+  File.read(one_json(o)["script"]).include?("-c project_doc_max_bytes=0 -c skills.include_instructions=false \\\n")
+ND = tree_commit.call({ "a.txt" => "one\n" })
+NH = tree_commit.call(rules, [ND])
+ig.call("reset", "-q", "--hard", NH)
+o, _e, s, = run_cli(launch_args(repo: IR, extra: ["--base-oid", ND, "--head-oid", NH]))
+brief = File.read(File.join(one_json(o)["run_dir"], "brief.md"))
+check "the brief says when the base commit has no rules", s == 0 && brief.include?("base の版の root に、`AGENTS.md` はありません") && !brief.include?(":AGENTS.md")
+# command で示せない規則の file が base の版にあれば、そのことを書く。
+LB = tree_commit.call({ "AGENTS.md" => ["120000", "a.txt"], "a.txt" => "one\n" })
+LH = tree_commit.call(rules, [LB])
+ig.call("reset", "-q", "--hard", LH)
+o, _e, s, = run_cli(launch_args(repo: IR, extra: ["--base-oid", LB, "--head-oid", LH]))
+brief = File.read(File.join(one_json(o)["run_dir"], "brief.md"))
+check "the brief says when a rule of the base commit cannot be shown", s == 0 && brief.include?("規則の file が 1 個あり") &&
+  brief.include?("`git ls-tree #{LB}`") && !brief.include?("`AGENTS.md` はありません") && !brief.include?(":AGENTS.md")
+# 前の round から指示の file が変わっていなくても、PR 全体で変えていれば読み込ませない。
+ig.call("reset", "-q", "--hard", IH)
+again = tree_commit.call(rules.merge("AGENTS.md" => "CHANGED-RULES\n", "a.txt" => (1..9).map { |i| "#{i}\n" }.join), [IH])
+ig.call("reset", "-q", "--hard", again)
+o, _e, s, = run_cli(launch_args(repo: IR, extra: ["--base-oid", IB, "--head-oid", again, "--prev-base-oid", IB, "--prev-head-oid", IH]))
+check "a later round looks at the whole PR", s == 0 && one_json(o)["repo_instructions"] == "off" && one_json(o).key?("review_scope")
+
+# 変えない PR では、指定も文も足さず、確認もしない。
+ig.call("reset", "-q", "--hard", IP)
+o, _e, s, _herdr, codex, = run_cli(instr_args.call(IP), env: { "FAKE_CODEX_PROBE" => "fails" })
+j = one_json(o)
+check "a PR that keeps the instructions loads them as before", s == 0 && j["repo_instructions"] == "loaded" && j["notes"].empty? && codex.none? { |c| c["argv"].include?("prompt-input") }
+check "nothing about the instructions is added to run.zsh and the brief",
+      !File.read(File.join(j["run_dir"], "run.zsh")).match?(/project_doc|skills\.include/) && !File.read(File.join(j["run_dir"], "brief.md")).match?(/AGENTS\.md|指示の file/)
+{ "review without the OIDs" => launch_args(repo: IR), "text" => launch_args(kind: "text", repo: IR) }.each do |label, args|
+  o, _e, s, = run_cli(args)
+  check "no comparison for a launch without a fixed target (#{label})", s == 0 && !one_json(o).key?("repo_instructions")
+end
+
+# 指定が効くと確かめられなければ起動しない。
+ig.call("reset", "-q", "--hard", IH)
+before = run_dirs
+["fails", "prints and fails", "off fails", "keeps the document", "keeps the override", "keeps the .agents skills", "keeps the .codex skills",
+ "never the document", "never the override", "never the .agents skills", "never the .codex skills", "no version", "a version of two lines", "a version that fails", "no home", "no text", "not JSON", "an object"].each do |mode|
+  o, e, s, herdr, = run_cli(instr_args.call(IH), env: { "FAKE_CODEX_PROBE" => mode })
+  j = one_json(o)
+  check "an unconfirmed setting (#{mode}) is a capability block without a pane",
+        s == 1 && e.empty? && j["blocked_at"] == "capability-preflight" && j["reason"].include?(mode.include?("version") ? "codex --version" : "prompt-input") && herdr.empty?
+end
+check "an unconfirmed setting leaves nothing in the run root", run_dirs == before
+
+# 指示の file を比べる git が失敗したら、対象の確認として止める。
+failgit = File.join(TMP, "failgit")
+FileUtils.mkdir_p(failgit)
+File.write(File.join(failgit, "git"), <<~SH)
+  #!/bin/sh
+  case "$3 $FAIL_GIT" in
+    "merge-base merge-base") exit 128 ;;
+    "merge-base partial") echo #{IB}; exit 1 ;;
+    "ls-tree ls-tree") #{CL.shell_literal(real_git.strip)} "$@"; exit 128 ;;
+  esac
+  exec #{CL.shell_literal(real_git.strip)} "$@"
+SH
+File.chmod(0o755, File.join(failgit, "git"))
+%w[merge-base partial ls-tree].each do |mode|
+  o, e, s, herdr, codex, = run_cli(instr_args.call(IH), env: { "PATH" => "#{failgit}:#{FAKEBIN}:#{ENV.fetch('PATH')}", "FAIL_GIT" => mode })
+  check "a failing git (#{mode}) is a target block", s == 1 && e.empty? && one_json(o)["blocked_at"] == "target-identity" && herdr.empty? && codex.none? { |c| c["argv"].include?("prompt-input") }
+end
+
 # ---- launch: 2 回目以降の review の範囲 (#673)。前の round の head を渡すと、前の round からの差分を中心に読んでよいかを
 # git で決める。満たさないときも止めず、PR 全体を読む対象の節にする。
 SR = File.join(TMP, "scope repo")
@@ -671,6 +910,10 @@ check "a blocked collect keeps the pane", herdr.none? { |a| %w[read close].inclu
 finish.call(j, exit_code: 1)
 o, _e, s, herdr, = run_cli(["collect", "--run-dir", j["run_dir"]], map: collect_map.call)
 check "a non-zero codex exit", s == 1 && one_json(o)["blocked_at"] == "executor-exit" && one_json(o)["exit_code"] == 1 && herdr.empty?
+# codex 自身が 91 で終わった run は、起動していない run と区別する。
+finish.call(j, exit_code: 91)
+o, _e, s, = run_cli(["collect", "--run-dir", j["run_dir"]])
+check "a codex that ends with 91 did start", s == 1 && one_json(o)["exit_code"] == 91 && !one_json(o).key?("codex_started")
 finish.call(j, nonce: "0" * 16)
 o, _e, s, = run_cli(["collect", "--run-dir", j["run_dir"]], map: collect_map.call)
 check "done.txt from another nonce", s == 1 && one_json(o)["blocked_at"] == "executor-exit"

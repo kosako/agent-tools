@@ -81,6 +81,10 @@ read-only の sandbox は MCP の tool の呼び出しを止めないため、sa
 外部へ書き込める経路が残るからです。`-p` は使いません (profile の他の key、例えば MCP server を持ち込まないため)。
 capability preflight は `codex exec --help` の flag に加えて `codex features list` の 3 行を確かめ、無ければ起動しません。
 
+対象の PR が `AGENTS.md` や `.agents/` などの指示の file を変えるときは、対象の repository の指示を読み込ませずに起動します
+(#1096)。規則は base の版を資料として読ませます。変えない PR では、今までどおり読み込みます。条件と確かめ方の正本は
+[codex-launch.md](codex-launch.md) の「指示の file を変える PR」です。
+
 ## model の選択
 
 model family / reasoning effort は skill で固定せず、user の Codex の設定を再指定します (`--ignore-user-config` で
