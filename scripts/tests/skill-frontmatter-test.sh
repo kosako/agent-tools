@@ -351,7 +351,7 @@ feature = "unsupported Claude Code skill feature: dynamic shell command"
 command = dynamic_commands.first
 guarded = {
   "start" => "--- \nname: personal-frontmatter\ndescription: Public fixture\n---\n#{command}",
-  "end" => "---\nname: personal-frontmatter\ndescription: a ---\n#{command}\n---\n#{body}",
+  "end" => "---\nname: personal-frontmatter\ndescription: |\n  a ---\n  #{command}---\n#{body}",
   "value" => "---\nname: personal-frontmatter\ndescription: |\n  x\n  #{command}---\n#{body}",
 }
 old_split = Module.new do
@@ -378,7 +378,7 @@ guarded.each do |label, content|
 
   shape = errors_with.call(content, no_feature_check)
   abort "FAIL: #{label}: the shape check alone must reject: #{shape.inspect}" unless shape.any? { |e| e.include?(START) || e.include?(FINISH) }
-  neither = errors_with.call(content, old_split, no_feature_check).reject { |e| e.include?("YAML error") }
+  neither = errors_with.call(content, old_split, no_feature_check)
   abort "FAIL: #{label}: the control must reach neither check: #{neither.inspect}" unless neither.empty?
 end
 # 両方に当たるときは、両方の問題を出す。

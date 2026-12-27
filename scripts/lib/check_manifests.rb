@@ -879,8 +879,8 @@ module CheckManifests
       close = rest.index("---")
       return [nil, "frontmatter is missing its closing --- marker"] if close.nil?
       unless (close.zero? || rest[close - 1] == "\n") && rest[(close + 3)..-1].match?(/\A\r?\n/)
-        return [nil, "frontmatter must end at the first --- after its opening, alone on a line " \
-                     "(no indentation, trailing text, or --- inside a value or comment)"]
+        return [nil, "frontmatter must end at the first --- after its opening, alone on a line that ends with a " \
+                     "line break (no indentation, trailing text, or --- inside a value or comment)"]
       end
       [rest[0...close], nil]
     end
