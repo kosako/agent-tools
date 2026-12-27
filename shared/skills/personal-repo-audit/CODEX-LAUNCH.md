@@ -74,6 +74,9 @@ script で起動した run の file の名前は、手で組むときと 2 つ�
   - `--ignore-rules`: user / project の execpolicy の `.rules` を読まない。
   - `--disable apps` / `--disable computer_use` / `--disable browser_use`: account 側の connector と
     sandbox の外へ届く tool を外す。
+- 監査する commit の `AGENTS.md` と skill の一覧は、Codex が指示として読み込みます。監査は default branch を対象にする前提で、
+  review のような、PR が変えた指示の file の扱い (#1096) はしません。merge していない branch を監査するときは、指示の file の
+  差分を先に見ます。
 - model と effort は呼び出し側が明示します。`--ignore-user-config` で user の model 設定も読まれ
   なくなるので、`-c model="<model>"` と `-c model_reasoning_effort="<effort>"` を渡します (どちらも
   省けば Codex の既定)。値は `\A[A-Za-z0-9._-]+\z` に合うものだけを受け付け、run script の先頭で

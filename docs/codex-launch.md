@@ -61,6 +61,8 @@ personal-codex-launch launch --kind <review|text|json> --repo <repo root> --brie
    - 作業ツリーが clean (untracked の file も無い)。
    - 前の round の OID の組を渡したら、前の round からの差分を中心に読んでよいかを決める (下の「2 回目以降の review」)。
      満たさなくても止めない。
+   - PR が指示の file を変えるかを決める (下の「指示の file を変える PR」)。変えるなら、対象の repository の指示を読み込ませない
+     指定が効くことを確かめる。確かめられなければ `BLOCKED` (`capability-preflight`)。
 4. **run dir を作る**。`--run-root` の下に、mode 700 の新しい directory を作り、次を置きます。
    - `brief.md`: 下の「起動の制約」の節を先頭に置き、その後ろに `--brief` の本文をそのまま続けたもの。`review` で OID を
      渡したときは、OID から組んだ「対象」の節 (`git diff <base>...<head>` と `git log --oneline <base>..<head>`。周辺の code は
@@ -82,14 +84,15 @@ personal-codex-launch launch --kind <review|text|json> --repo <repo root> --brie
 
 | 状態 | stdout | exit |
 | --- | --- | --- |
-| 起動できた | `{"status":"STARTED","kind":…,"run_dir":…,"nonce":…,"sentinel":…,"pane_id":…,"pane_label":…,"script":…,"result":…,"model_sources":{…},"notes":[…]}` (前の round の OID の組を渡したときは `review_scope` と、`full` のときの `scope_reason` も) | 0 |
-| 止まった | `{"status":"BLOCKED","blocked_at":"capability-preflight\|target-identity\|launch-path","reason":…}` (あれば `run_dir`・`script`・`pane_id`・`notes`・`expected`・`actual`。`launch-path` では、前の round の OID の組を渡したときの `review_scope` と `scope_reason` も) | 1 |
+| 起動できた | `{"status":"STARTED","kind":…,"run_dir":…,"nonce":…,"sentinel":…,"pane_id":…,"pane_label":…,"script":…,"result":…,"model_sources":{…},"notes":[…]}` (`review` で OID を渡したときは `repo_instructions` も。前の round の OID の組を渡したときは `review_scope` と、`full` のときの `scope_reason` も) | 0 |
+| 止まった | `{"status":"BLOCKED","blocked_at":"capability-preflight\|target-identity\|launch-path","reason":…}` (あれば `run_dir`・`script`・`pane_id`・`notes`・`expected`・`actual`。`launch-path` では、`repo_instructions`・`review_scope`・`scope_reason` も、起動できたときと同じ条件で) | 1 |
 | usage・入力の誤り・想定外の例外 | 無し (stderr に 1 行) | 2 |
 
 `model_sources` は、model と effort の出所 (`user config` / `review profile` / `--effort` を渡したときの `caller`) で、値は
 載せません。`notes` には、右への分割に倒した理由のほか、model の選択が認証の command を引き継がなかったとき (`provider_ignored`) の
 説明が、command の名前だけで入ります (`aws.profile を使い、認証の command (<名前>) は引き継がない`)。呼び出し側は、これを
-結果の `Model selection` の行に添えます (`LAUNCH.md`)。`launch-path` で止まったときの出力にも、同じ `notes` が付きます。
+結果の `Model selection` の行に添えます (`LAUNCH.md`)。対象の repository の指示を読み込ませなかったときも、その理由が 1 行
+入ります。`launch-path` で止まったときの出力にも、同じ `notes` が付きます。
 
 ### 2 回目以降の review (`--prev-head-oid`)
 
@@ -126,6 +129,40 @@ round (`incremental`) にします。
 軽くした round でも、対象の節の base と head の OID は今の値です。結果の `Target:` の行 (依頼元が書く) と、merge の前の照合
 (`personal-merge-preflight`) が読む約束は変わりません。
 
+### 指示の file を変える PR (`repo_instructions`)
+
+Codex は、作業 directory の root にある `AGENTS.md` と、`.agents/` と `.codex/` の下の skill の一覧を、指示として読み込みます。
+review の対象の PR が変えた指示の file は、reviewer の指示にせず、review の対象として読ませます (#1096)。`review` で
+`--base-oid` と `--head-oid` を渡したとき、script は対象の確認 (手順 3) の後で、次のとおりに決めます。
+
+| 出力の `repo_instructions` | 条件 | 起動 |
+| --- | --- | --- |
+| `loaded` | base との merge-base が 1 つに決まり、その版と head の版で、指示の file の場所・mode・OID の一覧が同じ。どれも通常の file | 今までどおり。`run.zsh` にも brief にも、何も足さない |
+| `off` | それ以外。一覧が違う、merge-base が 1 つに決まらない、symlink か submodule が含まれる | 対象の repository の指示を読み込ませない |
+
+- 指示の file とは、名前が `AGENTS.md` か `AGENTS.override.md` の file (深さを問わない) と、root の `.agents` と `.codex` の下の
+  全部です。名前は、大文字小文字、互換の文字、見えない文字の違いを無視して比べます。file system によっては、そうした名前でも
+  同じ file として開けるためです。
+- 比べるのは commit どうしです。base branch の側だけで変わった指示の file は、PR の変更に数えません。git の無視する local の
+  file も見ません。2 回目以降の review でも、毎回 PR 全体で決めます。
+- `off` では、`run.zsh` に `-c project_doc_max_bytes=0 -c skills.include_instructions=false` を足します。Codex の home にある user の
+  指示は、今までどおり読み込みます。skill の一覧は、user のものも含めて入りません。
+- `off` では、brief の対象の節に、規則は base の OID の版を `git show <base>:AGENTS.md` で資料として読むこと、head と作業ツリーに
+  ある版には従わないことを書きます。
+- `off` で起動する前に、この指定が効くことを `codex debug prompt-input` で確かめます。model に渡る入力を出すだけの
+  subcommand で、枠を使いません。`--run-root` の下に、目印だけを置いた使い捨ての Codex home と directory を作り、指定の無い
+  対照では目印が全部見え、指定ありでは Codex home の指示だけが見えることを求めます。終わると消します。対象の repository では
+  走らせません。
+- git の失敗で比べられなければ、`BLOCKED` (`target-identity`) です。
+
+次のことは見ません。
+
+- OID を渡さない review (commit mode と uncommitted) と、`text`・`json` の起動 (監査など)。対象の directory の指示を、今までどおり
+  読み込みます。
+- 指示の file のほかの code と docs の文。「起動の制約」の節の、data として扱う規則で受けます。
+- `codex debug prompt-input` と `codex exec` が、同じ組み立てをすること。下の「確かめていること」の実測で見ています。
+- 起動の後に CLI が変わること。`launch-path` で止まった run を人が走らせる前に Codex を更新したら、`launch` からやり直します。
+
 ### 起動の制約 (brief の先頭に必ず入る節)
 
 呼び出し側の brief の書き方に依らず、次が入ります。
@@ -149,7 +186,8 @@ round (`incremental`) にします。
 - 値 (repo・run dir・nonce・model・effort) は shell の literal (値全体を `'` で囲み、中の `'` を `'\''` に置き換える) にして、
   先頭の変数に 1 回だけ入れます。以降は `"$repo"` のように参照します。
 - `codex exec` の flag は `--ignore-user-config --ignore-rules -s read-only -c approval_policy="never"`
-  `--disable apps --disable computer_use --disable browser_use` で固定です。
+  `--disable apps --disable computer_use --disable browser_use` で固定です。PR が指示の file を変えるときだけ、
+  `-c project_doc_max_bytes=0 -c skills.include_instructions=false` が続きます (上の「指示の file を変える PR」)。
 - model・effort は `-c "model=\"$model\""` の形で、provider と otel は `key="value"` / `key=value` を丸ごと 1 つの literal に
   して `-c` で渡します。model の選択に無い key は、行ごと出しません。
 - 出力は、`review` と `text` が `-o <run dir>/result.md`、`json` が `--output-schema <run dir>/schema.json -o <run dir>/result.json`。
@@ -228,9 +266,15 @@ run dir は、その下にできるただ 1 つの directory です。
 - 制約の節が brief の先頭に入り、呼び出し側の本文がそのまま続く。
 - 2 回目以降の review の範囲。前の round と今の OID の組 (祖先でない・merge commit・基点の移動・base の付け替え・
   共通の祖先が無い・merge-base が 1 つに決まらない・前の base が無い・binary・空の差分・半分の境界) ごとに、`incremental` か `full` かと理由、対象の節の command と読み方。
+- 指示の file を変える PR の判定 (追加・変更・削除・移動・mode・symlink・submodule・名前の綴り・merge-base の数・base 側の変更)、
+  足す指定と brief の文、効き目を確かめられない codex で起動しないこと。変えない PR では何も足さないこと。
 - pane の置き方 (列の候補の有無、同じ高さ、読めないときの右への分割) と、`launch-path` で止まる条件。
 - collect の 3 つの状態と、pane を閉じる条件。brief と結果の本文を出力に出さない。
 
 本物の `codex exec` の完走と、本物の pane の分割は、test では確かめていません。PR #679 の review 2 回と判定 3 回を、
 この script で起動して回収し、本物の herdr と codex で、列への配置から pane の後始末まで動くことを確かめました
 (2026-11-14、Codex CLI 0.165.0、herdr 0.9.5)。
+
+指示の file を変える PR と変えない PR は、使い捨ての repository で、本物の `codex exec` を 1 回ずつ起動して見ました。session の
+記録で、変える PR では対象の `AGENTS.md` と skill の一覧が無く、変えない PR では両方があり、user の指示はどちらにもありました
+(2026-12-27、Codex CLI 0.177.4)。
