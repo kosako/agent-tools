@@ -79,8 +79,10 @@ module CodexLaunch
   REGULAR_MODES = %w[100644 100755].freeze
   # `codex --version` の 1 行。
   VERSION_RE = /\A[^\x00-\x1f\x7f]{1,200}\z/.freeze
-  # run.zsh の終わり方のうち、効き目を確かめた codex と版が違うので codex exec を起動しなかったもの。
+  # run.zsh が、効き目を確かめた codex と版が違うので codex exec を起動しなかったときの終わり方。codex 自身が同じ code で
+  # 終わったときと区別するため、done.txt の行に IDLE_MARK を付ける。
   EXIT_OTHER_CODEX = 91
+  IDLE_MARK = "not-started"
 
   # 列の候補にする pane の label の頭 (docs/herdr-operations.md)。
   COLUMN_PREFIXES = %w[review- audit-].freeze
@@ -465,6 +467,7 @@ module CodexLaunch
   # 出すだけで、枠を使わない。対象の repository では走らせず、目印だけを置いた使い捨ての Codex home と directory を使う
   # (この subcommand は user と project の設定を外せず、対象の `.codex/config.toml` を読みうるため)。HOME は差し替えない。
   # version manager の shim は HOME の設定で実体を選ぶので、差し替えると、別の版になるか起動できない。
+  # Codex は 1 つの directory から規則の file を 1 つだけ読む (AGENTS.override.md が先) ので、2 つは親と子に分けて置く。
   # 対照では全部の目印が見え、指定ありでは Codex home の指示と渡した文だけが見えることを求める。
   # 確かめた codex の場所と版を返す。run.zsh を走らせる shell の PATH は、ここと違うことがある。
   def probe_repo_instructions_off(run_root)
@@ -473,12 +476,14 @@ module CodexLaunch
     end
     codex = executable("codex") or blocked.call("codex の場所が分からない")
     dir = Dir.mktmpdir("codex-probe-", run_root)
-    marks = %w[home repo agents codex text].map { |name| [name, "probe-#{name}-#{SecureRandom.hex(8)}"] }.to_h
+    marks = %w[home rules override agents codex text].map { |name| [name, "probe-#{name}-#{SecureRandom.hex(8)}"] }.to_h
     home = File.join(dir, "home")
-    work = File.join(dir, "repo")
-    FileUtils.mkdir_p([home, work])
-    File.write(File.join(home, "AGENTS.md"), marks["home"] + "\n")
-    File.write(File.join(work, "AGENTS.md"), marks["repo"] + "\n")
+    top = File.join(dir, "repo")
+    work = File.join(top, "sub")
+    FileUtils.mkdir_p([home, work, File.join(top, ".git")])
+    { [home, "AGENTS.md"] => "home", [top, "AGENTS.md"] => "rules", [work, "AGENTS.override.md"] => "override" }.each do |place, name|
+      File.write(File.join(place), marks[name] + "\n")
+    end
     %w[agents codex].each do |name|
       skill = File.join(work, ".#{name}/skills", marks[name])
       FileUtils.mkdir_p(skill)
@@ -695,8 +700,10 @@ module CodexLaunch
     command = [args.join(" \\\n  "), "rc=$?"]
     if req[:codex]
       # 指定が効くと確かめた codex だけを起動する。shim は directory ごとに版を選ぶので、ここで版を見る。
-      command = ['if [ "$("$codex" --version 2>/dev/null < /dev/null)" = "$version" ]; then', *command, "else",
-                 "echo '指示を読み込ませない指定が効くと確かめた codex と版が違うので、起動しません'", "rc=#{EXIT_OTHER_CODEX}", "fi"]
+      command = ['if found="$("$codex" --version 2>/dev/null < /dev/null)" && [ "$found" = "$version" ]; then', *command, "else",
+                 "echo '指示を読み込ませない指定が効くと確かめた codex と版が違うので、起動しません'",
+                 %(printf '#{spec[:sentinel]}-%s exit=#{EXIT_OTHER_CODEX} #{IDLE_MARK}\\n' "$nonce" | tee "$run/done.txt"),
+                 "exit #{EXIT_OTHER_CODEX}", "fi"]
     end
     lines.concat(command)
     lines << %(printf '#{spec[:sentinel]}-%s exit=%s\\n' "$nonce" "$rc" | tee "$run/done.txt")
@@ -894,6 +901,10 @@ module CodexLaunch
 
   def check_done(done_file, sentinel, base)
     line = File.size(done_file) <= 4096 ? File.read(done_file, encoding: "UTF-8").lines.first.to_s.chomp : ""
+    if line == "#{sentinel} exit=#{EXIT_OTHER_CODEX} #{IDLE_MARK}"
+      raise Blocked.new("executor-exit", "効くと確かめた codex と版が違うので、codex exec を起動していない",
+                        base.merge("exit_code" => EXIT_OTHER_CODEX, "codex_started" => false))
+    end
     match = line.valid_encoding? ? /\A#{Regexp.escape(sentinel)} exit=(?<code>\d{1,3})\z/.match(line) : nil
     raise Blocked.new("executor-exit", "done.txt が今回の nonce のものでない", base) unless match
     return if match[:code] == "0"

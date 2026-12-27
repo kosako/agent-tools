@@ -236,7 +236,8 @@ production review の process verdict mapping は
 読まないもの・出力契約の基本 (verdict と Finding summary の行、`file:line` と severity、絶対 path と link を書かない)・
 base mode の対象の取得の command を、script が brief の先頭に足します。brief の file には、review purpose と
 independence、task / acceptance criteria、重点観点 (と、commit mode / uncommitted の対象の読み方、2 回目以降の
-追加の情報) を書きます。雛形は `BRIEF-TEMPLATE.md`。script が無い環境で手で組むときは、一覧のすべてを brief に書きます。
+追加の情報) を書きます。雛形は `BRIEF-TEMPLATE.md`。script が無い環境で
+commit mode か uncommitted を手で組むときは、一覧のうち、その mode に当たるものをすべて brief に書きます。
 
 同じ PR の 2 回目以降の review (#673) では、caller が前の round の base と head を渡したときだけ、`launch` に
 `--prev-base-oid` と `--prev-head-oid` を足します (`LAUNCH.md` の手順 2)。前の round からの差分を中心に読んでよいかは script が git で決めます。`incremental` なら、

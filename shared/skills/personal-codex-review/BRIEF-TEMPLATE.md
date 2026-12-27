@@ -20,7 +20,8 @@
 - base mode の対象。`--base-oid` と `--head-oid` から組んだ取得の command (`git diff <base>...<head>`、
   `git log --oneline <base>..<head>`) と、周辺コードを head の tree から読むこと。
 
-script が配備されていない環境で手で組むときは、上の 3 つを `SKILL.md` §4 のとおり brief に書きます。特に、heredoc を
+script が配備されていない環境で手で組めるのは、commit mode と uncommitted だけです。base mode は、手で組まずに止めます
+(`LAUNCH.md`)。手で組むときは、上の起動の制約と最終 message の形を、`SKILL.md` §4 のとおり brief に書きます。特に、heredoc を
 使わないこと、zsh で変数名 `path` を使わないこと、skill と session の開始の手順を起動しないことの 3 つは、必ず入れます。
 抜けると、Codex の側の失敗 (command の打ち直し、余分な読み込み) が増えます。
 

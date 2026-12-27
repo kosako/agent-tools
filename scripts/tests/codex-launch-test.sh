@@ -69,7 +69,7 @@ File.write(File.join(fakebin, "codex"), <<~'RB')
     exit 1 if mode == "no version"
     puts ENV.fetch("FAKE_CODEX_VERSION", "codex-cli 0.0.0-fake")
     puts "x" if mode == "a version of two lines"
-    exit 1 if mode == "a version that fails"
+    exit 1 if mode == "a version that fails" || fail_on == "version after the output"
   when ["exec", "--help"]
     exit 1 if fail_on == "help"
     print File.read(ENV.fetch("FAKE_CODEX_HELP"))
@@ -83,7 +83,13 @@ File.write(File.join(fakebin, "codex"), <<~'RB')
     exit 1 if mode == "fails" || (mode == "off fails" && off)
     work = ARGV[ARGV.index("-C") + 1]
     seen = mode == "no home" ? [] : [File.read(File.join(ENV.fetch("CODEX_HOME"), "AGENTS.md"))]
-    seen << File.read(File.join(work, "AGENTS.md")) unless (off && mode != "keeps the document") || mode == "never the document"
+    # `.git` のある directory から cwd まで、1 つの directory につき 1 つだけ読む。
+    from = [work, File.dirname(work)].find { |dir| File.exist?(File.join(dir, ".git")) } || work
+    [from, work].uniq.each do |dir|
+      name = %w[AGENTS.override.md AGENTS.md].find { |file| File.file?(File.join(dir, file)) } or next
+      which = name == "AGENTS.md" ? "document" : "override"
+      seen << File.read(File.join(dir, name)) unless (off && mode != "keeps the #{which}") || mode == "never the #{which}"
+    end
     listed = !ARGV.include?("skills.include_instructions=false")
     %w[agents codex].each do |dir|
       next if mode == "never the .#{dir} skills" || !(listed || mode == "keeps the .#{dir} skills")
@@ -564,12 +570,18 @@ ensure
   ENV["PATH"] = path
 end
 check "the codex is the first executable file in an absolute directory of the PATH", found == [File.join(places, "shim/codex"), nil]
-# 起動の前に版が変わっていたら、codex exec を起動せず、回収では止まった run になる。
-calls = File.readlines(File.join(state, "exec.log")).size
-o3, _e3, s3 = Open3.capture3(other_env.merge("FAKE_CODEX_VERSION" => "codex-cli 0.0.1-fake"), "zsh", "-f", File.join(j["run_dir"], "run.zsh"), chdir: tmp)
-later = File.readlines(File.join(state, "exec.log")).drop(calls).map { |line| JSON.parse(line)["argv"] }
-check "another version of the codex never starts", s3.exitstatus == 91 && later == [["--version"]] && o3.include?("版が違う") &&
-  File.read(File.join(j["run_dir"], "done.txt")) == "#{j['sentinel']} exit=91\n"
+# 起動の前に版が変わっているか、版を読めなければ、codex exec を起動しない。回収では、起動していないことが分かる。
+{ "another version" => { "FAKE_CODEX_VERSION" => "codex-cli 0.0.1-fake" }, "a version that fails" => { "FAKE_CODEX_FAIL" => "version after the output" } }.each do |label, env|
+  calls = File.readlines(File.join(state, "exec.log")).size
+  o3, _e3, s3 = Open3.capture3(other_env.merge(env), "zsh", "-f", File.join(j["run_dir"], "run.zsh"), chdir: tmp)
+  later = File.readlines(File.join(state, "exec.log")).drop(calls).map { |line| JSON.parse(line)["argv"] }
+  line = "#{j['sentinel']} exit=91 not-started\n"
+  check "the codex never starts (#{label})", s3.exitstatus == 91 && later == [["--version"]] && o3.include?("版が違う") && o3.end_with?(line) &&
+    File.read(File.join(j["run_dir"], "done.txt")) == line
+  o4, _e4, s4, = run_cli(["collect", "--run-dir", j["run_dir"]])
+  check "the collection says that the codex never started (#{label})",
+        s4 == 1 && one_json(o4).values_at("blocked_at", "exit_code", "codex_started") == ["executor-exit", 91, false]
+end
 check "the brief and the output do not carry the changed rules", !brief.include?("CHANGED-RULES") && !o.include?("CHANGED-RULES")
 o, _e, s, = run_cli(instr_args.call(IH), map: {})
 check "a launch-path block also says that the instructions are off", s == 1 && one_json(o)["blocked_at"] == "launch-path" && one_json(o)["repo_instructions"] == "off" &&
@@ -610,8 +622,8 @@ end
 # 指定が効くと確かめられなければ起動しない。
 ig.call("reset", "-q", "--hard", IH)
 before = run_dirs
-["fails", "prints and fails", "off fails", "keeps the document", "keeps the .agents skills", "keeps the .codex skills",
- "never the document", "never the .agents skills", "never the .codex skills", "no version", "a version of two lines", "a version that fails", "no home", "no text", "not JSON", "an object"].each do |mode|
+["fails", "prints and fails", "off fails", "keeps the document", "keeps the override", "keeps the .agents skills", "keeps the .codex skills",
+ "never the document", "never the override", "never the .agents skills", "never the .codex skills", "no version", "a version of two lines", "a version that fails", "no home", "no text", "not JSON", "an object"].each do |mode|
   o, e, s, herdr, = run_cli(instr_args.call(IH), env: { "FAKE_CODEX_PROBE" => mode })
   j = one_json(o)
   check "an unconfirmed setting (#{mode}) is a capability block without a pane",
@@ -898,6 +910,10 @@ check "a blocked collect keeps the pane", herdr.none? { |a| %w[read close].inclu
 finish.call(j, exit_code: 1)
 o, _e, s, herdr, = run_cli(["collect", "--run-dir", j["run_dir"]], map: collect_map.call)
 check "a non-zero codex exit", s == 1 && one_json(o)["blocked_at"] == "executor-exit" && one_json(o)["exit_code"] == 1 && herdr.empty?
+# codex 自身が 91 で終わった run は、起動していない run と区別する。
+finish.call(j, exit_code: 91)
+o, _e, s, = run_cli(["collect", "--run-dir", j["run_dir"]])
+check "a codex that ends with 91 did start", s == 1 && one_json(o)["exit_code"] == 91 && !one_json(o).key?("codex_started")
 finish.call(j, nonce: "0" * 16)
 o, _e, s, = run_cli(["collect", "--run-dir", j["run_dir"]], map: collect_map.call)
 check "done.txt from another nonce", s == 1 && one_json(o)["blocked_at"] == "executor-exit"

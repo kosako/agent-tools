@@ -269,6 +269,11 @@ check.call("docs/codex-review-launch.md", "# Codex review の起動経路と san
   [launch_md, head, :sentences,
    "理由が `codex debug prompt-input` なら、対象の repository の指示を 読み込ませない指定が効くと確かめられていません。" \
    "手で組んで起動せず、人に返します。"],
+  [launch_md, head, :sentences,
+   "`codex_started` が false なら、読み込ませない 指定が効くと確かめた `codex` と版が違うので、Codex を起動していません。" \
+   "`launch` からやり直します。この key が無ければ Codex は 起動しているので、`exit_code` だけを見て未起動と判断しません。"],
+  [tpl, "## script が足すもの (brief には書かない)", :sentences,
+   "script が配備されていない環境で手で組めるのは、commit mode と uncommitted だけです。base mode は、手で組まずに止めます (`LAUNCH.md`)。"],
 ].each do |rel, heading, kind, text|
   body = section.call(rel, heading) or next
   # 文は、期待の文の数だけ続けて比べる。

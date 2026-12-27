@@ -152,12 +152,14 @@ review の対象の PR が変えた指示の file は、reviewer の指示にせ
   ないものは、command を示さず、数だけを書きます。
 - `off` で起動する前に、この指定が効くことを `codex debug prompt-input` で確かめます。model に渡る入力を出すだけの
   subcommand で、枠を使いません。`--run-root` の下に、目印だけを置いた使い捨ての Codex home と directory を作り、そこを作業
-  directory にして走らせます。指定の無い対照では、`AGENTS.md`、`.agents/` の skill、`.codex/` の skill の目印が全部見え、指定あり
-  では Codex home の指示だけが見えることを求めます。終わると消します。対象の repository では走らせません。`HOME` は差し替えません。
+  directory にして走らせます。指定の無い対照では、`AGENTS.md`、`AGENTS.override.md`、`.agents/` の skill、`.codex/` の skill の目印が
+  全部見え、指定ありでは Codex home の指示だけが見えることを求めます。Codex は 1 つの directory から規則の file を 1 つだけ読むので、
+  `AGENTS.md` は親に、`AGENTS.override.md` は子の directory に置きます。終わると消します。対象の repository では走らせません。`HOME` は差し替えません。
   version manager の shim は `HOME` の設定で実体を選ぶので、差し替えると、別の版になるか起動できないためです。
 - `off` の `run.zsh` は、`PATH` で探さずに、効くと確かめた `codex` の場所を直接起動します。pane の shell の `PATH` は、`launch` を
-  走らせた shell と違うことがあるためです。起動の直前に `--version` も比べ、違えば `codex exec` を起動せずに exit 91 で終わります
-  (`collect` は `executor-exit`)。`launch` からやり直します。
+  走らせた shell と違うことがあるためです。起動の直前に `--version` も比べ、失敗するか違えば、`codex exec` を起動せずに終わります。
+  このとき `done.txt` の行は `<完了の印> exit=91 not-started` で、`collect` は `executor-exit` に `"codex_started":false` を付けます。
+  `launch` からやり直します。
 - git の失敗で比べられなければ、`BLOCKED` (`target-identity`) です。
 
 次のことは見ません。
@@ -218,7 +220,7 @@ personal-codex-launch collect --run-dir <dir> [--waits <1〜3>] [--timeout-ms <1
 - 待ちが尽きても `done.txt` が無ければ `RUNNING` (exit 3)。pane は閉じず、process も止めません。後から `done.txt` が現れたら、
   同じ run dir にもう一度 `collect` をかけて回収します。その前に、同じ対象を起動し直しません。
 - `done.txt` の 1 行目が `<完了の印> exit=<code>` の形でない (別の nonce を含む)、または code が 0 でなければ `BLOCKED`
-  (`executor-exit`)。
+  (`executor-exit`)。`codex exec` を起動せずに終わった run (上の「指示の file を変える PR」) だけ、`"codex_started":false` を付けます。
 - 結果の file が kind の完了の条件を満たさなければ `BLOCKED` (`executor-result`) で、`retryable` を付けます。file が無い・空・
   JSON の object として読めない・schema の必須の key が無いときは `true`、`review` で verdict の行が無いときは `false` です
   (verdict を出さずに止まった review は、同じ理由で止まるため)。再実行するか (新しい run で 1 回だけ) は、呼び出し側が決めます。
