@@ -188,6 +188,17 @@ if GROUP == "commits"
   write(repo, "base.txt", "edit two\n")
   second = stop(repo, keep_state: true)
   assert(second[:runs] == 1 && second[:scope] != first[:scope], "another change of the parent must run the check again")
+  # 中がきれいなときの指紋と比べる。中に変更があるかどうかだけが指紋に混ざる形も見つける。
+  repo = repository("cleaninside", commit: true)
+  git(File.join(repo, "n"), "commit", "-qam", "clean")
+  write(repo, "base.txt", "edit\n")
+  clean = stop(repo)
+  assert(clean[:runs] == 1, "a change of the parent must run the check with a clean submodule")
+  { "an edit" => "n/f", "an untracked file" => "n/new" }.each do |label, path|
+    write(repo, path, "first change\n")
+    inner = stop(repo, keep_state: true)
+    assert(inner[:runs].zero? && inner[:scope] == clean[:scope], "#{label} in a clean submodule must not change the scope")
+  end
 
   # 登録された commit の変更は scope に数える。user の設定と .gitmodules が隠す側でも同じ。
   File.write(GITCONFIG, LOOKING.sub("ignoreSubmodules = none", "ignoreSubmodules = all"))
