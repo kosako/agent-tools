@@ -129,6 +129,8 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   自分でレビューせずに人間に確認する。routing の詳細は `personal-review-request` の「レビュアーの決定」にある。
   fail-closed の分岐と hand-off、fail-closed の後の進め方 (元の author を確かめられるときの trailer の付け直し、分割、
   人の review) を含み、人が reviewer を上書きすることはしない。
+- trailer で判定するのは、gh で認証している user 自身が作り、head が base と同じ repository にある PR だけ。ほかの人の PR と
+  fork からの PR は、trailer があっても fail-closed (人の review) にする (#1091)。
 - bot の PR (今は Dependabot) には AI の trailer が無い。PR と全 commit の author が閉じた表の bot で、commit に GitHub の
   署名があることを GitHub の API で確かめて routing し (判定の正本は `personal-review-routing-preflight`)、reviewer は Claude。
   表に無い bot、fork、印を満たさない commit のある PR は fail-closed (人の review) で、trailer の route へ戻さない (#553)。
@@ -156,6 +158,7 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
     比較つきで消すので、`git branch -D` や `git push --delete` を直接使わない (`docs/merged-branch-cleanup.md`。#640)
 - PR の merge は、次をすべて満たすとき agent がしてよい。
   - routing preflight が author を単一の AI か表の bot と判定した (`personal-review-request` の「レビュアーの決定」)。
+  - PR の作者が gh で認証している user 自身か表の bot で、head が base と同じ repository にある。外れる PR は人が merge する (#1091)。
   - 別の AI がした review の最終の verdict が `APPROVE` で、review の結果に残した対象 (base ref・base OID・head OID) が PR の
     今の差分と一致する。一致は、base ref と head が同じで、review の base OID と head の merge-base が、PR の今の base と
     head の merge-base と同じこと。PR の今の base とは base branch の今の先端のことで、PR の `base.sha` ではない

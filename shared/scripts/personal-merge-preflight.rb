@@ -8,8 +8,11 @@
 #    条件は見ない (agent が merge してよい repo ではない)。
 # 2. PR の状態: open で、merge されていない。label `merge-hold` が付いていない (仮決めの規則で人の確認を待つ PR の目印。
 #    #1031)。
+#    作者 (#1091): PR の作者が gh で認証している user 自身か、routing が答えた bot の account で、head が base と同じ repository に
+#    ある。routing の結果に頼らず、ここで読んだ PR の応答で見る。外れる PR は人が review して merge する。
 # 3. routing: 同じ directory の personal-review-routing-preflight を、PR の今の base / head に固定して起動し
-#    (`--expect-base` / `--expect-head`)、exit 0 (author を単一の AI か表の bot と判定した) と reviewer を読む。
+#    (`--expect-base` / `--expect-head`)、exit 0 (author を単一の AI か表の bot と判定した) と reviewer を読む。bot という
+#    答えと PR の作者が食い違えば、routing は確定していないとする。
 # 4. review の結果: gh で認証している user のコメントのうち、最後の結果コメントの候補 (決まった 3 行のどれかに近い行を持つ
 #    もの。RESULT_NEAR) を読む。
 #    同じ directory の personal-work-marker-check --kind review-result で形が合い (exit 0)、見出しの reviewer が routing の
@@ -28,8 +31,8 @@
 #    head が base の branch の先端を含まない PR と、この file を変える PR は not ok。宣言を足す PR も not ok (file を変える PR と
 #    宣言を足す PR は、人が merge する)。中身の形は personal-local-checks だけが見る。
 # 6. merge state: 最後に読んだ `pulls/<n>` の mergeable_state が clean。unknown (GitHub がまだ計算していない) は判定できない。
-# 7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base・コメントの数・label `merge-hold` の有無が
-#    動いていないこと。
+# 7. snapshot: 最初と最後に `pulls/<n>` と base の branch の先端を読み、head・base (repository を含む)・作者・コメントの数・
+#    label `merge-hold` の有無が動いていないこと。
 #
 # 結果コメントは agent が gh で認証した user として投稿したものだけを読み、本文は出力に載せない (コメントの id・閉じた表の
 # label・規則の形に合う check の名前と OID だけを出す)。他の author のコメントは、同じ形でも読まない (運用 instruction の
@@ -110,6 +113,8 @@ module MergePreflight
     "claude" => "codex", "codex" => "claude", "opencode(anthropic)" => "codex", "opencode(openai)" => "claude",
     "opencode(other)" => "claude", "bot(dependabot)" => "claude",
   }.freeze
+  # routing の bot の label と、その account (login・数値の id・type)。正本は routing preflight の BOTS (test で一致を固定する)。
+  BOT_ACCOUNTS = { "bot(dependabot)" => ["dependabot[bot]", 49_699_333, "Bot"] }.freeze
   # routing の reviewer と、結果の見出しの reviewer の対応。bot(dependabot) の PR では pin-check の結果も使える (#553 の C)。
   HEADING_FOR = { "codex" => %w[Codex], "claude" => %w[Claude] }.freeze
   BOT_EXTRA_HEADINGS = { "bot(dependabot)" => %w[personal-dependabot-pin-check] }.freeze
@@ -256,7 +261,7 @@ module MergePreflight
     base_path = "repos/#{repo}"
     report = Report.new
 
-    login = read_login(api)
+    login, own_id = read_self(api)
     owner = read_owner(api, base_path)
     unless owner[:type] == "User" && owner[:login] == login
       report.add(false, "owner: not-personal (owner が gh で認証している user の個人の account ではない。merge は人に確認する)")
@@ -273,7 +278,13 @@ module MergePreflight
     end
     report.add(!pull[:held], pull[:held] ? "hold: labeled (label #{HOLD_LABEL} が付いている。人が merge するか、merge してよいと伝えるまで待つ)" : "hold: none")
 
+    author = author_label(pull, own_id)
+    check_author(report, author, pull)
+
     routing = run_routing(dir, repo, pr_number, pull)
+    if routing[:ok] && bot_label(routing[:author]) != bot_label(author)
+      routing = { ok: false, text: "routing: author-mismatch (bot の PR かどうかが、routing の author と PR の作者で食い違う。人が review する)" }
+    end
     report.add(routing[:ok], routing[:text])
 
     if routing[:ok]
@@ -303,12 +314,25 @@ module MergePreflight
     report
   end
 
-  def read_login(api)
-    user = api.get("user")
-    login = user.is_a?(Hash) ? user["login"] : nil
-    raise RunError, "gh で認証している user の login を読めません" unless login.is_a?(String) && !login.empty?
+  # GitHub の数値の id (account と repository) として受け付ける値か。文字列や小数を数に直さない (routing preflight と同じ)。
+  def github_id?(value)
+    value.is_a?(Integer) && value.positive?
+  end
 
-    login
+  # GitHub の login・type・repository の名前・url として読める文字列か。どれも空白の無い ASCII なので、その文字だけの 1 文字以上を
+  # 受け付ける (除く文字を並べると、Unicode の空白などが残る)。
+  def text?(value)
+    value.is_a?(String) && value.ascii_only? && value.match?(/\A[!-~]+\z/)
+  end
+
+  # gh で認証している user の [login, 数値の id]。login は owner と結果コメントの照合に、id は PR の作者の照合に使う。
+  def read_self(api)
+    user = api.get("user")
+    login, id = user.is_a?(Hash) ? user.values_at("login", "id") : nil
+    raise RunError, "gh で認証している user の login を読めません" unless text?(login)
+    raise RunError, "gh で認証している user の id を読めません" unless github_id?(id)
+
+    [login, id]
   end
 
   def read_owner(api, base_path)
@@ -342,9 +366,55 @@ module MergePreflight
 
     state = pull["mergeable_state"]
     raise RunError, "PR の mergeable_state を読めません" unless state.is_a?(String)
+    # どの host から読んだかを見る値。bot の表と、手元の検査の結果を使えるかの判定が使う。
+    raise RunError, "PR の url を読めません" unless text?(pull["url"])
 
     { head_sha: head_sha, base_sha: base_sha, base_ref: base_ref, state: pull["state"], merged: pull["merged"],
-      comments: pull["comments"], mergeable_state: state, held: held?(pull["labels"]), url: pull["url"] }
+      comments: pull["comments"], mergeable_state: state, held: held?(pull["labels"]), url: pull["url"],
+      author: read_author(pull["user"]), head_repo: repo_identity(head),
+      base_repo: repo_identity(base) || raise(RunError, "PR の base の repository を読めません") }
+  end
+
+  # PR の作者の [login, 数値の id, type]。
+  def read_author(user)
+    author = user.is_a?(Hash) ? user.values_at("login", "id", "type") : []
+    return author if text?(author[0]) && github_id?(author[1]) && text?(author[2])
+
+    raise RunError, "PR の作者を読めません"
+  end
+
+  # head / base の repository の [数値の id, full_name]。無い (消えた fork) か形が外れれば nil (routing preflight と同じ)。
+  def repo_identity(side)
+    repo = side["repo"]
+    return nil unless repo.is_a?(Hash) && github_id?(repo["id"]) && text?(repo["full_name"])
+
+    [repo["id"], repo["full_name"]]
+  end
+
+  # PR の作者の label。gh で認証している user 自身なら self、BOT_ACCOUNTS の bot ならその label、ほかは nil。routing preflight と
+  # 同じ順番で、bot かどうか (type か login の末尾) を先に見る。表に無い bot は、id が何でも self にしない。表は github.com の
+  # account のものなので、別の host から読んだ PR には当てない。
+  def author_label(pull, own_id)
+    login, id, type = pull[:author]
+    return (id == own_id ? "self" : nil) unless type == "Bot" || login.end_with?("[bot]")
+
+    pull[:url].start_with?(GITHUB_API_URL) ? BOT_ACCOUNTS.key(pull[:author]) : nil
+  end
+
+  # label が bot のものならその label、ほかは nil。
+  def bot_label(label)
+    BOT_ACCOUNTS.key?(label) ? label : nil
+  end
+
+  # PR の作者と、head の repository を report に足す (#1091)。base の repository は読めている (read_pull)。
+  def check_author(report, author, pull)
+    if author.nil?
+      report.add(false, "author: other (PR の作者が gh で認証している user でも表の bot でもない。人が review して merge する)")
+    elsif pull[:head_repo] != pull[:base_repo]
+      report.add(false, "author: other-repository (head が base と別の repository にある。人が review して merge する)")
+    else
+      report.add(true, "author: #{author}")
+    end
   end
 
   # PR の labels に HOLD_LABEL があるか。形が外れるときは「付いていない」とせず、判定できないとする。
@@ -357,7 +427,7 @@ module MergePreflight
   end
 
   def snapshot(pull)
-    pull.values_at(:head_sha, :base_sha, :base_ref, :state, :merged, :comments, :held)
+    pull.values_at(:head_sha, :base_sha, :base_ref, :state, :merged, :comments, :held, :author, :head_repo, :base_repo, :url)
   end
 
   # 出力に載せる base の branch の名前 (規則の形の外なら名前を出さない)。
