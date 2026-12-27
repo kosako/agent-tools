@@ -184,6 +184,15 @@ when "stop"
       File.symlink(File.join(ROOT, "moved"), File.join(REPO, "shared"))
     }],
     "an empty directory under shared" => ["shared/skills/empty", -> { FileUtils.mkdir(File.join(REPO, "shared/skills/empty")) }],
+    # shared/ が commit に無く、git にも無視されている。
+    "an ignored shared directory" => ["HEAD に無い file か directory がある: shared", lambda {
+      git("rm", "-rq", "--cached", "shared"); write(".git/info/exclude", "shared\n"); main_at(commit("without shared"))
+    }],
+    "a shared directory of another case in the main" => ["shared", lambda {
+      git("rm", "-rq", "--cached", "shared"); write(".git/info/exclude", "shared\n")
+      git("update-index", "--add", "--cacheinfo", "100644,#{git('rev-parse', 'HEAD:docs/closed/a.md')},Shared/a.md")
+      git("commit", "-qm", "another case"); main_at(git("rev-parse", "HEAD"))
+    }],
     "an ignored file under shared" => ["shared/skills/x.log", -> { write("shared/skills/x.log", "x\n") }],
     "a change with a filter" => [SKILL, -> { watch_filter; write(SKILL, skill("version two")) }],
     "a change with a split index" => [SKILL, lambda {
@@ -251,6 +260,16 @@ when "unknown"
     "an unreadable directory of the main" => ["EACCES", -> { File.chmod(0, File.join(REPO, "docs/closed")) }],
     "an unreadable file" => ["EACCES", -> { File.chmod(0, File.join(REPO, "docs/closed/a.md")) }],
   }
+  # 中身を git の無視する場所へ移し、commit には symlink だけを置く。
+  { "shared" => "x.log", SKILL => "../../x.log", "scripts/lib/gate.rb" => "../../x.log" }.each do |path, link|
+    cases["a symlink at #{path} in the main"] = ["通常の file でないものがある: #{path}", lambda {
+      full = File.join(REPO, path)
+      File.rename(full, File.join(REPO, "x.log"))
+      File.symlink(link, full)
+      assert(File.exist?(full), "the link must work")
+      main_at(commit("link"))
+    }]
+  end
   cases.each do |label, (reason, change)|
     make_repo
     change.call

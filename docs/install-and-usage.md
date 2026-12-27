@@ -116,7 +116,8 @@ branch や、未 commit の変更がある checkout から配る取り違えを�
 - index と、追跡している file のすべてが、`HEAD` の commit と同じ。解決していない merge が無い。file は、名前 (大文字小文字を含む)、種類、実行 bit、
   byte を直接読んで比べます。
 - `shared/` の下に、commit に無い file も directory も無い。git の無視する file (`.DS_Store` など) と空の directory も
-  数えます。build がそこから探して配るからです。
+  数えます。build が探すのも、配る file を置けるのも、ここだけだからです。
+- `shared/` と `scripts/` の下が、通常の file だけである。symlink の先は照合できません。
 - ほかの場所に、git の追跡していない file が無い。ここでは、git の無視する file は見ません。
 
 違えば exit 1、判定できなければ (git が失敗した、警告を出した、`origin/main` が無い、file を読めない、submodule がある、
