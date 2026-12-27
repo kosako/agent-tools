@@ -45,13 +45,12 @@ done
 
 # 照合と全部の段に、同じ root を渡す (symlink と .. の読み方の違いで、別の directory を指さないようにする)。省いたときも、
 # この setup.sh のある checkout をここで決めて渡す。
-script_root=$(CDPATH= cd -P -- "$script_dir/.." && pwd -P)
-root=$(CDPATH= cd -P -- "${root:-$script_root}" 2>/dev/null && pwd -P) || { echo "setup.sh: --root の directory を読めません" >&2; exit 2; }
+root=$(CDPATH= cd -P -- "${root:-$script_dir/..}" 2>/dev/null && pwd -P) || { echo "setup.sh: --root の directory を読めません" >&2; exit 2; }
 
 # 配る元の照合。exit 0 = 同じ / 1 = 違う / 2 = 判定できない。それ以外の終わり方と、理由の行が無い終わり方 (ruby は起動の
 # 失敗や例外でも exit 1 になる) も、判定できないとする。
 source_rc=0
-source_line=$(ruby "$script_dir/lib/source_state.rb" "$script_root" "$root") || source_rc=$?
+source_line=$(ruby "$script_dir/lib/source_state.rb" "$script_dir/${0##*/}" "$root") || source_rc=$?
 [ -n "$source_line" ] || source_rc=2
 case $source_rc in
   0) echo "source: $source_line (手元の origin/main と同じ)" ;;

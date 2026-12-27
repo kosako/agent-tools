@@ -110,9 +110,10 @@ build / register は毎回実行するため、repo 内の中間物 (`generated/
 branch や、未 commit の変更がある checkout から配る取り違えを防ぐためです。次をすべて満たすときだけ進み、配る commit を
 `source: <OID>` の行で出します。
 
-- 走らせている `setup.sh` と配る元が、同じ checkout にある。配る元が、その作業ツリーの root である。
+- 走らせている `setup.sh` が、配る元の `scripts/setup.sh` そのものである。別の checkout の `setup.sh` と、同じ checkout の中に
+  写した `scripts/` からは進みません。配る元は、その作業ツリーの root である。
 - `HEAD` の commit が、手元の `refs/remotes/origin/main` と同じ。branch の名前は見ません。
-- index と、追跡している file のすべてが、`HEAD` の commit と同じ。file は、名前 (大文字小文字を含む)、種類、実行 bit、
+- index と、追跡している file のすべてが、`HEAD` の commit と同じ。解決していない merge が無い。file は、名前 (大文字小文字を含む)、種類、実行 bit、
   byte を直接読んで比べます。
 - `shared/` の下に、commit に無い file も directory も無い。git の無視する file (`.DS_Store` など) と空の directory も
   数えます。build がそこから探して配るからです。
@@ -124,7 +125,8 @@ branch や、未 commit の変更がある checkout から配る取り違えを�
 
 `git status` が空でも、この照合は止まることがあります。`git status` は、時刻の記録、大文字小文字の設定、index のフラグ
 (assume-unchanged など) によって、実物の違いを出さないからです。改行の変換や filter の設定で byte が commit と違う
-checkout も、配る byte が違うので止まります。照合は、設定された filter を起動しません。
+checkout も、配る byte が違うので止まります。照合は、設定された filter を起動せず、file の中身も変えません。split index を使う
+checkout では、git が index を読むたびに、共有の index の時刻だけが新しくなります。
 
 `--allow-unmerged` を付けると、理由を出して続けます。使うのは、下の「前の版へ戻す」と、test 用の home に配る確認だけです。
 agent が実際の tool home に使うときは、先に user の確認を取ります。

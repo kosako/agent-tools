@@ -1,14 +1,14 @@
 # frozen_string_literal: true
 
 # 配る元の作業ツリーが、手元にある origin/main の先端と同じかを照合する (#1094)。setup.sh が build の前に呼ぶ。
-# 使い方: ruby scripts/lib/source_state.rb SCRIPT_ROOT ROOT (走らせている setup.sh のある checkout と、配る元)
+# 使い方: ruby scripts/lib/source_state.rb STARTED ROOT (走らせている setup.sh の file と、配る元)
 # stdout に 1 行だけ出す。exit: 0 = 同じ (commit の OID) / 1 = 違う (理由) / 2 = 判定できない (理由)。
 #
 # build が読むのは作業ツリーの file そのものなので、git の見立て (git status や git diff) を使わず、名前・種類・実行 bit・
 # byte を直接読んで commit の tree と比べる。git の見立ては、時刻の記録、大文字小文字の設定、index のフラグ、filter で
 # 実物と違うことがあり、filter は外の command も起動する。
 #
-# 読むだけで、何も書かない。network にも出ない (fetch はせず、partial clone で足りない object も取りに行かない)。比べる
+# 読むだけで、file の中身を変えない (split index では、git が読むたびに共有の index の時刻を新しくする)。network にも出ない (fetch はせず、partial clone で足りない object も取りに行かない)。比べる
 # 相手は手元の refs/remotes/origin/main なので、それが古いことは分からない。取り違えを見つけるためのもので、同じ OS user に
 # よる改ざんと、照合の後の変更は扱わない。
 # Spec: docs/install-and-usage.md「配る元の照合」
@@ -46,9 +46,12 @@ module SourceState
   module_function
 
   # [exit code, 1 行の説明] を返す。path は byte 列で扱う (作業ツリーの場所にも中身にも、ASCII でない名前がありうる)。
-  def check(script_root, root)
+  def check(started, root)
     root = root.b
-    unknown("script と配る元が別の checkout にある") unless File.identical?(script_root, root)
+    # 各段は、走らせている setup.sh の隣から起動する。照合する scripts/ と同じ directory の、同じ file であることを求める。
+    own = File.join(root, "scripts/setup.sh")
+    same = File.identical?(started, own) && File.identical?(File.dirname(started), File.dirname(own))
+    unknown("走らせている setup.sh が、配る元の scripts/setup.sh でない") unless same
     unknown("配る元が git の作業ツリーの root でない") unless File.identical?(git(root, "rev-parse", "--show-toplevel").chomp, root)
 
     head = oid(git(root, "rev-parse", "--verify", "HEAD^{commit}"))
@@ -68,7 +71,10 @@ module SourceState
   end
 
   def check_index(root, tree)
-    index = entries(git(root, "ls-files", "-s", "-z"), INDEX_RE) { |mode, id, stage, path| [path, stage == "0" ? [mode, id] : nil] }
+    index = entries(git(root, "ls-files", "-s", "-z"), INDEX_RE) do |mode, id, stage, path|
+      different("解決していない merge がある: #{show(path)}") unless stage == "0"
+      [path, [mode, id]]
+    end
     path = (tree.keys | index.keys).find { |name| tree[name] != index[name] }
     different("index が HEAD と違う: #{show(path)}") if path
   end
@@ -164,7 +170,7 @@ if $PROGRAM_NAME == __FILE__
   Encoding.default_external = Encoding::UTF_8
   code, line =
     begin
-      ARGV.size == 2 ? SourceState.check(*ARGV) : [SourceState::UNKNOWN, "引数は script の checkout と配る元の 2 つ"]
+      ARGV.size == 2 ? SourceState.check(*ARGV) : [SourceState::UNKNOWN, "引数は走らせている setup.sh と配る元の 2 つ"]
     rescue StandardError => e
       [SourceState::UNKNOWN, "照合が止まった (#{e.class})"]
     end

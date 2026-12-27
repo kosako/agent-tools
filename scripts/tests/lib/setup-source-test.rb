@@ -103,12 +103,14 @@ def setup(*args, env: {}, script: File.join(REPO, "scripts/setup.sh"), chdir: RE
   run(script, *args, *FLAGS, env: env, chdir: chdir)
 end
 
-# HOME の下 (repository と .git、tool home を含む) の全部の path と中身と時刻。読んだだけの時刻は見ない。
+# HOME の下 (repository と .git、tool home を含む) の全部の path と中身と時刻。読んだだけの時刻は見ない。split index の共有の
+# index は、git が読むたびに更新の時刻を変えるので、中身だけを見る。
 def snapshot
   Find.find(HOME).map do |path|
     stat = File.lstat(path)
     body = stat.symlink? ? File.readlink(path) : (stat.file? && stat.readable? ? Digest::SHA256.file(path).hexdigest : "")
-    [path, stat.ftype, stat.mode, stat.mtime.to_f, body]
+    shared = File.basename(path).start_with?("sharedindex.")
+    [path, stat.ftype, stat.mode, shared ? nil : stat.mtime.to_f, body]
   end
 end
 
@@ -184,7 +186,16 @@ when "stop"
     "an empty directory under shared" => ["shared/skills/empty", -> { FileUtils.mkdir(File.join(REPO, "shared/skills/empty")) }],
     "an ignored file under shared" => ["shared/skills/x.log", -> { write("shared/skills/x.log", "x\n") }],
     "a change with a filter" => [SKILL, -> { watch_filter; write(SKILL, skill("version two")) }],
-    "an unresolved merge" => ["index", lambda {
+    "a change with a split index" => [SKILL, lambda {
+      git("update-index", "--split-index"); write(SKILL, skill("two"))
+      assert(!Dir.glob(File.join(REPO, ".git/sharedindex.*")).empty?, "the fixture must split the index")
+    }],
+    "an unresolved merge of a file the main does not have" => ["解決していない merge がある: docs/old.md", lambda {
+      blob = git("rev-parse", "HEAD:#{SKILL}")
+      write(".git/entries", "100644 #{blob} 1\tdocs/old.md\n100644 #{blob} 3\tdocs/old.md\n")
+      run("sh", "-c", "git update-index --index-info < .git/entries")
+    }],
+    "an unresolved merge" => ["解決していない merge がある: #{SKILL}", lambda {
       blob = git("rev-parse", "HEAD:#{SKILL}")
       write(".git/entries", "0 #{'0' * 40}\t#{SKILL}\n100644 #{blob} 1\t#{SKILL}\n100644 #{blob} 2\t#{SKILL}\n")
       run("sh", "-c", "git update-index --index-info < .git/entries")
@@ -253,12 +264,27 @@ when "unknown"
   make_repo
   other = File.join(HOME, "other")
   git("worktree", "add", "-q", "--detach", other, "HEAD")
-  stops("another checkout", 2, "別の checkout", "--root", other)
+  own = "配る元の scripts/setup.sh でない"
+  stops("another checkout", 2, own, "--root", other)
   # 照合の script だけが配る元への symlink でも、走る setup.sh のある checkout で決める。
   checker = File.join(other, "scripts/lib/source_state.rb")
   File.delete(checker)
   File.symlink(File.join(REPO, "scripts/lib/source_state.rb"), checker)
-  stops("another checkout with a linked check", 2, "別の checkout", "--root", REPO, script: File.join(other, "scripts/setup.sh"))
+  stops("another checkout with a linked check", 2, own, "--root", REPO, script: File.join(other, "scripts/setup.sh"))
+  # 同じ checkout の中でも、git の無視する写しからは進まない。scripts/ ごとの写し、setup.sh だけの写し、写しの directory から
+  # setup.sh と照合の script だけを本物へ link した形 (各段は写しのまま)。
+  write(".git/info/exclude", "*.bak*\n")
+  FileUtils.cp_r(File.join(REPO, "scripts"), File.join(REPO, "scripts.bak"))
+  stops("a copy of the scripts directory", 2, own, script: File.join(REPO, "scripts.bak/setup.sh"))
+  %w[setup.sh lib/source_state.rb].each do |name|
+    File.delete(File.join(REPO, "scripts.bak", name))
+    File.symlink(File.join(REPO, "scripts", name), File.join(REPO, "scripts.bak", name))
+  end
+  stops("a copy with a linked setup.sh", 2, own, script: File.join(REPO, "scripts.bak/setup.sh"))
+  FileUtils.rm_rf(File.join(REPO, "scripts.bak"))
+  FileUtils.cp(File.join(REPO, "scripts/setup.sh"), File.join(REPO, "scripts/setup.bak.sh"))
+  stops("a copy of setup.sh", 2, own, script: File.join(REPO, "scripts/setup.bak.sh"))
+  File.delete(File.join(REPO, "scripts/setup.bak.sh"))
   code, _out, err = setup("--apply", "--root", File.join(HOME, "missing"))
   assert(code == 2 && err.include?("--root"), "a missing root must stop: #{err}")
   code, _out, err = setup("--apply", "--root", "")
@@ -308,6 +334,11 @@ when "go"
   code, out, err = setup("--quiet")
   assert(code.zero? && out.start_with?(same), "a flag without a change: #{out}#{err}")
   git("update-index", "--no-assume-unchanged", SKILL)
+  # split index でも、同じと分かる。
+  git("update-index", "--split-index")
+  code, out, err = setup("--quiet")
+  assert(code.zero? && out.start_with?(same), "a split index: #{out}#{err}")
+  git("update-index", "--no-split-index")
   # ASCII でない名前の directory にある checkout でも、locale に依らず照合できる。
   named = File.join(HOME, "配る元/agent-tools")
   git("worktree", "add", "-q", "--detach", named, "HEAD")
