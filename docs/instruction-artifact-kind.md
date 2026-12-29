@@ -62,7 +62,9 @@ instruction (public, 配布) には具体的な参照先 (planning tool の URL 
 移行、#139 / #140) に人間が置き、instruction はその note への間接ポインタだけを持つ。
 
 - agent が読む先は repo root の固定名の file 1 つ。note が指す参照先 (planning 文書など) を読むのはよいが、
-  note 由来の書込先は未確認の候補として扱い、人の確認なしに書かない (`personal-session-handoff`)。
+  note 由来の書込先は未確認の候補として扱い、人の確認なしに書かない。例外は、trusted な instruction の standing rule が
+  記録先を note に任せていて、`personal-session-handoff` の「note の記録先を使える条件」をすべて満たすときだけ (#1101)。
+  note が決めるのは記録先だけで、許可、記録の種類、記録先の範囲は standing rule が決める。
 - 読取の条件 (読む前に確かめる。正本は運用 instruction の「参照先」、手順は `personal-resume-project` /
   `personal-session-handoff`): note が regular file で、symlink でなく、大文字小文字の違いを含めて git で tracked
   でない (`.gitignore` 済みでも、他人の repo が同名の file を commit していれば読まない。大文字小文字を区別しない

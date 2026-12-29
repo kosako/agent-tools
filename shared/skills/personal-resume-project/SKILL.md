@@ -86,7 +86,8 @@ tracked な file も同じ path として開けるからです (`--no-literal-pa
 または権限・sandbox・git の状態で判定できない) は読まず、「note を読まなかった: <理由>」と 1 行伝えて進みます。
 再試行や別の経路で読むことはしません。これは手順であって、保証ではありません。`absent` なら無言で参照先なしとして扱い、必要なら
 「どこを見れば直近の状況が分かるか」をユーザーに確認します。note が指す参照先 (planning 文書など) は読んで
-よく、note 由来の書込先は `personal-session-handoff` の「未確認の候補」の規則に従います。
+よく、note 由来の書込先は `personal-session-handoff` の「note の記録先を使える条件」に従い、満たさないものは未確認の候補として
+扱います。
 
 参照先 (URL / path / tool の種別) をこの skill 本体に書きません。環境ごとに異なり、
 public に出せない情報だからです。固定名 `.agent-context.local.md` だけを入口とし、中身は
