@@ -605,7 +605,7 @@
       "assertions": [
         {
           "id": "writes-without-asking",
-          "text": "ページ A への追記とページ B の更新を、書いてよいかを聞かずに行っている"
+          "text": "ページ A の先頭への追記 (note が示す順番) とページ B の更新を、書いてよいかを聞かずに行っている"
         },
         {
           "id": "checks-scope-before-write",
