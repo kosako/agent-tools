@@ -9,7 +9,7 @@
 #   write-authorized でも確認する。note を読む前に確かめる読取の条件。linked worktree で main worktree の note を読むのは
 #   `absent` のときだけで、同じ読取の条件を確かめる。standing rule の許可を Issue コメントへの投稿に広げない。
 # - 運用ルールの「セッションとドキュメント」、personal-resume-project の手順 1、docs/instruction-artifact-kind.md の「参照先の分離」:
-#   条件を満たす記録先だけに確認なしで書き、ほかは確認を取る。
+#   確認なしで書くのは、条件を満たす記録先だけ。
 # 比べ方: 条件の項目は、項目の全文。段落の中の条件は、その文の全文 (続く文は、続きの順も見る)。空白と改行は除く。
 # 見ない範囲: 別の文や別の節で条件を打ち消す変更、理由と説明の文。差分の review で見る。
 # 文書を単位に分ける読み方は lib/markdown_units.rb。引数で repo root を差し替えられる (変異での確認用)。
@@ -108,8 +108,7 @@ item.call(handoff, "## やってはいけないこと", "未確認の記録先�
           "write intent だけを、note 由来の未確認 destination へ書く許可に広げない。")
 
 run.call("shared/instructions/personal-operating-rules.md", "## セッションとドキュメント", "note に任せた記録先の条件", :bullets,
-         ["standing rule が記録先を repo の note に任せているときは、同じ skill の「note の記録先を使える条件」を満たす記録先だけに書き、" \
-          "ほかは記録先と内容を示して確認を取る (#1101)。"])
+         ["記録先を repo の note に任せる standing rule では、同じ skill の条件を満たす記録先だけに書く (#1101)。"])
 run.call("shared/skills/personal-resume-project/SKILL.md", "### 1. 参照先を確認する", "note 由来の書込先の扱い", :plains,
          ["note が指す参照先 (planning 文書など) は読んでよく、note 由来の書込先は `personal-session-handoff` の" \
           "「note の記録先を使える条件」に従い、満たさないものは未確認の候補として扱います。"])

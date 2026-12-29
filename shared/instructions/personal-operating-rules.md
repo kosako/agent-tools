@@ -58,9 +58,8 @@ AI agent と個人 project を進めるときの共通運用ルールです。�
   更新に失敗しても作業は止めず、原因を自分で直さずに、1 行で伝える。
 - 外部のナレッジツールへの記録 (作業ログとダッシュボードの次の入口) は、user の private な instruction が記録先と
   許可範囲を明示した standing rule を持つとき、session の区切りで確認なしに書く (`personal-session-handoff` の
-  write-authorized。#563)。standing rule が記録先を repo の note に任せているときは、同じ skill の「note の記録先を使える
-  条件」を満たす記録先だけに書き、ほかは記録先と内容を示して確認を取る (#1101)。記録先 (URL) はこの instruction に
-  書かない (下の「参照先」)。
+  write-authorized。#563)。記録先を repo の note に任せる standing rule では、同じ skill の条件を満たす記録先だけに書く
+  (#1101)。記録先 (URL) はこの instruction に書かない (下の「参照先」)。
 - ドキュメントは 3 種別で扱う: 仕様 = 上書きで最新を保つ / ログ = 時系列で追記 /
   ダッシュボード = 現在地を反映。正本は外部のナレッジツール、レビューのやり取りは
   GitHub の Pull Request。
