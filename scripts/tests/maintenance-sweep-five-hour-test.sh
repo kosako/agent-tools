@@ -113,23 +113,6 @@ if reading
 end
 
 # ---- 2. 判定の順番の 2 と 3 --------------------------------------------------------------------------------------
-NUMBERED = /\A(\d+)\.[ \t]+\S/.freeze
-numbered = lambda do |text|
-  out = []
-  open = false
-  MU.prose(text).each_line do |line|
-    if line =~ NUMBERED
-      out << line.dup
-      open = true
-    elsif open && line =~ /\A[ \t]+\S/
-      out[-1] << line
-    else
-      open = false
-    end
-  end
-  out
-end
-
 [
   ["## 判定の順番",
    "2. 既知の 5h の不足 (どちらかの tool の 5h の値が有効で、残りが `start_5h_min_pct` 未満) なら、開始しない。" \
@@ -150,12 +133,12 @@ end
   body = section.call(budget, "BUDGET.md", heading)
   next if body.nil?
 
-  items = numbered.call(body)
-  labels = items.map { |it| it[NUMBERED, 1] }
+  items = MU.items(body, marker: MU::NUMBERED)
+  labels = items.map { |it| it[MU::NUMBERED, 1] }
   want_labels = heading == "## 判定の順番" ? %w[1 2 3 4] : %w[1 2 3 4 5]
   errors << "BUDGET.md の「#{heading}」の番号の並びが #{labels.inspect} (#{want_labels.inspect} のはず)" unless labels == want_labels
   [["2", want2], ["3", want3]].each do |n, want|
-    hits = items.select { |it| it[NUMBERED, 1] == n }
+    hits = items.select { |it| it[MU::NUMBERED, 1] == n }
     errors << "BUDGET.md の「#{heading}」の #{n} の全文が期待と違う" unless hits.size == 1 && sq.call(hits[0]) == sq.call(want)
   end
 end

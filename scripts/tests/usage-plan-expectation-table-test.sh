@@ -38,9 +38,6 @@ if body.nil?
   exit 1
 end
 
-# 比べ方: 空白の並びを 1 つの半角の空白にまとめ、前と後ろの空白を除く。約束する範囲は file の頭に書いたとおり。
-norm = ->(s) { s.gsub(/\s+/, " ").strip }
-
 # 節の項目の全体 ([名前, 期待])。期待はこの 1 か所だけに持つ。
 EXPECTED_ITEMS = [
   ["挙動を変える Issue",
@@ -62,18 +59,14 @@ if items.size != EXPECTED_ITEMS.size
 end
 
 EXPECTED_ITEMS.each_with_index do |(label, want), i|
-  actual = items[i] && norm.call(items[i])
-  next if actual == want
-
-  at = actual.to_s.each_char.with_index.find { |ch, j| want[j] != ch }&.last || [actual.to_s.size, want.size].min
-  errors << "#{rel} の「#{heading}」の #{i + 1} つ目の項目 (#{label}) の全文が期待と違う (#{at} 字目から。" \
-            "実際: #{actual.to_s[at, 40].inspect}、期待: #{want[at, 40].inspect})"
+  actual = items[i] ? [MU.norm(items[i])] : []
+  errors << MU.exact_unit_error("#{rel} の「#{heading}」の #{i + 1} つ目の項目 (#{label})", actual, want)
 end
 
 # 項目の外の text が無い。節の全体と、項目をつないだものが、同じ比べ方で一致する。
-unless norm.call(body) == norm.call(items.join("\n"))
-  extra = body.lines.map { |l| norm.call(l) }.reject(&:empty?)
-  items.join.lines.map { |l| norm.call(l) }.each do |l|
+unless MU.norm(body) == MU.norm(items.join("\n"))
+  extra = body.lines.map { |l| MU.norm(l) }.reject(&:empty?)
+  items.join.lines.map { |l| MU.norm(l) }.each do |l|
     at = extra.index(l)
     extra.delete_at(at) if at
   end
@@ -87,6 +80,7 @@ unless written.empty?
   errors << "#{rel} の「#{heading}」に、設定を書く subcommand (#{written.uniq.map(&:inspect).join("、")}) がある (読むのは `show` だけ)"
 end
 
+errors.compact!
 unless errors.empty?
   warn errors.map { |e| "FAIL: #{e}" }.join("\n")
   exit 1

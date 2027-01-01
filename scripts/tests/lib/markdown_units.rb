@@ -4,7 +4,7 @@
 # で読み込む。文言の検知のための最小の読み方で、Markdown の parser ではない。行ごとに読み、複数行にまたがる正規表現で
 # block を切り出さない。
 #
-# 受ける整形 (これが契約。ここに無い書き方は受けない。たとえば `~~~` の fence、`*` や番号の list、4 つ以上の backtick の
+# 受ける整形 (これが契約。ここに無い書き方は受けない。たとえば `~~~` の fence、4 つ以上の backtick の
 # fence、全角の空白での字下げ):
 # - 見出し: 行の頭の `#` の並びと、その後ろの空白か tab が 1 つ以上 (節は section、次の見出しまでの導入は lead)。照合は空白を除いて比べる (`###  2.` も `### 2.` と同じ)。
 #   level は `#` の数。fence の中の行は見出しとみなさない。
@@ -13,11 +13,15 @@
 #   blocks の dedent: 中身の各行から、始まりの fence の字下げの分までの空白を外す (一覧の中の block を走らせる形に戻す)。
 # - sh の block (info string が `sh`) の行継続: 行末の `\` と改行は、空白 1 つにつなげてから見る (sh_blocks。原文の block を
 #   つなぐのは sh_join)。ほかの block はそのまま。
-# - 項目: 行の頭の `-` と空白か tab が 1 つ以上で始まる行と、字下げした続きの行 (fence の外)。
+# - 項目 (items): 行頭の `-` (marker: NUMBERED なら `数字.`) と空白か tab に続く本文、字下げした続きの行と子の項目 (fence の外)。
 # - 一覧: 続いた項目のまとまり。空行か、字下げの無い行 (項目でない行) で終わる。
 # - 字下げした項目 (bullets): 行の頭 (字下げは可) の `-` と空白か tab で始まる行と、その `-` より深く字下げした続きの行。
 #   子の項目は親と分け、子の後ろにある親の続きの行は親に付ける。空行と fence で閉じる (番号つきの手順の下の項目もここで取る)。
 # - 段落: 空行で区切る (fence の外。fence も段落を区切る)。段落を項目の始まりで切った、項目でない部分 (plains) も取れる。
+# - 全文を比べる単位 (units_of): 段落を `-`、`*`、`+`、`数字.` の直後に空白か tab がある行で切る。字下げした子も別の単位。
+#   続きの行は、字下げがそれより浅い直近の親に付ける。親が無ければ最後の単位に付ける。各単位は norm で整える。
+# - 全文の照合: 空白と改行の並びを半角の空白 1 つにまとめ、両端を除く (norm)。整えた単位と期待を渡す。
+#   exact_unit_error は全文、unit_with_error は「。」を残して分けた文を比べる。一致する単位が 1 つなら nil、ほかは誤りの文字列を返す。
 # - 文: 「。」で区切る (fence の外。空白を除いた後で区切る)。
 # - 文のつながり: key を含む文と、その後ろに続く文 (sentence_runs)。
 # - code span: fence の外の `…`。行をまたいで折り返してよい。中の空白と折り返しを除いて比べる。
@@ -29,12 +33,17 @@ module MarkdownUnits
   FENCE = /\A[ \t]*```(.*)$/.freeze
   HEADING = /\A(#+)[ \t]+\S/.freeze
   ITEM = /\A-[ \t]+\S/.freeze
+  NUMBERED = /\A(\d+)\.[ \t]+\S/.freeze
   BULLET = /\A([ \t]*)-[ \t]+\S/.freeze
 
   module_function
 
   def squash(text)
     text.gsub(/\s+/, "")
+  end
+
+  def norm(text)
+    text.gsub(/\s+/, " ").strip
   end
 
   # 見出しから、同じか上の level の次の見出しまで。無ければ nil。
@@ -122,11 +131,11 @@ module MarkdownUnits
   end
 
   # 一覧 (続いた項目のまとまり) の列。一覧は項目の列。
-  def lists(text)
+  def lists(text, marker: ITEM)
     out = []
     open = false
     prose(text).each_line do |line|
-      if line =~ ITEM
+      if line =~ marker
         out << [] unless open
         out[-1] << line.dup
         open = true
@@ -139,9 +148,9 @@ module MarkdownUnits
     out
   end
 
-  # 項目 (`-` で始まる行と、字下げした続きの行) の列。
-  def items(text)
-    lists(text).flatten
+  # 項目の列。字下げした子の項目は親に含める。
+  def items(text, marker: ITEM)
+    lists(text, marker: marker).flatten
   end
 
   # 字下げの有無に関わらず、`-` の項目を 1 つずつ分けた列 (bullets)。子の項目は親と分ける。続きの行は、その行より浅い字下げの
@@ -177,6 +186,51 @@ module MarkdownUnits
   # 段落 (空行で区切る) の列。
   def paragraphs(text)
     prose(text).split(/\n[ \t]*\n/).reject { |para| para.strip.empty? }
+  end
+
+  def units_of(text)
+    paragraphs(text).flat_map do |para|
+      units = []
+      open = []
+      para.each_line do |line|
+        next if line.strip.empty?
+
+        depth = line[/\A[ \t]*/].size
+        open.pop while open.any? && open.last[0] >= depth
+        if units.empty? || line.match?(/\A[ \t]*(?:[-*+]|\d+\.)[ \t]/)
+          units << line.dup
+          open << [depth, units.last]
+        else
+          (open.any? ? open.last[1] : units.last) << line
+        end
+      end
+      units.map { |unit| norm(unit) }
+    end
+  end
+
+  # 一致が無ければ、先頭からいちばん長く一致する単位で、最初に違う文字の位置と前後を示す。
+  def exact_unit_error(where, units, want)
+    count = units.count(want)
+    return nil if count == 1
+    return "#{where}と同じ全文の単位が #{count} 個ある (1 個のはず)" if count > 1
+    return "#{where}の単位が無い" if units.empty?
+
+    near, at = units.map do |unit|
+      length = [unit.size, want.size].min
+      [unit, (0...length).find { |i| unit[i] != want[i] } || length]
+    end.max_by(&:last)
+    from = [at - 10, 0].max
+    "#{where}が期待と違う (#{at + 1} 文字目から。期待 #{want[from, 40].inspect}、いちばん近い単位 #{near[from, 40].inspect})"
+  end
+
+  # 期待の文をすべて持つ単位が無ければ、いちばん多く持つ単位に無い文を示す。
+  def unit_with_error(where, units, wants)
+    missing = units.map { |unit| wants - unit.split(/(?<=。)/).map(&:strip) }
+    count = missing.count(&:empty?)
+    return nil if count == 1
+    return "#{where}の文をすべて持つ単位が #{count} 個ある (1 個のはず)" if count > 1
+
+    "#{where}に、次の文が無い: #{(missing.min_by(&:size) || wants).join(" ")}"
   end
 
   # 文 (「。」で区切る) の列。どれも空白を除いた形。

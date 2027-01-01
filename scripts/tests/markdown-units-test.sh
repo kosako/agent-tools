@@ -106,6 +106,27 @@ check "containing compares without spaces", MU.containing(["a  b\n c", "x"], "a 
 check "missing lists the words that are absent", MU.missing("--marker-kind  pr\n", ["--marker-kind pr", "--title"]) == ["--title"]
 check "squash removes every kind of space", MU.squash(" a\tb\n c ") == "abc"
 
+# ---- 単位の全文と文の照合
+check "norm keeps word boundaries", MU.norm(" 甲\t 乙\n 丙 ") == "甲 乙 丙"
+steps = "導入。\n1. 親。\n   - 子。\n     続き。\n   親の続き。\n2. 次。\n本文。\n```\n3. 例。\n```\n末尾。"
+check "numbered items include children and stop at plain lines",
+      MU.items(steps, marker: MU::NUMBERED) == ["1. 親。\n   - 子。\n     続き。\n   親の続き。\n", "2. 次。\n"]
+check "units split numbered items and children and resume the parent",
+      MU.units_of(steps) == ["導入。", "1. 親。 親の続き。", "- 子。 続き。", "2. 次。 本文。", "末尾。"]
+check "units split paragraphs and indented markers only with following whitespace",
+      MU.units_of("a\nb\n\nc\n  * d\n  + e\n  10.\tf\n    11.g") == ["a b", "c", "* d", "+ e", "10. f 11.g"]
+check "one exact unit among others passes", MU.exact_unit_error("節", %w[甲 乙], "乙").nil?
+check "duplicate exact units fail", MU.exact_unit_error("節", %w[甲 甲], "甲").is_a?(String)
+check "no candidates fail", MU.exact_unit_error("節", [], "甲").is_a?(String)
+diff = MU.exact_unit_error("節", %w[甲丙 甲乙丙], "甲乙")
+check "a prefix fails at the first extra character of the closest unit", diff && diff.include?("3 文字目") && diff.include?("甲乙丙")
+wants = %w[甲。 乙。]
+check "one unit can contain other sentences too", MU.unit_with_error("節", ["甲。 他。 乙。", "甲。"], wants).nil?
+check "sentences in separate units fail", MU.unit_with_error("節", wants, wants).is_a?(String)
+check "duplicate units with all sentences fail", MU.unit_with_error("節", ["甲。乙。", "乙。甲。"], wants).is_a?(String)
+missing = MU.unit_with_error("節", ["他。", "甲。別の乙。"], wants)
+check "only whole sentences count and only missing ones are reported", missing && missing.include?("乙。") && !missing.include?("甲。")
+
 exit(@failed.zero? ? 0 : 1)
 RUBY
 
