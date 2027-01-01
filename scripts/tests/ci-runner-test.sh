@@ -17,7 +17,34 @@ real_ruby=$(ruby -rrbconfig -e 'print RbConfig.ruby')
 export RUBYOPT=--disable-gems
 
 tmp=$(mktemp -d)
-trap 'chmod -R u+rwx "$tmp" 2>/dev/null || true; rm -rf "$tmp"' EXIT
+# once と serve は同時に起動しない。各 PID は wait の直後に消し、再利用された PID に signal を送らない。
+bg=
+holder=
+first=
+cleanup_test() {
+  test_status=$?
+  set +e
+  for pid in "$bg" "$holder" "$first"; do
+    [ -n "$pid" ] || continue
+    # serve が子に TERM を送り、once が一時 directory を使って後片付けする時間を取る。
+    if kill -TERM "$pid" 2>/dev/null; then
+      retries=50
+      while kill -0 "$pid" 2>/dev/null; do
+        if [ "$retries" -eq 0 ]; then
+          kill -KILL "$pid" 2>/dev/null
+          break
+        fi
+        sleep 0.1
+        retries=$((retries - 1))
+      done
+    fi
+    wait "$pid" 2>/dev/null
+  done
+  chmod -R u+rwx "$tmp" 2>/dev/null
+  rm -rf "$tmp"
+  exit "$test_status"
+}
+trap cleanup_test EXIT
 mkdir -m 700 "$tmp/conf" "$tmp/fake" "$tmp/gh" "$tmp/gh/runners" "$tmp/docker" "$tmp/home"
 conf="$tmp/conf/ci-runner.json"
 state="$tmp/state"
@@ -572,6 +599,7 @@ start_once() {
 wait_bg() {
   rc=0
   wait "$bg" || rc=$?
+  bg=
 }
 reset
 printf '30\n' > "$tmp/docker/run-seconds"
@@ -1322,7 +1350,7 @@ reset
 printf '30\n' > "$tmp/docker/run-seconds"
 start_once running
 kill -KILL "$bg"
-wait "$bg" 2>/dev/null || true
+wait_bg 2>/dev/null
 pgrep -f -- "$tmp/fake/docker --context colima-ci run" >/dev/null ||
   fail "RS2: the docker client must still be running (the case did not reach its target state)"
 printf '0.5\n' > "$tmp/docker/run-seconds"
@@ -1544,7 +1572,7 @@ out_has A-E31 "$(busy_line "$rec")"
 [ "$(gh_list_count)" -eq "$lists" ] && [ "$(docker_count ps)" -eq 0 ] ||
   fail "A-E31: cleanup must not look at an old record whose once is alive"
 kill -KILL "$bg"
-wait "$bg" 2>/dev/null || true
+wait_bg 2>/dev/null
 run cleanup
 expect_rc 0 A-E08
 # A-E31 で作った時刻を 10 分より前にしてあるので、lock が外れれば、名前で見つからない記録として外す
@@ -1565,7 +1593,7 @@ expect_rc 0 A-E02
 out_has A-E02 "$(busy_line "$rec")"
 [ "$(gh_list_count)" -eq "$lists" ] || fail "A-E02: cleanup must not look up the runner of a record whose once is alive"
 kill -KILL "$bg"
-wait "$bg" 2>/dev/null || true
+wait_bg 2>/dev/null
 pgrep -f -- "$tmp/fake/gh" >/dev/null || fail "A-E02: the POST of the killed once must still be running (the case did not reach its target state)"
 run cleanup
 expect_rc 0 "A-E02 after KILL"
@@ -1618,7 +1646,7 @@ printf '30\n' > "$tmp/docker/run-seconds"
 start_once running
 rec=$(bg_record)
 kill -KILL "$bg"
-wait "$bg" 2>/dev/null || true
+wait_bg 2>/dev/null
 pgrep -f -- "$tmp/fake/docker --context colima-ci run" >/dev/null ||
   fail "A-E10: the docker client must still be running (the case did not reach its target state)"
 run cleanup
@@ -1638,7 +1666,7 @@ printf '30\n' > "$tmp/docker/run-seconds"
 start_once running
 rec=$(bg_record)
 kill -KILL "$bg"
-wait "$bg" 2>/dev/null || true
+wait_bg 2>/dev/null
 kill_client || fail "A-E12: the orphaned docker client must still be running (the case did not reach its target state)"
 rm -f "$tmp/docker/running-$rec"
 # 若い記録は、container が後から現れうるので残す (B-E31)。ここでは作った時刻を 10 分より前にする
@@ -1693,6 +1721,7 @@ wait_file "$tmp/held" A-E21
 run cleanup
 kill "$holder" 2>/dev/null || true
 wait "$holder" 2>/dev/null || true
+holder=
 expect_rc 0 A-E21
 out_has A-E21 "$(busy_line "$n1")"
 out_has A-E22 "$n2 は名前で見つからず、作ってから 10 分たっているので、記録を外しました"
@@ -1720,6 +1749,7 @@ expect_rc 0 "A-E32 second"
 out_has A-E32 "$(busy_line "$n1")"
 first_rc=0
 wait "$first" || first_rc=$?
+first=
 [ "$first_rc" -eq 0 ] || fail "A-E32: the first cleanup must succeed, got $first_rc ($(cat "$tmp/out-first"))"
 grep -F -e "$n1 の後片付けを済ませました" "$tmp/out-first" >/dev/null || fail "A-E32: the first cleanup must clean the record: $(cat "$tmp/out-first")"
 [ "$(grep -c -E ' DELETE [0-9]+$' "$tmp/gh/events.log")" -eq 1 ] || fail "A-E32: the registration must be deleted only once"
@@ -1849,7 +1879,7 @@ wait_docker_event RUN-DELAY B-E31
 rec=$(bg_record)
 [ -n "$rec" ] || fail "B-E31: the record must be visible"
 kill -KILL "$bg"
-wait "$bg" 2>/dev/null || true
+wait_bg 2>/dev/null
 pgrep -f -- "$tmp/fake/docker --context colima-ci run" >/dev/null ||
   fail "B-E31: the docker client must still be running (the case did not reach its target state)"
 [ ! -e "$tmp/docker/running-$rec" ] || fail "B-E31: the container must not be there yet (the case did not reach its target state)"
@@ -2107,6 +2137,7 @@ expect_rc 0 "B-E04 second"
 out_has B-E04 "$(busy_line "$n1")"
 first_rc=0
 wait "$first" || first_rc=$?
+first=
 [ "$first_rc" -eq 0 ] || fail "B-E04: the first cleanup must succeed, got $first_rc ($(cat "$tmp/out-first"))"
 grep -F -e "$(stopped_line "$n1")" "$tmp/out-first" >/dev/null || fail "B-E04: the first cleanup must stop the container: $(cat "$tmp/out-first")"
 [ "$(stop_calls "$n1")" -eq 1 ] || fail "B-E04: only one cleanup may stop the container (stops: $(stop_calls "$n1"))"
@@ -2123,6 +2154,7 @@ run cleanup
 expect_rc 0 "B-E26 TERM second"
 out_has "B-E26 TERM" "$(busy_line "$n1")"
 wait "$first" 2>/dev/null || true
+first=
 [ -e "$state/$n1.json" ] || fail "B-E26 TERM: the record must be kept when the cleanup is stopped"
 invariant "B-E26 TERM"
 converge "B-E26 TERM"
@@ -2135,6 +2167,7 @@ start_cleanup
 wait_docker_event STOP-DELAY "B-E26 KILL"
 kill -KILL "$first"
 wait "$first" 2>/dev/null || true
+first=
 pgrep -f -- "$tmp/fake/docker --context colima-ci stop" >/dev/null ||
   fail "B-E26 KILL: the docker stop of the killed cleanup must still be running (the case did not reach its target state)"
 [ -e "$state/$n1.json" ] || fail "B-E26 KILL: the record must be kept when the cleanup is killed"
