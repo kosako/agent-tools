@@ -6,6 +6,7 @@ require "open3"
 require "rbconfig"
 require "digest"
 require "time"
+require_relative "packet-dates"
 
 SOURCE = File.expand_path(ARGV.fetch(0))
 ROOT = File.expand_path(ARGV.fetch(1))
@@ -239,12 +240,14 @@ File.write(File.join(RUN, "done.txt"), "0\n")
 assert(list_row["run_status"] == "finished", "finished run")
 update("run-start", { "run" => RUN, "tab" => "#7" }, 1)
 update("result", { "run" => RUN + "-wrong", "entry" => "PRIVATE-ENTRY", "next" => "PRIVATE-NEXT" }, 1)
-result = update("result", "run" => RUN, "entry" => "PRIVATE-ENTRY\n\tline two", "next" => "PRIVATE-NEXT")
+result, entries = with_dated_entries("worker/codex\n\nPRIVATE-ENTRY") do
+  update("result", "run" => RUN, "entry" => "PRIVATE-ENTRY\n\tline two", "next" => "PRIVATE-NEXT")
+end
 assert(result["updated_changed"] && current.state == "open", "result time/state")
 assert(current.last_run == RUN && current.run.nil? && current.tab.nil?, "result moves launch record")
 assert(File.read(PATH_PACKET).include?("last_run: #{RUN.to_json}\n"), "quoted last_run")
 assert(list_row.values_at("run", "run_status", "tab", "last_run") == [nil, nil, nil, RUN], "list completed run")
-assert(Packet.sections(current.body)["結果"].include?("### #{Time.now.strftime('%Y-%m-%d')} worker/codex\n\nPRIVATE-ENTRY"), "dated result")
+assert(entries.any? { |entry| Packet.sections(current.body)["結果"].include?(entry) }, "dated result")
 assert(Packet.sections(current.body)["結果"].include?("original result"), "result appends")
 assert(Packet.sections(current.body)["次の入口"].strip == "PRIVATE-NEXT", "next overwritten")
 update("stop", { "run" => RUN + "-wrong", "role" => "orchestrator/claude", "entry" => "PRIVATE-ENTRY", "next" => "PRIVATE-NEXT" }, 1)
@@ -279,11 +282,13 @@ RUBY
   before_sha = Digest::SHA256.file(PATH_PACKET).hexdigest
   data = payload("run-start", "run" => RUN, "tab" => "#7")
   assert(data["expected_sha256"] == before_sha, "A05 expected digest comes from old packet")
-  result = call_update(data, env: { "RUBYOPT" => "-r#{rename_hook}", "PACKET_RENAME_LOG" => rename_log })
+  result, entries = with_dated_entries("orchestrator/claude\n\n担当を #{worker} から codex に変えた (Codex の worker への委譲の起動)") do
+    call_update(data, env: { "RUBYOPT" => "-r#{rename_hook}", "PACKET_RENAME_LOG" => rename_log })
+  end
   front = current
-  entry = "### #{Time.now.strftime('%Y-%m-%d')} orchestrator/claude\n\n担当を #{worker} から codex に変えた (Codex の worker への委譲の起動)"
+  entry = entries.find { |candidate| Packet.sections(front.body)["結果"].rstrip.end_with?(candidate) }
   assert(front.worker == "codex" && front.run == RUN && front.tab == "#7", "A02/A03 changes worker with launch record")
-  assert(Packet.sections(front.body)["結果"].rstrip.end_with?(entry), "A02/A03 records original worker")
+  assert(entry, "A02/A03 records original worker")
   assert(result["updated_changed"] && front.unpublished? && (Time.now.to_i - front.updated.to_i).abs <= 2,
          "A02/A03 updates timestamp and marks unpublished")
   assert(File.readlines(rename_log).size == 1 && result["sha256"] == Digest::SHA256.file(PATH_PACKET).hexdigest,
@@ -361,13 +366,17 @@ update("run-start", "run" => RUN, "tab" => "#7")
 update("review", { "pr" => 123 }, 1)
 
 # entry と done (#782)。行の ID は #782 の期待値の表。
-today = Time.now.strftime("%Y-%m-%d")
-heading = ->(role) { "### #{today} #{role}\n\nPRIVATE-ENTRY" }
+def append_entry(role, values = {})
+  with_dated_entries("#{role}\n\nPRIVATE-ENTRY") do
+    update("entry", { "role" => role, "entry" => "PRIVATE-ENTRY" }.merge(values))
+  end
+end
+
 # E01: open の worker の追記。結果を足し、次の入口を置き換え、state を渡した値にする。依頼と pr は変えない。
 reset(ORIGINAL.sub("state: open", "state: open\npr: 5"))
-result = update("entry", "role" => "worker/claude", "entry" => "PRIVATE-ENTRY", "next" => "PRIVATE-NEXT", "state" => "open")
+result, entries = append_entry("worker/claude", "next" => "PRIVATE-NEXT", "state" => "open")
 secs = Packet.sections(current.body)
-assert(secs["結果"].include?("original result") && secs["結果"].rstrip.end_with?(heading.("worker/claude")), "E01 appends worker entry")
+assert(secs["結果"].include?("original result") && secs["結果"].rstrip.end_with?(*entries), "E01 appends worker entry")
 assert(secs["次の入口"].strip == "PRIVATE-NEXT" && secs["依頼"].strip == "original request", "E01 next replaced, request kept")
 assert(current.state == "open" && current.pr == 5 && result["updated_changed"], "E01 state, pr, updated")
 # E02: blocked の worker が blocked を渡す。起動の記録は作らない。
@@ -378,15 +387,15 @@ assert(Packet.sections(current.body)["次の入口"].strip == "original next", "
 # E03・E05: review の packet には追記だけ。review と pr を保つ。
 { "worker/claude" => "E03", "reviewer/codex" => "E05" }.each do |role, id|
   reset(ORIGINAL.sub("state: open", "state: review\npr: 5"))
-  update("entry", "role" => role, "entry" => "PRIVATE-ENTRY")
+  _, entries = append_entry(role)
   assert(current.state == "review" && current.pr == 5, "#{id} review and pr kept")
-  assert(Packet.sections(current.body)["結果"].rstrip.end_with?(heading.(role)), "#{id} entry appended")
+  assert(Packet.sections(current.body)["結果"].rstrip.end_with?(*entries), "#{id} entry appended")
   assert(Packet.sections(current.body)["次の入口"].strip == "original next", "#{id} next kept")
 end
 # E04: open の reviewer の追記。結果だけが変わる。
 reset
-update("entry", "role" => "reviewer/claude", "entry" => "PRIVATE-ENTRY")
-assert(current.state == "open" && Packet.sections(current.body)["結果"].rstrip.end_with?(heading.("reviewer/claude")), "E04 reviewer entry")
+_, entries = append_entry("reviewer/claude")
+assert(current.state == "open" && Packet.sections(current.body)["結果"].rstrip.end_with?(*entries), "E04 reviewer entry")
 # E06・E07: blocked から open に戻す。last_run があっても受ける (委譲した worker の再開は run-start の手順で守る)。
 ["", "\nlast_run: #{RUN.to_json}"].each do |extra|
   reset(ORIGINAL.sub("state: open", "state: blocked#{extra}"))
@@ -444,10 +453,16 @@ reset(ORIGINAL.sub("## 次の入口\n\noriginal next\n", ""))
 assert(update("entry", { "role" => "worker/claude", "entry" => "PRIVATE-ENTRY" }, 1)["reason_code"] == "invalid_packet", "R10 missing section")
 # N04: 新しい role の見出しを、publish が最新節として、pull が entry の境界として読む。
 reset
-%w[worker/claude reviewer/codex].each { |role| update("entry", "role" => role, "entry" => "PRIVATE-ENTRY #{role}") }
+worker_headings, reviewer_headings = %w[worker/claude reviewer/codex].map do |role|
+  _, headings = with_dated_entries(role) { update("entry", "role" => role, "entry" => "PRIVATE-ENTRY #{role}") }
+  headings
+end
 secs = Packet.sections(current.body)
-assert(Packet.latest_result(secs).start_with?("### #{today} reviewer/codex") && Packet.latest_result(secs).include?("PRIVATE-ENTRY reviewer/codex"), "N04 publish reads latest entry")
-assert(Packet.result_entries(secs["結果"]).map(&:first) == ["### 2026-01-01 worker/codex", "### #{today} worker/claude", "### #{today} reviewer/codex"], "N04 pull splits entries")
+latest = Packet.latest_result(secs)
+reviewer_heading = reviewer_headings.find { |heading| latest.start_with?(heading) }
+assert(reviewer_heading && latest.include?("PRIVATE-ENTRY reviewer/codex"), "N04 publish reads latest entry")
+actual = Packet.result_entries(secs["結果"]).map(&:first)
+assert(worker_headings.any? { |heading| actual == ["### 2026-01-01 worker/codex", heading, reviewer_heading] }, "N04 pull splits entries")
 
 # Input validation is exit 2 and must preserve bytes.
 reset
@@ -626,8 +641,10 @@ update("run-start", { "run" => RUN, "tab" => "#7", "expected_run" => RUN }, 1)
 reset(ORIGINAL.sub("state: open", "state: blocked"))
 update("run-start", { "run" => RUN, "tab" => "#7", "expected_run" => RUN }, 1)
 reset
-update("round", "request" => "PRIVATE-REQUEST", "next" => "PRIVATE-NEXT", "review_entry" => "PRIVATE-ENTRY")
-assert(current.body.include?("### #{Time.now.strftime('%Y-%m-%d')} reviewer/claude\n\nPRIVATE-ENTRY"), "reviewer entry appended")
+_, entries = with_dated_entries("reviewer/claude\n\nPRIVATE-ENTRY") do
+  update("round", "request" => "PRIVATE-REQUEST", "next" => "PRIVATE-NEXT", "review_entry" => "PRIVATE-ENTRY")
+end
+assert(entries.any? { |entry| current.body.include?(entry) }, "reviewer entry appended")
 ["", "## injected", "<!-- comment -->", "### 2026-01-01 worker/codex", "ok\n  **次の入口**  "].each do |entry|
   update("round", { "request" => "PRIVATE-REQUEST", "next" => "PRIVATE-NEXT", "review_entry" => entry }, 2)
 end
