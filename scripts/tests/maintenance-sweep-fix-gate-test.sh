@@ -10,6 +10,7 @@
 #   ものを含む)・題名・本文のどれか 1 つにだけある値で止まり (exit 1)、clean なら exit 0、材料の git が失敗
 #   したら exit 0 にならない (fail-closed)。gate は偽の HOME に置いた repo の gate で、止める値は偽の HOME の
 #   local pattern file に置く。
+# - 色の設定によらず両方の差分を --no-color で渡し、入力が同じで行頭の token を検出することを見る。理由の文や別の段落は照合しない (#1104)。
 # - gate の前に範囲が直線の履歴であることを確かめる。merge commit があれば止まる (#522)。その列挙の前に
 #   `git merge-base --is-ancestor` で base が branch の祖先であることを確かめ、祖先でないときと検査が失敗したときの
 #   両方で、理由を分けて止まる (#991)。再開の節が、戻した base と branch の祖先関係をどこで確かめるかを書いている。
@@ -86,6 +87,13 @@ else
     at = rest.index(MU.squash('"$gate" --stdin'))
     input = at ? rest[0...at] : ""
     errors << "公開前の gate に pipe で入力を渡していない" unless input.end_with?("|")
+    # T07: 差分を作る command ごとに、次の && までを比べる (#1104)。
+    [
+      'git diff "$base" "$branch" --text --no-textconv --no-ext-diff --no-color',
+      'git log -p --format= "$base".."$branch" --text --no-textconv --no-ext-diff --no-color',
+    ].each do |command|
+      errors << "公開前の gate に色なしの差分を渡していない: #{command}" unless input.include?(MU.squash("#{command} &&"))
+    end
     {
       'git diff "$base" "$branch"' => "累積差分",
       'git log --format=%B "$base".."$branch"' => "base 以降の全 commit の message",
@@ -175,10 +183,17 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 home="$tmp/home"
 gate_bin="$home/.claude/agent-tools/scripts/personal-public-safety-gate"
 mkdir -p "$(dirname "$gate_bin")" "$home/.config/agent-tools"
-cp "$gate_src" "$gate_bin"
+cp "$gate_src" "$gate_bin.rb"
+cat > "$gate_bin" <<'SH'
+#!/bin/sh
+cat > "$HOME/gate.stdin" || exit 2
+exec ruby "$0.rb" "$@" < "$HOME/gate.stdin"
+SH
 chmod +x "$gate_bin"
 marker=sweep-fix-gate-marker
 printf '%s\n' "$marker" > "$home/.config/agent-tools/public-safety-patterns.local"
+# local pattern は色が付いても一致するので、直前の英数字を区別する既定の token を組み立てる。
+line_token=$(ruby -e 'print "ghp_" + "a" * 36')
 
 repo="$tmp/repo"
 git init -q "$repo"
@@ -237,10 +252,18 @@ make_merge_fix() {
 # $1 = base、$2 = 題名、$3 = 本文の file。
 run_block() {
   rc=0
+  rm -f "$home/gate.stdin"
   # shell_argv は下の case で決めた定数 (sh / zsh -f) なので、分割して渡す。
   # shellcheck disable=SC2086
   (cd "$repo" && env -u BASH_ENV -u ENV HOME="$home" base="$1" branch=sweep/fix-1 title="$2" body_file="$3" \
     $shell_argv "$tmp/gate-block.sh") > "$tmp/out" 2>&1 || rc=$?
+}
+
+# 色の設定は切り出した block の実行中だけ有効にする。
+run_colored_block() {
+  git config --file "$GIT_CONFIG_GLOBAL" "$1" always
+  run_block "$base" "$title_clean" "$tmp/body-clean.md"
+  git config --file "$GIT_CONFIG_GLOBAL" --unset "$1"
 }
 
 blocked() {
@@ -256,10 +279,42 @@ for shell in sh zsh; do
   esac
   ran=$((ran + 1))
 
+  # T01・T02: 最後の commit が行頭に足した token を、どちらの色設定でも検出する。
+  make_fix "$line_token" 'clean message'
+  for key in color.ui color.diff; do
+    run_colored_block "$key"
+    blocked || fail "[$shell] $key=always で行頭の token を止めない (rc=$rc)"
+  done
+
+  # T05: 後で消した token は各 commit の差分だけに残る。削除行でも検出するので、色の有無は T03 で見る。
+  git -C "$repo" show "$base:doc.md" > "$repo/doc.md"
+  git -C "$repo" commit -q -a -m 'docs: remove line'
+  git -C "$repo" diff --quiet "$base" sweep/fix-1 || fail "[$shell] T05 の累積差分が空でない"
+  for key in color.ui color.diff; do
+    run_colored_block "$key"
+    blocked || fail "[$shell] $key=always で途中の commit の token を止めない (rc=$rc)"
+  done
+
   # (a) どこにも値が無ければ通る。
   make_fix 'clean line' 'clean message'
   run_block "$base" "$title_clean" "$tmp/body-clean.md"
   [ "$rc" -eq 0 ] || fail "[$shell] clean な入力で gate の command が exit 0 でない (rc=$rc): $(cat "$tmp/out")"
+
+  # T03・T04・T06: 同じ branch で比較する。commit の message の前が累積差分、後が各 commit の差分。
+  mv "$home/gate.stdin" "$tmp/plain.stdin"
+  ruby - "$tmp/plain.stdin" "$shell" <<'RUBY'
+plain = File.binread(ARGV[0])
+abort "FAIL: [#{ARGV[1]}] 既定の入力に ESC がある" if plain.include?("\x1b")
+before, _, after = plain.partition("clean message\n")
+unless [before, after].all? { |part| part.lines.include?("+clean line\n") }
+  abort "FAIL: [#{ARGV[1]}] 累積差分か各 commit の差分に追加行が無い"
+end
+RUBY
+  for key in color.ui color.diff; do
+    run_colored_block "$key"
+    [ "$rc" -eq 0 ] || fail "[$shell] $key=always で clean な入力を止めた (rc=$rc)"
+    cmp -s "$tmp/plain.stdin" "$home/gate.stdin" || fail "[$shell] $key=always で gate の入力が変わった"
+  done
 
   # (b) commit の message にだけ値がある。
   make_fix 'clean line' "worktree: $marker"
