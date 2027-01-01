@@ -18,7 +18,11 @@ fail() {
   exit 1
 }
 
-# value flag を持つ全 entrypoint (--root は共通の value flag)。
+# このループでは、Cli.parse で --root を受け取り、--help で usage を 1 行だけ出す次の 8 本を検査する。
+# sync.sh、connect.sh、status.sh、doctor.sh、build.sh、register.sh、check-manifests.sh、check-injection.sh。
+# expand-vendored-policy.sh は Cli.parse を使うが、usage が複数行なので対象外。
+# setup.sh は shell で引数を解析し、引数エラー時に usage を stderr に出すため、このループから除く。
+# setup.sh の --opencode-home の値欠落は後段で検査する。
 COMMANDS="sync connect status doctor build register check-manifests check-injection"
 
 for cmd in $COMMANDS; do
