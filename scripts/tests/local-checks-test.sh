@@ -16,7 +16,7 @@ safe_run="$repo_root/shared/scripts/personal-safe-run.rb"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # この machine の git の設定 (commit の hook など) を、fixture の repo に効かせない。
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+isolate_git_fixture_env "$tmp"
 mkdir "$tmp/deploy" "$tmp/bin"
 cp "$src" "$tmp/deploy/personal-local-checks.rb"
 cp "$safe_run" "$tmp/deploy/personal-safe-run"

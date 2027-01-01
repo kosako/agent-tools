@@ -15,14 +15,9 @@ pr_limit=$(sed -n 's/^  PR_LIMIT = "\([0-9][0-9]*\)"$/\1/p' "$src")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-GIT_CONFIG_SYSTEM=/dev/null
-export GIT_CONFIG_SYSTEM
-GIT_CONFIG_GLOBAL="$tmp/gitconfig"
-export GIT_CONFIG_GLOBAL
+isolate_git_fixture_env "$tmp"
 git config --file "$GIT_CONFIG_GLOBAL" user.name test
 git config --file "$GIT_CONFIG_GLOBAL" user.email test@example.com
-git config --file "$GIT_CONFIG_GLOBAL" init.defaultBranch main
-git config --file "$GIT_CONFIG_GLOBAL" core.hooksPath /dev/null
 
 # 偽の gh。応答は fixture の file から返し、呼び出しの argv を log に残す。
 mkdir -p "$tmp/bin" "$tmp/fx"
@@ -50,7 +45,9 @@ export FX
 git init -q --bare "$tmp/origin.git"
 git init -q "$tmp/repo"
 git -C "$tmp/repo" remote add origin "$tmp/origin.git"
-git -C "$tmp/repo" commit -q --allow-empty -m base
+echo base > "$tmp/repo/base.txt"
+git -C "$tmp/repo" add base.txt
+git -C "$tmp/repo" commit -q -m base
 git -C "$tmp/repo" push -q origin main
 
 printf '{"full_name":"me/proj","default_branch":"main","owner":{"login":"me","type":"User"}}' > "$FX/repo.json"

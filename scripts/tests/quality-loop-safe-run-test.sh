@@ -44,13 +44,9 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-GIT_CONFIG_SYSTEM=/dev/null
-export GIT_CONFIG_SYSTEM
-GIT_CONFIG_GLOBAL="$tmp/gitconfig"
-export GIT_CONFIG_GLOBAL
+isolate_git_fixture_env "$tmp"
 git config --file "$GIT_CONFIG_GLOBAL" user.name test
 git config --file "$GIT_CONFIG_GLOBAL" user.email test@example.com
-git config --file "$GIT_CONFIG_GLOBAL" init.defaultBranch main
 
 repo="$tmp/repo"
 git init -q "$repo"
