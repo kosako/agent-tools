@@ -3,6 +3,7 @@
 # 偽の子は、計画の file のとおりに動いて終わり、起動・TERM・終わりを時刻つきで events.log に書く。serve の間と期限の定数は、
 # load して短くする (子の process ではなく、serve の process の中の値なので効く)。本物の子 (once と cleanup) を起こす経路と、
 # PR 1 の不変条件の検査は、ci-runner-test.sh の serve の case が見る。実物の GitHub・docker・HOME には触れない。
+# 子を起こすまでの間隔は、起動の遅れを含めないように serve の中で記録した時刻で測る。
 # 引数で本体の source を差し替えられる (変異での確認用): <personal-ci-runner.rb>
 set -eu
 
@@ -15,12 +16,34 @@ src=${1:-"$repo_root/shared/scripts/personal-ci-runner.rb"}
 real_ruby=$(ruby -rrbconfig -e 'print RbConfig.ruby')
 
 tmp=$(mktemp -d)
-cleanup_tmp() {
-  pkill -KILL -f -- "$tmp/" 2>/dev/null || true
-  chmod -R u+rwx "$tmp" 2>/dev/null || true
+# serve の引数には一時 directory がない。wait するまで PID を保持する (S22 では 2 つ)。
+bg=
+bg_first=
+cleanup_test() {
+  test_status=$?
+  set +e
+  for pid in "$bg" "$bg_first"; do
+    [ -n "$pid" ] || continue
+    # serve が子に TERM を送って回収するまで最大 5 秒待つ。
+    if kill -TERM "$pid" 2>/dev/null; then
+      retries=50
+      while kill -0 "$pid" 2>/dev/null; do
+        if [ "$retries" -eq 0 ]; then
+          kill -KILL "$pid" 2>/dev/null
+          break
+        fi
+        sleep 0.1
+        retries=$((retries - 1))
+      done
+    fi
+    wait "$pid" 2>/dev/null
+  done
+  pkill -KILL -f -- "$tmp/" 2>/dev/null
+  chmod -R u+rwx "$tmp" 2>/dev/null
   rm -rf "$tmp"
+  exit "$test_status"
 }
-trap cleanup_tmp EXIT
+trap cleanup_test EXIT
 mkdir -m 700 "$tmp/conf" "$tmp/stub" "$tmp/home"
 conf="$tmp/conf/ci-runner.json"
 state="$tmp/state"
@@ -103,6 +126,13 @@ eval(ENV.fetch("SERVE_EXTRA"))
 trace_file = File.join(ENV.fetch("STUB_DIR"), "parent.log")
 trace = ->(repo, event, *values) { File.open(trace_file, "a") { |f| f.puts(([repo, event] + values).join(" ")) } }
 original_now = CiRunner.method(:now)
+original_run = CiRunner.method(:run_serve)
+CiRunner.define_singleton_method(:run_serve) do |repos, output|
+  delay = ENV["CI_RUNNER_TEST_DELAY_SERVE"].to_s
+  sleep Float(delay) unless delay.empty?
+  trace.call("serve", "LOOP", original_now.call)
+  original_run.call(repos, output)
+end
 record_finish = false
 finished_at = nil
 CiRunner.define_singleton_method(:now) do
@@ -112,6 +142,7 @@ CiRunner.define_singleton_method(:now) do
 end
 original_spawn = CiRunner.method(:spawn_serve_child)
 CiRunner.define_singleton_method(:spawn_serve_child) do |children, child, output|
+  trace.call("cleanup", "ATTEMPT", original_now.call) if child[:kind] == :cleanup
   started = original_spawn.call(children, child, output)
   trace.call(child[:repo].tr("/", "_"), "START", children.values.last[:started]) if started && child[:repo]
   started
@@ -159,12 +190,14 @@ wait_bg() {
     if [ "$i" -ge 400 ]; then
       kill -KILL "$bg" 2>/dev/null || true
       wait "$bg" 2>/dev/null || true
+      bg=
       fail "${1:-serve}: serve did not return within 20 seconds"
     fi
     sleep 0.05
   done
   rc=0
   wait "$bg" || rc=$?
+  bg=
 }
 mono() { ruby -e 'print Process.clock_gettime(Process::CLOCK_MONOTONIC)'; }
 count() { # $1=key  $2=語 (START・EXIT・TERM など)。events.log の行の数
@@ -178,16 +211,17 @@ wait_count() { # $1=key  $2=語  $3=数  $4=case。数に届くまで待つ (最
     sleep 0.05
   done
 }
-# key の n 回目の終わりから n+1 回目の起動までの秒 (間の表の「子が終わった時刻から」)
-gap_end_start() { # $1=key  $2=n (1 から)
+# cleanup を起こそうとした時刻の差。初回は loop に入ってから、再試行は前の試行から測る。
+cleanup_gap() { # $1=試行の回数 (1 から)
   ruby -e '
-    key, n = ARGV[1], ARGV[2].to_i
-    ev = File.readlines(ARGV[0]).map(&:split).select { |_, _, k, _| k == key }
-    ends = ev.select { |e| %w[EXIT KILL-SELF].include?(e[3]) }.map { |e| e[0].to_f }
-    starts = ev.select { |e| e[3] == "START" }.map { |e| e[0].to_f }
-    abort "no data" unless ends[n - 1] && starts[n]
-    printf("%.2f", starts[n] - ends[n - 1])
-  ' -- "$tmp/stub/events.log" "$1" "$2"
+    n = ARGV[1].to_i
+    rows = File.readlines(ARGV[0]).map(&:split)
+    loop_start = rows.find { |key, event, _| key == "serve" && event == "LOOP" }
+    attempts = rows.select { |key, event, _| key == "cleanup" && event == "ATTEMPT" }
+    previous = n == 1 ? loop_start : attempts[n - 2]
+    abort "missing cleanup timing for attempt #{n}" unless previous && attempts[n - 1]
+    print Float(attempts[n - 1][2]) - Float(previous[2])
+  ' -- "$tmp/stub/parent.log" "$1"
 }
 gap_start_start() { # $1=key  $2=n (1 から)。親が保存した n 回目と n+1 回目の起動の間の秒
   ruby -e '
@@ -208,8 +242,7 @@ scheduled_interval() { # $1=key  $2=n (1 から)  $3=START または NEXT。親�
   ' -- "$tmp/stub/parent.log" "$1" "$2" "$3"
 }
 # key の n 回目の終わりから n+1 回目の起動までの秒を、親が保存した時刻で測る (once_finished の時刻と、serve が起動に使った
-# 時刻)。子の exec と scheduling の遅れを含まない。下限で予定より早く起こさないことを、上限 (予定 + 0.6 秒) で予定より
-# 遅く起こさないことを見る。上限に入るのは serve の loop の遅れだけ。
+# 時刻)。次の子が START を書くまでの遅れを含めず、serve が予定どおりに起こしたかを見る。
 gap_finish_start() { # $1=key  $2=n (1 から)
   ruby -e '
     key, n = ARGV[1], ARGV[2].to_i
@@ -254,12 +287,12 @@ mkdir -m 700 "$state"
 printf '{"repo":"kosako/a","name":"agent-tools-ci-0000000000000009","container":"agent-tools-ci-0000000000000009","created_at":1}' > "$state/agent-tools-ci-0000000000000009.json"
 chmod 600 "$state/agent-tools-ci-0000000000000009.json"
 before=$(shasum -a 256 "$state/agent-tools-ci-0000000000000009.json")
-t0=$(mono)
+[ -z "${CI_RUNNER_TEST_DELAY_S12:-}" ] || printf '%s\n' "$CI_RUNNER_TEST_DELAY_S12" > "$tmp/stub/delay-cleanup-0"
 start_serve
 wait_count kosako_a START 1 S12
 wait_count cleanup EXIT 1 S12
-first_cleanup=$(awk '$3 == "cleanup" && $4 == "START" { print $1; exit }' "$tmp/stub/events.log")
-between "$(ruby -e 'printf("%.2f", ARGV[0].to_f - ARGV[1].to_f)' -- "$first_cleanup" "$t0")" 0 1.5 "S12: the first cleanup must start at once"
+first_gap=$(cleanup_gap 1)
+between "$first_gap" 0 0.6 "S12: serve must attempt the first cleanup as soon as the loop starts"
 stop_serve S18
 [ "$rc" -eq 0 ] || fail "S18: expected exit 0, got $rc ($(cat "$tmp/out"))"
 between "$(took_since "$sent")" 0 2 "S18: serve must return as soon as the children end"
@@ -302,7 +335,7 @@ stop_serve S02
 between "$(scheduled_interval kosako_a 1 START)" 1.99 2.01 "S02: the next once is scheduled GAP seconds after the previous start"
 between "$(scheduled_interval kosako_a 2 START)" 1.99 2.01 "S02: the third once is scheduled GAP seconds after the previous start"
 between "$(gap_start_start kosako_a 1)" 1.9 2.6 "S02: the next once starts GAP seconds after the previous start"
-between "$(gap_end_start kosako_a 2)" 0 1 "S02: no extra wait after a long enough exit 0"
+between "$(gap_finish_start kosako_a 2)" 0 1 "S02: no extra wait after a long enough exit 0"
 
 # S01: exit 0 でも QUICK より短い -> 失敗と同じ倍の間 (1・2 秒)
 reset kosako/a
@@ -429,15 +462,13 @@ CiRunner.define_singleton_method(:serve_child_command) do |*a|
     [RbConfig.ruby, ENV.fetch("STUB_CHILD"), *a]
   end
 end'
-t0=$(mono)
 start_serve
 wait_count cleanup START 1 S10b
-first_cleanup=$(awk '$3 == "cleanup" && $4 == "START" { print $1; exit }' "$tmp/stub/events.log")
 stop_serve S10b
 [ "$(grep -c 'cleanup を起こせませんでした' "$tmp/out" || true)" -eq 2 ] ||
   fail "S10b: the cleanup start must fail twice (the case did not reach its target state): $(cat "$tmp/out")"
-between "$(ruby -e 'printf("%.2f", ARGV[0].to_f - ARGV[1].to_f)' -- "$first_cleanup" "$t0")" 1.5 4.5 \
-  "S10b: a failed cleanup start must be retried after the first failure wait, not the cleanup interval"
+between "$(cleanup_gap 2)" 0.99 1.6 "S10b: retry cleanup one second after the first failure"
+between "$(cleanup_gap 3)" 0.99 1.6 "S10b: retry cleanup one second after the second failure"
 
 # ---- signal の時機 -------------------------------------------------------------------------------------------------
 # S14・S15: 子を起こした直後に signal -> その子にも TERM が届く (届かなければ 300 秒の子が残り、期限で exit 1 になる)。
@@ -539,6 +570,7 @@ plan cleanup "0.05 0"
 start_serve
 wait_count kosako_a START 1 S22
 bg_first=$bg
+bg=
 out_first=$(cat "$tmp/out")
 env HOME="$tmp/home" AGENT_TOOLS_CI_RUNNER_CONFIG="$conf" AGENT_TOOLS_CI_RUNNER_STATE_DIR="$state" GH_REPO= GH_HOST= \
   STUB_DIR="$tmp/stub" STUB_CHILD="$tmp/stub/child" SERVE_EXTRA= "$real_ruby" -e "$serve_main" -- "$src" serve > "$tmp/out2" 2>&1 < /dev/null &
@@ -548,6 +580,7 @@ wait_bg S22
 grep -F -e "同じ state の serve が動いています" "$tmp/out2" >/dev/null || fail "S22: unexpected output: $(cat "$tmp/out2")"
 [ "$(count kosako_a START)" -eq 1 ] || fail "S22: the second serve must not start children"
 bg=$bg_first
+bg_first=
 stop_serve S22
 
 # S23: serve を KILL で落とし、子が残ったまま 2 つ目の serve を起こす -> lock を取れる (子は lock を継いでいない)
@@ -558,6 +591,7 @@ start_serve
 wait_count kosako_a START 1 S23
 kill -KILL "$bg"
 wait "$bg" 2>/dev/null || true
+bg=
 pgrep -f -- "$tmp/stub/child" >/dev/null || fail "S23: the once child must still be running (the case did not reach its target state)"
 start_serve
 wait_count kosako_a START 2 S23
@@ -599,6 +633,7 @@ while kill -0 "$bg" 2>/dev/null; do
   if [ "$i" -ge 100 ]; then
     kill -KILL "$bg" 2>/dev/null || true
     wait "$bg" 2>/dev/null || true
+    bg=
     fail "usage: serve extra must exit at once (it kept running)"
   fi
   sleep 0.05
