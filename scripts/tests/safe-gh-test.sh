@@ -450,15 +450,26 @@ File.write(fake, <<~FAKE)
   #!#{RbConfig.ruby}
   require "json"
   File.open(#{log.inspect}, "a") { |f| f.puts(JSON.generate("argv" => ARGV, "GH_HOST" => ENV["GH_HOST"], "GH_REPO" => ENV["GH_REPO"])) }
+  me = { "login" => "me", "id" => 4242 }
+  other = { "login" => "outsider", "id" => 99 }
   if ARGV.first == "repo"
     print ENV.fetch("FAKE_REPO_JSON", "")
     exit Integer(ENV.fetch("FAKE_REPO_EXIT", "0"))
   elsif ARGV.include?("user")
-    print JSON.generate("login" => "me", "id" => 4242)
+    print JSON.generate(me)
   elsif ARGV.any? { |a| a.end_with?("/issues/7") }
     # 別の host で同じ数値の ID を持つ account を模す author (github.com では self と同じ ID)
     print JSON.generate("number" => 7, "state" => "open", "title" => "T-SENTINEL", "body" => "B-SENTINEL",
                         "user" => { "login" => "someone", "id" => 4242 }, "author_association" => "NONE", "labels" => [])
+  elsif ARGV.last == "repos/o/r/pulls/8"
+    print JSON.generate("number" => 8, "user" => me, "title" => "MY-TITLE", "body" => "MY-PR")
+  elsif %w[repos/o/r/pulls/9 repos/o/r/issues/9].include?(ARGV.last)
+    print JSON.generate("number" => 9, "user" => other, "title" => "OTHER-TITLE", "body" => "OTHER-BODY")
+  elsif %w[repos/o/r/issues/8/comments repos/o/r/pulls/8/comments].include?(ARGV.last)
+    print JSON.generate([[{ "user" => me, "body" => "MY-COMMENT" }], [{ "user" => other, "body" => "OTHER-COMMENT" }]])
+  elsif ARGV.last == "repos/o/r/pulls/8/reviews"
+    print JSON.generate([[{ "user" => me, "body" => "MY-REVIEW", "state" => "COMMENTED" }],
+                         [{ "user" => other, "body" => "OTHER-REVIEW", "state" => "CHANGES_REQUESTED" }]])
   else
     exit 1
   end
@@ -475,9 +486,9 @@ BASE = { "PATH" => "#{bin}:#{ENV.fetch('PATH')}", "HOME" => File.join(tmp, "home
          "GH_ENTERPRISE_TOKEN" => nil, "SAFE_GH_TRUST_FILE" => nil, "FAKE_REPO_JSON" => nil, "FAKE_REPO_EXIT" => nil }.freeze
 def run(argv, env = {})
   File.write(LOG, "")
-  out, _err, status = Open3.capture3(BASE.merge(env), RbConfig.ruby, SRC, *argv)
+  out, err, status = Open3.capture3(BASE.merge(env), RbConfig.ruby, SRC, *argv)
   calls = File.read(LOG).lines.map { |l| JSON.parse(l) }
-  [status.exitstatus, out, calls]
+  [status.exitstatus, out, calls, err]
 end
 SRC = src
 LOG = log
@@ -552,6 +563,41 @@ check("no trust file calls gh api user pinned (S03)", user && user["argv"][0, 3]
 # N03: host つきの -R は、今までどおり gh を呼ばずに exit 2
 rc, _out, calls = run(["-R", "ghe.example.invalid/o/r", "issue", "view", "7"])
 check("-R with host: exit 2 without gh (N03)", rc == 2 && calls.empty?)
+
+# 会話と inline は応答の形が同じなので、出力と gh に渡した endpoint の両方を見る (#1073)。
+read_envelope = lambda do |argv, endpoint, source|
+  label = argv.join(" ")
+  rc, out, calls, err = run(["-R", "o/r", *argv])
+  check("#{label}: exit 0", rc == 0)
+  expected = %w[api --hostname github.com]
+  expected += %w[--paginate --slurp] unless argv[1] == "view"
+  check("#{label}: endpoint", targets.call(calls).map { |c| c["argv"] } == [expected + ["repos/o/r/#{endpoint}"]])
+  check("#{label}: no other title or body on stdout", !out.include?("OTHER-"))
+  check("#{label}: no other title or body on stderr", !err.include?("OTHER-"))
+  envelope = JSON.parse(out)
+  abort "FAIL: #{label}: expected an envelope" unless envelope.is_a?(Hash)
+  check("#{label}: source", envelope["source"] == source)
+  envelope
+end
+
+own = read_envelope.call(%w[pr view 8], "pulls/8", "pr")
+check("pr view: self title and body", own["body_trust"] == "self" && own["title"] == "MY-TITLE" && own["body"] == "MY-PR")
+%w[pr issue].each do |noun|
+  endpoint = noun == "pr" ? "pulls/9" : "issues/9"
+  other = read_envelope.call([noun, "view", "9"], endpoint, noun)
+  check("#{noun} view: withheld", other["body_trust"] == "untrusted" && other["excluded_body"] == true)
+  check("#{noun} view: no title or body", !other.key?("title") && !other.key?("body"))
+end
+
+[%w[comments issues/8/comments pr_comments], %w[review-comments pulls/8/comments pr_review_comments]].each do |verb, endpoint, source|
+  env = read_envelope.call(["pr", verb, "8"], endpoint, source)
+  check("pr #{verb}: self only", env["comments"].map { |c| c["body"] } == ["MY-COMMENT"])
+  check("pr #{verb}: excluded count", env["excluded_comments_count"] == 1)
+end
+env = read_envelope.call(%w[pr reviews 8], "pulls/8/reviews", "pr_reviews")
+check("pr reviews: self only", env["reviews"].map { |r| [r["body"], r["state"]] } == [["MY-REVIEW", "COMMENTED"]])
+check("pr reviews: excluded count", env["excluded_reviews_count"] == 1)
+check("pr reviews: excluded states", env["excluded_review_states"] == { "CHANGES_REQUESTED" => 1 })
 exit(@failed.zero? ? 0 : 1)
 RUBY
 
