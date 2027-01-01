@@ -299,12 +299,7 @@ class Explorer
     waiting = run && run["done"].nil? && m["state"] == "open"
     if m["runs"].size < MAX_LAUNCHES
       list << "launch" if (m["state"] == "open" && run.nil?) || m["state"] == "blocked"
-      list += %w[retry-empty manual-retry] if m["state"] == "open" && run && run["done"] == "empty" && run["retry_of"].nil?
-    end
-    if waiting && run["manual"]
-      # 手で組んだ run は launch.json が無く、collect は使えない。caller が同じ契約で転記する
-      list << "manual-collect"
-      waiting = false
+      list << "retry-empty" if m["state"] == "open" && run && run["done"] == "empty" && run["retry_of"].nil?
     end
     if waiting
       list += ["collect:normal", "collect:empty", *STOPS.map { |s| "collect:#{s}" }]
@@ -337,7 +332,7 @@ class Explorer
   end
 
   # 次の入口を書いてよい操作と、依頼の節を変える操作。ほかの操作の後は、その節が byte で同じはず。
-  NEXT_WRITERS = %w[collect manual-collect stop round check+round publish+round pull+round handoff].freeze
+  NEXT_WRITERS = %w[collect stop round check+round publish+round pull+round handoff].freeze
   REQUEST_WRITERS = %w[round overwrite typo restore check+round publish+round pull+round].freeze
 
   def apply(event, m)
@@ -346,8 +341,6 @@ class Explorer
     case name
     when "launch", "retry-empty" then start(name, m)
     when "collect" then collect(kind, m)
-    when "manual-retry" then manual_retry(m)
-    when "manual-collect" then manual_collect(m)
     when "round"
       add_round(m)
     when "overwrite"
@@ -526,54 +519,6 @@ class Explorer
     violate("P1", "#{name}: worker に渡した依頼が、起動のときの依頼と違う") unless marks(brief, "req") == run["request"]
     m["runs"] << run
     m["run"], m["last"], m["state"] = m["runs"].size - 1, nil, "open"
-  end
-
-  # docs の「人手実行だけの空の結果の回復」。新しい run dir に前の run の brief と依頼の記録を写し、run-start で差し替える。
-  # 前の tab は、人が確かめて閉じる (手で組んだ run には tab-id が無い)。
-  def manual_retry(m)
-    previous = m["runs"][m["run"]]
-    dir = File.join(RUNS, "7.manual#{m['runs'].size}")
-    Dir.mkdir(dir, 0700)
-    %w[brief.md request.sha256 preflight.json].each do |name|
-      from = File.join(previous["dir"], name)
-      FileUtils.cp(from, File.join(dir, name)) if File.exist?(from)
-    end
-    packet_update("run-start", "run" => dir, "tab" => "#7", "expected_run" => previous["dir"])
-    World.tabs, World.panes = [], []
-    m["runs"] << { "dir" => dir, "nonce" => "e" * 16, "done" => nil, "retry_of" => m["run"], "manual" => true,
-                   "request" => previous["request"], "bytes" => previous["bytes"], "recorded" => previous["recorded"],
-                   "rev" => previous["rev"] }
-    m["run"] = m["runs"].size - 1
-  end
-
-  def manual_collect(m)
-    run = current(m)
-    number = m["run"] + 1
-    finish(run, "normal", number)
-    _code, out = invoke("collect")
-    raise "手で組んだ run を collect が受けた: #{out}" unless out["reason_code"] == "no-launch-record"
-
-    # caller は docs (人手実行だけの空の結果の回復、手順 5) のとおりに比べる。packet の `## 依頼` の次の行から、次の
-    # `## ` の行の前までの byte 列の SHA-256 が、写した request.sha256 と同じときだけ next を渡す。model の判定は使わない。
-    body = File.read(PACKET, encoding: "UTF-8")[/^## 依頼\n(.*?)^## /m, 1]
-    record = File.join(run["dir"], "request.sha256")
-    same = body && File.file?(record) && File.binread(record) == Digest::SHA256.hexdigest(body) + "\n"
-    values = { "run" => run["dir"], "entry" => "[res-W#{number}]" }
-    values["next"] = "[next-W#{number}]" if same
-    kept = section("次の入口")
-    # docs の手順 5: 照合した clone の HEAD の OID を、run dir の collected-head に書く (#718)
-    File.write(File.join(run["dir"], "collected-head"), World::OID + "\n")
-    packet_update("result", values)
-    status = status(m, run)
-    if status == "same"
-      violate("P4", "manual-collect: 依頼が同じなのに、docs の照合では次の入口を更新しない") unless same
-      m["next"] = ["[next-W#{number}]"]
-    else
-      violate("P2", "manual-collect: 依頼が #{status} なのに、docs の照合で次の入口を上書きした") unless section("次の入口") == kept
-    end
-    run["done"] = "collected"
-    m["results"] << "[res-W#{number}]"
-    m["run"], m["last"] = nil, m["run"]
   end
 
   def finish(run, kind, number)
@@ -830,11 +775,11 @@ unless found.empty?
   abort "FAIL: worker-request-order: 性質の違反 #{found.size} 種類。例: #{property} #{text} (#{history.join(' → ')})"
 end
 # 並べる範囲が減って気付かない形にしない。操作の種類は全部が当たり、self-test の上限では、状態と操作の数を固定する。
-EVENTS = %w[launch retry-empty manual-retry manual-collect round overwrite typo restore metadata forget stop review handoff collect:normal
+EVENTS = %w[launch retry-empty round overwrite typo restore metadata forget stop review handoff collect:normal
             collect:normal+round collect:again collect:empty check+round publish+round pull+round publish pull]
          .concat(Explorer::STOPS.map { |s| "collect:#{s}" }).freeze
 abort "FAIL: worker-request-order: 当たらない操作 #{(EVENTS - used.keys).inspect}、一覧に無い操作 #{(used.keys - EVENTS).inspect}" unless used.keys.sort == EVENTS.sort
-if [MAX_LAUNCHES, MAX_CHANGES] == [2, 1] && !FULL_KEY && !BEHAVIOR_ONLY && [seen.size, transitions] != [3903, 8487]
+if [MAX_LAUNCHES, MAX_CHANGES] == [2, 1] && !FULL_KEY && !BEHAVIOR_ONLY && [seen.size, transitions] != [3657, 8069]
   abort "FAIL: worker-request-order: 状態と操作の数が変わった (#{seen.size}、#{transitions})"
 end
 puts "ok: worker-request-order (状態 #{seen.size}、操作 #{transitions})"
