@@ -3,81 +3,93 @@
 # 静的な検査 (#295)。読み取りの call site (status / doctor) は canary
 # (scripts/tests/opencode-home-canary-test.sh、書き込みの検出) では捕まらないので、ここで守る。
 #
-# 判定: 行末 \ の継続行をつないだ 1 行のうち、sync / status / doctor / setup の呼び出しの token
+# shell: 行末 \ の継続行をつないだ 1 行のうち、sync / status / doctor / setup の呼び出しの token
 # ("$sync" / "$status_sh" / "$doctor" / "$setup" か <name>.sh の file 名) を含む行は、すべて
 # --opencode-home を渡していること。token は行頭だけでなく、command 置換の中 (`out=$("$setup" …)`)、
 # 関数本体の 1 行定義 (`run15() { "$sync" …; }`)、pipeline / `&&` の後ろでも拾う (#338 review round 2)。
 # 変数の定義行 (`sync=…`) と `for … in` の列挙行は呼び出しではないので除く。home flag を 1 つも渡さない
 # 呼び出しも対象に含める (既定の home を読むので、読み取りでも実物の ~/.config/opencode に触る。
-# #338 review)。除外は、行末の注記 `# no-opencode-home: <理由>` を付けた呼び出しだけ (HOME を偽に差し替えた
+# #338 review)。行末の注記 `# no-opencode-home: <理由>` で除外できる (HOME を差し替えた
 # doctor-test の XDG case、usage で止まる parse-only の case)。connect は instruction を配らない
 # opencode の home を受け取らない (渡すと exit 2) ので対象外。helper 経由の呼び出し (root-default-test の
 # `run_script status.sh …`) は script 名で拾う。cli-args-test の "$cmd" 経由の loop は
 # 変数名が違うので対象に入らない (parse 段で止まる case のみ)。
-# 対象は scripts/tests/*.sh と scripts/tests/lib/*.sh (この test 自身を除く)。
+#
+# Ruby は Ripper の字句を使い、コメントは注記だけを見る (#1068)。
+# A. パスを含めて script 名だけの文字列 (%w の要素も含む) を呼び出しと数える。同じ行にその数以上の
+#    "--opencode-home" か、名前が homes で始まる変数・定数の展開 (*HOMES、*homes2 など、大文字小文字を問わない) が必要。
+# B. "--codex-home" か "--claude-home" を直接含む [] や () には、同じ深さに "--opencode-home" が必要。
+#    複数行の一覧も見る。script 名を式で組み立てる形や、1 つの文字列に引数まで書く形は見ない。
+# 行末の注記は shell と同じ。子の HOME を差し替える Ruby の suite は行頭のコメント
+# `# no-opencode-home-file: <理由>` でファイルごと除外できる。どちらも理由は必須。
+# 対象は scripts/tests/ と scripts/tests/lib/ の .sh と .rb (この test と判定用の Ruby ファイルを除く)。
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-self=$(basename -- "$0")
+checker="$script_dir/lib/opencode_home_callsites.rb"
+# shellcheck source=lib/test-helpers.sh
+. "$script_dir/lib/test-helpers.sh"
 
-fail() {
-  echo "FAIL: $1" >&2
-  exit 1
-}
+# 小さな例では必須 suite の照合を省き、呼び出しと除外の件数も見る。
+ruby -r"$script_dir/lib/check_helper" -r"$checker" -rtmpdir - <<'RUBY'
+Dir.mktmpdir do |dir|
+  file = File.join(dir, "example.rb")
+  scan = lambda do |source|
+    File.write(file, source)
+    OpenCodeHomeCallsites.new([file])
+  end
+
+  result = scan.call(<<~'SOURCE')
+    run("scripts/setup.sh", *HOMES)
+    run("doctor.sh", "--opencode-home", dir)
+    run("status.sh", *homes2)
+    run("sync.sh", *HoMeS); run("status.sh", *homes)
+    flags = ["--codex-home", dir,
+             "--claude-home", dir, "--opencode-home", dir]
+    puts "setup.sh would add" # run("sync.sh")
+    puts "setup.sh --apply", "setup.sh#{suffix}", /setup.sh/
+    run("sync.sh") # no-opencode-home: parse only
+  SOURCE
+  check("valid calls and list", result.offenders.empty? && result.checked.values.sum == 5 && result.exempt.size == 1)
+
+  result = scan.call(<<~'SOURCE')
+    # no-opencode-home-file: isolated HOME
+    run("setup.sh", "--codex-home", dir)
+  SOURCE
+  check("isolated HOME", result.offenders.empty? && result.checked.empty? && result.exempt_files == [file])
+
+  [
+    'run("sync.sh")',
+    'run("scripts/setup.sh", *args)',
+    'run("scripts/setup.sh", 2 * homes)',
+    'run("sync.sh", *HOMES); run("doctor.sh")',
+    '%w[other status.sh]',
+    '%w[--codex-home dir]',
+    'run("status.sh") # "--opencode-home" *homes',
+    'run("status.sh", "# no-opencode-home: string")',
+    'run("setup.sh") # no-opencode-home-file: inline',
+    'run("setup.sh") # no-opencode-home: ',
+    "# no-opencode-home-file: \nrun('setup.sh')",
+    '["--codex-home", dir]',
+    '["--claude-home", dir] # "--opencode-home"',
+    '["--codex-home", dir, *HOMES]',
+    "flags('--claude-home',\n      dir)",
+    "['--codex-home', dir, # no-opencode-home: only this line\n '--claude-home', dir]",
+    'flags("--codex-home", nested("--opencode-home"))',
+    'flags(["--claude-home", dir], "--opencode-home", dir)'
+  ].each do |source|
+    check("missing --opencode-home in #{source.inspect}", scan.call(source).offenders.size == 1)
+  end
+end
+exit(@failed.zero? ? 0 : 1)
+RUBY
 
 set --
-for f in "$script_dir"/*.sh "$script_dir"/lib/*.sh; do
-  [ "$(basename -- "$f")" = "$self" ] && continue
+for f in "$script_dir"/*.sh "$script_dir"/lib/*.sh "$script_dir"/*.rb "$script_dir"/lib/*.rb; do
+  [ "$f" = "$script_dir/opencode-home-callsites-test.sh" ] && continue
+  [ "$f" = "$checker" ] && continue
   set -- "$@" "$f"
 done
-
-# 継続行をつないでから検査し、行番号は元の file のもの (つないだ最初の行) で報告する。
-# 検査した呼び出しが 1 つも無い suite があれば、判定の regex が壊れて素通りしている疑いなので fail。
-ruby -e '
-  required = %w[sync-test.sh status-test.sh doctor-test.sh setup-test.sh root-default-test.sh]
-  offenders = []
-  exempt = []
-  checked = Hash.new(0)
-  ARGV.each do |path|
-    lines = File.readlines(path)
-    i = 0
-    while i < lines.size
-      start = i + 1
-      joined = lines[i].chomp
-      while joined.end_with?("\\") && i + 1 < lines.size
-        i += 1
-        joined = joined.chomp("\\") + " " + lines[i].chomp.lstrip
-      end
-      i += 1
-      next if joined =~ /\A\s*#/ || joined =~ /\A\s*for\s/
-      # 呼び出しの token: "$sync" 等の変数 (行頭、$(、{、;、&&、||、| の後ろ)、<dir>/sync.sh 等の
-      # file 名、helper 経由 (run_script status.sh …)。変数の定義行は token の後ろが `="` なので当たらない。
-      next unless joined =~ /(?:\A|[\s(;{&|])"?\$\{?(sync|status_sh|doctor|setup)\}?"?(?=[\s)]|\z)/ ||
-                  joined =~ /(?:\A|[\s(;{&|])(?:\w+\s+)?\S*?(sync|status|doctor|setup)\.sh(?=[\s)]|\z)/
-
-      if joined.include?("--opencode-home")
-        checked[File.basename(path)] += 1
-        next
-      end
-      if joined =~ /#\s*no-opencode-home:\s*\S/
-        exempt << "#{path}:#{start}"
-        next
-      end
-      offenders << "#{path}:#{start}: #{joined.strip}"
-    end
-  end
-  # 注記で除外した呼び出しは数えない (除外だけの suite で「検査した」ことにならないように)。
-  missing = required.reject { |name| checked[name] > 0 }
-  unless missing.empty?
-    warn "no flag-carrying call sites found in: #{missing.join(", ")} (is the detection regex broken?)"
-    exit 1
-  end
-  unless offenders.empty?
-    warn "sync / status / doctor / setup call sites without --opencode-home (add the flag, or `# no-opencode-home: <reason>` for a parse-only / fake-HOME case):"
-    offenders.each { |o| warn "  #{o}" }
-    exit 1
-  end
-  puts "checked #{checked.values.sum} call site(s) in #{checked.size} file(s), #{exempt.size} exempt by annotation"
-' "$@" || fail "static --opencode-home check failed"
+ruby "$checker" "$@" || fail "static --opencode-home check failed"
 
 echo "ok: opencode-home call-site check passed"
