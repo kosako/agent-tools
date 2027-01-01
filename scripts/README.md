@@ -566,7 +566,7 @@ kind / tool の知識は `lib/artifact_targets.rb` に集約されているが (
 5. `lib/doctor.rb`: `check_tool_homes` の表示と、custom home の label 化。`forbidden_paths` は
    sidecar marker 方式で検出できる dir だけを足す。
 6. tests と CI: sync / status / doctor / setup を呼ぶ**すべての** test の call site に `--<tool>-home`
-   を足し (実物の home を読み書きしない)、静的な検査と home の canary で漏れを確かめる。
+   を足し (実物の home を読み書きしない)、shell と Ruby の test を対象にした静的な検査と home の canary で漏れを確かめる。
    `.github/workflows/test.yml` の status / doctor にも空の home を渡す。
 7. docs: [tool-compatibility](../docs/tool-compatibility.md) の表と「配らない理由」、
    [adapters/<tool>/README.md](../adapters/README.md)、[Sync Policy](../docs/sync-policy.md) の

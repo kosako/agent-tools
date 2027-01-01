@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+# no-opencode-home-file: 子プロセスの HOME をテスト用の一時ディレクトリに差し替える。
 # setup-source-test.sh の本体。scripts/ を写した一時の repository から、一時の home に配る。
 require "digest"
 require "fileutils"

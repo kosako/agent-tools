@@ -11,9 +11,9 @@
 #
 # CI では self-tests の runner (tests/lib/run-all.rb) が、ほかの test と 3 本ずつ並べて走らせる
 # (#910。前は別 step だった)。
-# HOME を差し替えるのは、この canary と doctor-test の XDG case だけ (suite 本体では差し替え
-# ない: git の global config が見えなくなるため。ここでは identity の入った GIT_CONFIG_GLOBAL を
-# 与えて補う)。差し替えるのは子の suite の HOME だけで、向け先はこの test の一時 dir。共有の HOME は
+# この canary が回す 3 つの suite は、git の global config が見えなくなるため、自分では HOME を差し替えない。
+# ここでは identity の入った GIT_CONFIG_GLOBAL を与えて補う。
+# 差し替えるのは子の suite の HOME だけで、向け先はこの test の一時 dir。共有の HOME は
 # 書き換えないので、run-all の並べてよい前提 (HOME はほかの test と共有) の中に収まる。3 つの suite は
 # どれも自分の一時 dir と XDG_CONFIG_HOME を使う。run-all が直に走らせる同じ suite と同時に走っても、
 # 共有する file は無い。network access なし。
