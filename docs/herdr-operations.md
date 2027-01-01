@@ -126,7 +126,8 @@ session は workspace ごとにあり、`personal-codex-worker` の「orchestrat
     照合失敗などの state と回復の順は、`personal-codex-worker` の `RECOVERY.md` の表に従います。
   - 人が pane と process を確かめ、起動記録の破棄を決めたら、指揮役は理由を entry に書きます。
     `worker-update stop` で blocked にし、run を残します。`launch` の `run-start` が open に戻し、新しい run に置き換えます。
-    対象は未起動の hand-off や、生存していないと人が確かめた RUNNING の run です。
+    対象は、生存していないと人が確かめた RUNNING の run、未起動の hand-off、終了後の snapshot 照合で止まった run、
+    人手実行の1回目で結果が空だった run です。
     詳細は `personal-codex-worker` の `LAUNCH.md` §3。frontmatter や clone の変更を手で消しません。
   - `last_run` は起動の記録ではなく、前の run の成果物 (clone の `.git` の snapshot、tab の `tab-id`) を別の
     session からも辿るための口です。次の起動で `run` を書くときに消し、`done` の後も残します (tab を閉じる

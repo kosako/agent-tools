@@ -98,7 +98,7 @@ herdr の失敗を含め、書いた起動記録と作成済みの file は削�
 | §1〜§3 | launch が記録・生存・clone・preflight を検査する。依頼と authorization は指揮役が持つ |
 | §4〜§5 | launch が brief と run script を生成し、run-start の後に起動する |
 | §6 | collect が完了を判定し、検査した結果を result または stop で記録する |
-| §6 の空の結果 | retry-empty が1回目だけ新しい run で同じ brief を起動する |
+| §6 の空の結果 | pane がある初回だけ retry-empty で同じ brief を起動する。人手実行でのやり直しは人が判断する |
 | §7 | check が回収と公開前の検査を行う。push、PR 作成、review の記録は指揮役が行う |
 | §8 | JSON と exit を RESULT-FORMAT.md の人向けの返却へ対応させる |
 | §9 | 後始末は command の範囲外。LAUNCH.md §11 に従う |
@@ -257,7 +257,7 @@ herdr から ID が返ったら、一時 file と rename で更新します。
 `start_head` は branch 解決後の clone の HEAD です。retry-empty でも今回の起動前に読み直します。
 `clone_root` と run directory の値には、実際には絶対 path を保存します。
 `tab_id`、`pane_id`、`pane_label` は未確定の間だけ null です。
-再実行では、`retry_of` に1回目の run directory を追加します。
+`retry-empty` では、`retry_of` に1回目の run directory を追加します。`stop` 後の `launch` には `retry_of` がありません。
 古い run に JSON が無ければ、回収は `no-launch-record` で止まります。
 
 ## 依頼の照合 (`request.sha256`)
@@ -431,43 +431,9 @@ workspace の ID が無ければ `workspace`、herdr の応答を読めなけれ
 動いている worker がいれば `worker-running`、それ以外は `tab-ownership` で止まります。
 この workspace の検査と tab の検査の `blocked_at` は `launch-path` です。
 先に別の Issue の未回収 run が見つかれば、起動と同じ `records` の区分で止まります。
-この場合は LAUNCH.md §10 の人手の手順を続けます。
+人手実行の1回目で結果が空なら、`retry-empty` は呼びません。
+回復の手順は [RECOVERY.md の「人手実行だけの空の結果の回復」](../shared/skills/personal-codex-worker/RECOVERY.md#人手実行だけの空の結果の回復) に従います。
 通常の起動を手で組む代替経路には使いません。
-
-### 人手実行だけの空の結果の回復
-
-pane が無い手渡しの1回目が、nonce 一致・exit 0・結果なしで終わった場合に限ります。
-新しい run directory と nonce の run script を用意し、人に1回だけ渡します。
-元の script の再実行では代えません。この手順用の subcommand はありません。
-
-1. 元の起動記録と完了記録を確かめます。worker がまだ動いていれば再実行しません。
-2. worker の書込先の外に新しい run directory を作ります。
-   元の `preflight.json` で snapshot を照合してから preflight をやり直します。
-   照合の失敗では clone に git を実行せず、元の記録を残して人に返します。
-3. 元の `brief.md` と `request.sha256` (在れば) を byte のまま写します。新しい preflight の `launch_argv` から run script を作ります。
-   `<run dir>/result.md` だけを置き換え、flag を足し引きしません。
-   path、nonce、argv は要素ごとに shell literal 化します。
-   clone に cd し、stdout / stderr を codex.log に tee します。
-   codex の exit は zsh の `pipestatus[1]` から取り、新しい nonce とともに done.txt に書きます。
-4. `worker-update` の `run-start` で、元の run を `expected_run` に指定します。
-   新しい run を記録して読み直した後だけ、人に run script を渡します。
-5. この手作りの run には `launch.json` がありません。`collect` は `no-launch-record` で止まります。
-   caller が nonce、exit、結果の6見出し、snapshot、public-safety gate を確認します。
-   clone の状態も、collect の `clone` と同じ読み方で確かめ、結果に書きます。公開前の `check` は同じ規則で止めます。
-   照合した clone の `HEAD` の OID を、新しい run directory の `collected-head` に書きます (collect と同じ形)。
-   書かないと、`check` は `check-record` で止まります。
-   本文の置換と転記は上の collect と同じ契約に従い、`worker-update` の `result` を使います。
-   依頼が、写した `request.sha256` と同じと確かめられなければ、`next` を省いて次の入口を保ちます。
-   比べる値は、packet の `## 依頼` の次の行から、次の `## ` の行の前までの byte 列の SHA-256 です。
-   pane が無いため pane.log の保存は省きます。
-6. 2回目も空なら `executor-result` で停止します。終了失敗や limit も再実行しません。
-   snapshot の照合後、staged と unstaged を別の binary patch、untracked を tar に退避します。
-   patch には `--no-textconv --no-ext-diff --no-color --ignore-submodules=dirty --submodule=short` を指定します。
-   色の escape が混じると `git apply` で復元できないため、`--no-color` で色を無効にします。
-   tar の名前は NUL 区切りの list で渡します。
-   退避が通ったら `worker-update` の `stop` を使います。`next` を省くかは、5と同じです。失敗なら記録を保持して人に返します。
-
-原文、前の run directory、clone を残します。caller が代わりに commit しません。
 
 結合検査は `scripts/tests/codex-worker-collect-test.sh` です。
 launch の検査と fixture を共有し、herdr と codex は偽物を使います。

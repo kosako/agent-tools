@@ -2,7 +2,7 @@
 
 `personal-codex-worker-run` が `BLOCKED` か `RUNNING` を返したときに読む。通常の手順は `SKILL.md` と `LAUNCH.md` に従う。
 回復に要る手順と書式は、この skill の directory の file と、配備済みの script の `--help` と出力だけで読めるようにしてある。
-例外は、最後の節 (人手実行だけの空の結果の回復) だけ。契約の背景は、配備されない agent-tools の `docs/codex-worker-run.md` にある。
+契約の背景は、配備されない agent-tools の `docs/codex-worker-run.md` にある。
 
 run directory (表の run dir) は、`${XDG_STATE_HOME:-$HOME/.local/state}/agent-tools/worker-runs/<issue>.<6 桁の hex>` にある。
 `worker-runs` と run directory の mode は 0700 で、worker が書ける場所 (clone、`/tmp`、`$TMPDIR`) の外に置く。
@@ -63,7 +63,7 @@ packet の検査前に止まる場合は、state や記録の有無自体を確�
 | `collect` | `BLOCKED` | `executor-exit` | `executor-exit` | blocked / run を保持。stop を書込済み。exit が 0 以外で最終 message が書式と gate を通れば、完了未確認と exit 値を注記して worker/codex の結果を転記。注記を含む転記用 JSON が 64 KiB を超えれば、本文を写さず区分と理由の固定 entry を記録 | 人が停止理由と変更を確認して再開を判断 | 人が原因と保存した変更を確認し、許可後に launch。修正依頼を足す場合は先に worker-update round |
 | `collect` | `BLOCKED` | `executor-exit` | `io` | wait 中は元の状態 / run。completion では stop 後の blocked / run の場合あり。再読込必須 | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
 | `collect` | `BLOCKED` | `executor-exit` | `nonce-mismatch` | blocked / run を保持。stop を書込済み。result.md は読まず、orchestrator/claude の固定 entry に理由と退避 file 名を記録 | 人が停止理由と変更を確認して再開を判断 | 人が原因と保存した変更を確認し、許可後に launch。修正依頼を足す場合は先に worker-update round |
-| `collect` | `BLOCKED` | `executor-result` | `empty-result` | 初回: 元の状態 / run、書込なし。2回目: blocked / run、stop 書込済み | 指揮役が retryable を確認 | true のときだけ retry-empty。false は人に返し、自動再試行しない |
+| `collect` | `BLOCKED` | `executor-result` | `empty-result` | 初回: 元の状態 / run、書込なし。2回目: blocked / run、stop 書込済み | 指揮役が retryable を確認 | true で pane があれば retry-empty。true で pane が無ければ「人手実行だけの空の結果の回復」へ。false は人に返し、自動再試行しない |
 | `collect` | `BLOCKED` | `executor-result` | `io` | 初回の空の結果では元の状態 / run。stop 後なら blocked / run。書込は再読込で確認 | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
 | `collect` | `BLOCKED` | `executor-result` | `result-too-large` | blocked / run と tab を保持。短い固定 entry を stop で書込済み。retryable は false | 指揮役が run dir の result.md を確認 | 最終 message を短く書き直す修正 round を worker-update round で記録し、launch。run-start が open に戻す |
 | `collect` | `BLOCKED` | `executor-result` | `worker-question` | blocked / run を保持。stop を書込済み | 人が停止理由と変更を確認して再開を判断 | 人が回答を決め、許可された worker-update round で依頼に追記。launch の run-start が open に戻す |
@@ -101,7 +101,7 @@ packet の検査前に止まる場合は、state や記録の有無自体を確�
 | `launch` / `retry-empty` | `BLOCKED` | `launch-path` | `herdr-response` | 記録前は元の状態。run-start 後は open / 新 run (last_run 削除)。書込は phase と再読込で確認 | 人が workspace・tab の所有・起動済みかを確認 | 記録前なら原因を直して再実行。記録後は collect、未起動 hand-off、または人が破棄を決めた後に stop → launch。残る tab は「記録の破棄」に従う |
 | `launch` / `retry-empty` | `BLOCKED` | `launch-path` | `io` | 記録前は元の状態。run-start 後は open / 新 run (last_run 削除)。書込は phase と再読込で確認 | 人が phase と診断 file を確認 | I/O の原因を直し、下の「更新後の失敗」で適用済みの操作を確認。同じ処理を無条件で繰り返さない |
 | `launch` / `retry-empty` | `BLOCKED` | `launch-path` | `run-directory` | 状態・run / last_run を保持。branch だけ保存済みの場合あり | 指揮役が入力と依存先を確認 | 人が配備・起動境界・置き場を直し、記録前なら同じ subcommand。clone の照合が通らなければ snapshot の回復手順 |
-| `launch` / `retry-empty` | `BLOCKED` | `launch-path` | `tab-ownership` | 記録前は元の状態。run-start 後は open / 新 run (last_run 削除)。書込は phase と再読込で確認 | 人が workspace・tab の所有・起動済みかを確認 | 記録前なら原因を直して再実行。記録後は collect、未起動 hand-off、または人が破棄を決めた後に stop → launch。残る tab は「記録の破棄」に従う。retry-empty の手渡しは「人手実行だけの空の結果の回復」へ |
+| `launch` / `retry-empty` | `BLOCKED` | `launch-path` | `tab-ownership` | 記録前は元の状態。run-start 後は open / 新 run (last_run 削除)。書込は phase と再読込で確認 | 人が workspace・tab の所有・起動済みかを確認 | 記録前なら原因を直して再実行。記録後は collect、未起動 hand-off、または人が破棄を決めた後に stop → launch。残る tab は「記録の破棄」に従う。pane が無い初回の run に retry-empty を呼んだ場合は、元の記録を保ち「人手実行だけの空の結果の回復」へ |
 | `launch` / `retry-empty` | `BLOCKED` | `launch-path` | `worker-running` | records / packet / workspace では元の状態と記録。run-start 後なら open / 新 run。phase と再読込で確認 | 人が該当 worker の続行か中断を判断 | 他の worker の完了後にその Issue を collect。自分の未起動 run が残れば、未起動 hand-off または人が破棄を決めた後に stop、launch |
 | `launch` / `retry-empty` | `BLOCKED` | `launch-path` | `workspace` | 記録前は元の状態。run-start 後は open / 新 run (last_run 削除)。書込は phase と再読込で確認 | 人が workspace・tab の所有・起動済みかを確認 | 記録前なら原因を直して再実行。記録後は collect、未起動 hand-off、または人が破棄を決めた後に stop → launch。残る tab は「記録の破棄」に従う |
 | `launch` / `retry-empty` | `BLOCKED` | `launch-path` | `writable-run` | 状態・run / last_run を保持。branch だけ保存済みの場合あり | 指揮役が入力と依存先を確認 | 人が配備・起動境界・置き場を直し、記録前なら同じ subcommand。clone の照合が通らなければ snapshot の回復手順 |
@@ -130,7 +130,8 @@ packet を再読込し、適用済みの操作を繰り返さず、上の表か�
 
 ### 記録の破棄
 
-対象は、実行が消滅した RUNNING、未起動の hand-off、終了後の snapshot 照合失敗などです。
+対象は、実行が消滅した RUNNING、未起動の hand-off、終了後の snapshot 照合失敗、
+人手実行の1回目で結果が空だった run です。
 人が pane と process を確かめ、必要な変更を保存して、記録を破棄すると決めたときだけ進めます。
 open で run が一致する packet を読み直し、その digest で `worker-update stop` を呼びます。
 entry には判断の理由、next には再開の入口を書きます。blocked になり、run は残ります。
@@ -229,7 +230,15 @@ run directory に退避します。file は `wip-status.txt` (一覧)、`wip-sta
 
 ## 人手実行だけの空の結果の回復
 
-pane が無い手渡しの1回目が、nonce 一致・exit 0・結果なしで終わった run は、`retry-empty` が tab の所有を確かめられずに
-止まります。元の script は再実行しません。
-この回復は手作業の段が多く、配備先だけでは読めません。手順は、agent-tools の repository の `docs/codex-worker-run.md` の同じ名前の節に
-あります。その file を読めなければ、packet と clone を変えずに、止まった区分と run directory を人に返します。
+1. run directory の `launch.json` で `pane_id` が null かつ、`collect` が `empty-result` と `retryable: true` を返した場合に限ります。
+   `retry-empty` は呼ばず、元の run script も再実行しません。`retry-empty` を呼んでも `tab-ownership` などで止まり、packet は変わりません。
+2. 人に判断を返します。人は、渡した run script の process が残っていないこと、clone に残った変更、`#<issue>` の tab を確認します。
+   不要な tab はここで閉じます。残したままだと、次の起動が `tab-ownership` で止まることがあります。
+3. 人が記録の破棄とやり直しを決めたときだけ、指揮役は `stop` で記録します。
+   上の「記録の破棄」と `LAUNCH.md` §4 に従い、`worker-update` の `entry` に結果が空だったことと人の判断を書きます。
+   この操作では変更の退避を作りません。
+4. `launch` で起動し直します。今の依頼から新しい brief を作り、clone に残った commit と未 commit の変更を引き継ぎます。
+   また pane を作れずに止まったら、`LAUNCH.md` §10 に従い、未起動を確認してから新しい run の script を人に渡します。
+5. `collect` で新しい run の結果を回収します。起動と回収の呼び出し例は `LAUNCH.md` §1 にあります。
+6. やり直した run の `launch.json` には `retry_of` が無く、1回目として扱われます。script はやり直した回数を数えません。
+   また結果が空なら、毎回人に判断を返します。指揮役は自分の判断で `stop` と `launch` を繰り返しません。

@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 require_relative "codex-worker-run-fixture"
+require_relative "markdown_units"
 
 # Recovery uses real runner, packet updates and snapshot verification.
 # External programs are fixtures; no network or real worker is started.
@@ -58,10 +59,18 @@ def row
   JSON.parse(out).find { |r| r["issue"] == 7 }
 end
 
-def discard(run)
-  packet_update("stop", "run" => run, "role" => "orchestrator/claude", "entry" => "人が不在と保存を確認し、記録の破棄を決めた。", "next" => "許可された依頼で再開する。")
-  assert(row["state"] == "blocked" && row["run"] == run, "stop keeps run while blocking")
+def discard(run, entry = "人が不在と保存を確認し、記録の破棄を決めた。")
+  packet_update("stop", "run" => run, "role" => "orchestrator/claude", "entry" => entry, "next" => "許可された依頼で再開する。")
+  assert(row.values_at("state", "run") == ["blocked", run], "stop keeps run while blocking")
 end
+
+# 番号つきの段で最初に挙げる操作を実行する。人の判断が要る条件の文は wiring で見る。
+doc = File.read(File.join(SOURCE, "shared/skills/personal-codex-worker/RECOVERY.md"), encoding: "UTF-8")
+section = MarkdownUnits.section(doc, "## 人手実行だけの空の結果の回復")
+assert(section, "RECOVERY.md: missing hand-off recovery section")
+steps = MarkdownUnits.items(section, marker: MarkdownUnits::NUMBERED)
+operations = steps.map { |step| MarkdownUnits.code_spans(step).first }.select { |op| %w[stop launch collect].include?(op) }
+assert(operations == %w[stop launch collect], "RECOVERY.md: expected stop, launch, collect in order, got #{operations.inspect}")
 
 reset_packet
 reset_herdr
@@ -130,4 +139,86 @@ FileUtils.cp(File.join(ROOT, "config-before-mutation"), File.join(archive, ".git
 finish(new_run)
 assert(invoke("collect")["status"] == "DONE", "fresh run is collectable")
 puts "ok: recovery snapshot -> preserve clone -> stop -> STARTED -> DONE"
+
+# herdr は pane run を記録するだけなので、どの経路でも生成された script をここで実行する。
+File.write(ENV.fetch("FAKE_CODEX_BODY"), <<~'BODY')
+  File.write(ARGV.fetch(ARGV.index("-o") + 1), ENV.fetch("FAKE_RESULT"))
+BODY
+
+def execute_run(dir, result)
+  run_cmd({ "FAKE_RESULT" => result }, "zsh", File.join(dir, "run.zsh"), chdir: ROOT)
+end
+
+def empty_handoff(failure, work, index)
+  reset_herdr
+  failed = invoke("launch", 1, "FAKE_HERDR_FAIL" => failure)
+  assert(failed.values_at("blocked_at", "reason_code") == %w[launch-path herdr-response], "#{failure}: hand-off")
+  dir = failed.fetch("run_dir")
+  record = JSON.parse(File.read(File.join(dir, "launch.json")))
+  assert(record.fetch("pane_id").nil? && row["run"] == dir, "#{failure}: recorded without pane")
+  # 起動時の HEAD に戻しても検出できるよう、起動記録を書いた後に commit と未 commit の変更を作る。
+  File.write(work, "committed #{index}\n")
+  git(CLONE, "add", "work.txt")
+  git(CLONE, "commit", "-qm", "実装する\n\nCo-Authored-By: Codex <codex@example.invalid>")
+  saved_head = git(CLONE, "rev-parse", "HEAD")
+  File.write(work, "uncommitted #{index}\n")
+  execute_run(dir, "")
+  before = File.binread(PACKET)
+  empty = invoke("collect", 1)
+  assert(empty.values_at("blocked_at", "reason_code", "retryable") == ["executor-result", "empty-result", true], "#{failure}: empty result")
+  assert(File.binread(PACKET) == before, "#{failure}: collect preserves packet")
+  # 手順では呼ばない retry-empty も、記録を書き換える前に止まる。
+  refused = invoke("retry-empty", 1)
+  assert(refused.values_at("blocked_at", "reason_code") == %w[launch-path tab-ownership], "#{failure}: retry-empty refuses missing pane")
+  assert(File.binread(PACKET) == before, "#{failure}: retry-empty preserves packet")
+  [dir, saved_head]
+end
+
+def relaunch(failure, handoff)
+  if failure == "pane rename"
+    blocked = invoke("launch", 1)
+    assert(blocked.values_at("blocked_at", "reason_code") == %w[launch-path tab-ownership], "unnamed pane blocks launch")
+    assert(row.values_at("state", "run") == ["open", blocked.fetch("run_dir")], "ownership failure follows run-start")
+    reset_herdr # 人が不要な tab を閉じ、未起動の記録も破棄すると決めた。
+    discard(blocked.fetch("run_dir"))
+  end
+  if handoff
+    result = invoke("launch", 1, "FAKE_HERDR_FAIL" => "tab create")
+    assert(result.values_at("blocked_at", "reason_code") == %w[launch-path herdr-response], "second hand-off")
+  else
+    result = invoke("launch")
+    assert(result["status"] == "STARTED", "#{failure}: restarted")
+  end
+  if failure == "pane run"
+    assert(result["round_pane"] && result["tab_id"] == "t1" && result["pane_id"] == "p2", "new pane in original tab")
+  end
+  result.fetch("run_dir")
+end
+
+work = File.join(CLONE, "work.txt")
+[["tab create", false], ["pane rename", false], ["pane run", false], ["tab create", true]].each_with_index do |(failure, handoff), i|
+  original, saved_head = empty_handoff(failure, work, i)
+  request = "回復後の依頼 #{i}"
+  packet_update("round", "request" => request, "next" => "変更を引き継ぐ。")
+  dir = nil
+  operations.each do |op|
+    case op
+    when "stop"
+      discard(original, "結果が空だったため、人が記録の破棄とやり直しを決めた。")
+      assert(Dir.glob(File.join(original, "wip-*")).empty?, "human stop makes no backup")
+    when "launch"
+      dir = relaunch(failure, handoff)
+      assert(dir != original && row["run"] == dir, "replacement run recorded")
+      record = JSON.parse(File.read(File.join(dir, "launch.json")))
+      assert(!record.key?("retry_of") && record.fetch("pane_id").nil? == handoff, "fresh launch with expected pane")
+      assert(File.read(File.join(dir, "brief.md")).include?(request), "fresh brief uses current request")
+      execute_run(dir, RESULT)
+    when "collect"
+      assert(invoke(op)["status"] == "DONE" && row["last_run"] == dir, "replacement run collected")
+    end
+  end
+  assert(File.file?(File.join(original, "launch.json")), "original run retained")
+  assert(git(CLONE, "rev-parse", "HEAD") == saved_head && File.read(work) == "uncommitted #{i}\n", "commit and dirty work retained")
+  puts "ok: recovery #{failure} -> empty -> stop -> #{handoff ? 'hand-off' : 'STARTED'} -> DONE"
+end
 puts "codex-worker-recovery: #{$count} assertions passed"

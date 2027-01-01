@@ -228,6 +228,7 @@ script が pane の出力、残った process、snapshot、最終 message の書
 worker の修正 round か人の確認に回す。公開前の `check` は `clone-head` か `clone-dirty` で止まる。
 残った process を自分では止めず、止めるかは人が決める。
 
+pane が無い run では `retry-empty` を呼ばず、初回の空の結果は `RECOVERY.md` の「人手実行だけの空の結果の回復」に従う。
 `empty-result` で `retryable: true` のときだけ、`personal-codex-worker-run retry-empty` を呼ぶ。
 同じ brief を新しい run dir と nonce で1回だけ再実行する。成功したら再び `collect` で回収する。
 2回目も空、質問、失敗、limit では自動で再起動しない。

@@ -1,6 +1,8 @@
 #!/bin/sh
 # #706 の caller 契約。文は節内の続いた句、command は argv と実物の usage で照合する。
 # root を引数で差し替え、契約の削除・反転・誤った option を変異で検査できる。
+# 人手実行で結果が空のときは、破棄と再起動に人の判断を要する条件と操作順を守る。
+# 説明や項目数は固定しない。別の文による条件の打ち消しは差分の review で見る。
 set -eu
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=${1:-"$script_dir/../.."}
@@ -166,15 +168,30 @@ extracted = CodexWorkerStopCases.extract(source)
 errors << "回復表の停止区分が重複" unless documented.uniq == documented
 errors << "回復表の停止区分が source と不一致: missing=#{extracted - documented}, extra=#{documented - extracted}" unless documented.sort == extracted
 clause.call(table, "未回収の open / run なら、人が破棄を決めた後に上の stop、launch の順を使います")
-clause.call(recovery, "人手の hand-off で渡したまま起動しなかった run、終了後の snapshot 照合で止まった run")
+targets = "対象は、`collect` が RUNNING を返したが worker が動いていないと人が確かめた run や、" \
+          " 人手の hand-off で渡したまま起動しなかった run、終了後の snapshot 照合で止まった run、 人手実行の1回目で結果が空だった run。"
+error = MU.unit_with_error("起動記録を破棄できる対象", MU.units_of(recovery), [targets])
+errors << error if error
 # 回復は、配備先で読めるもの (この skill の directory の file と、配備済みの script の --help と出力) だけで進められる (#1052)。
-# 配備されない docs/ を指すのは、背景を案内する 1 文と、手渡しの空の結果の節 (読めなければ人に返す) だけ。
-by_hand = section.call(doc, "## 人手実行だけの空の結果の回復")
-{ "RECOVERY.md の冒頭と表" => [doc.sub(by_hand) { "" }, ["docs/codex-worker-run.md"]], "手渡しの空の結果の節" => [by_hand, ["docs/codex-worker-run.md"]],
+# RECOVERY.md が配備されない docs/ を指すのは冒頭の背景説明だけ。
+intro = MU.lead(doc, "# personal-codex-worker の停止後の回復").to_s
+{ "RECOVERY.md の冒頭" => [intro, ["docs/codex-worker-run.md"]], "RECOVERY.md の手順" => [doc.sub(intro) { "" }, []],
   "LAUNCH.md の 3 節" => [recovery, []], "LAUNCH.md の 4 節" => [packet, ["docs/agent-packets.md"]] }.each do |name, (text, allowed)|
   errors << "#{name} が、決めた案内のほかに配備されない docs/ を指す" unless text.scan(%r{docs/[\w.-]+}) == allowed
 end
-clause.call(by_hand, "その file を読めなければ、packet と clone を変えずに、止まった区分と run directory を人に返します")
+steps = MU.items(section.call(doc, "## 人手実行だけの空の結果の回復"), marker: MU::NUMBERED)
+units = steps.map { |step| MU.norm(step).sub(/\A\d+\. /, "") }
+operations = units.map { |unit| MU.code_spans(unit).first }.select { |op| %w[stop launch collect].include?(op) }
+errors << "人手実行の回復は stop、launch、collect の順" unless operations == %w[stop launch collect]
+{
+  "人手実行の再実行の禁止" => ["`retry-empty` は呼ばず、元の run script も再実行しません。"],
+  "破棄前の確認" => ["人は、渡した run script の process が残っていないこと、clone に残った変更、`#<issue>` の tab を確認します。"],
+  "破棄とやり直しの判断" => ["人が記録の破棄とやり直しを決めたときだけ、指揮役は `stop` で記録します。"],
+  "再度空の結果になったときの判断" => ["また結果が空なら、毎回人に判断を返します。", "指揮役は自分の判断で `stop` と `launch` を繰り返しません。"]
+}.each do |where, conditions|
+  error = MU.unit_with_error(where, units, conditions)
+  errors << error if error
+end
 load File.join(root, "shared/scripts/personal-packet.rb")
 load File.join(root, "shared/scripts/personal-codex-worker-run.rb")
 inputs = MU.rows(packet).drop(2).to_h do |line|

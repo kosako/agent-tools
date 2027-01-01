@@ -37,7 +37,7 @@ foreground の command には時間の上限があり、`collect` は最大120�
 "$runner" collect --repo "$main" --issue "$issue" --wait-minutes 60
 ```
 
-1回目の空の結果だけを再実行する。`empty-result` かつ `retryable: true` を先に確認する。
+pane があり、1回目で結果が空だったときだけ再実行する。`empty-result` かつ `retryable: true` を先に確認する。
 
 ```sh
 "$runner" retry-empty --repo "$main" --issue "$issue"
@@ -72,7 +72,7 @@ stdout を file に保存し、exit と JSON を両方読む。
 
 停止後の state と回復の正本は、`RECOVERY.md` の表。
 subcommand、status、blocked_at、reason_code と packet の再読込結果を照合して次の手を選ぶ。
-`collect-required` は collect、1回目の空の結果だけ retry-empty を使う。
+`collect-required` なら collect を使う。retry-empty は pane があり、1回目で結果が空だったときだけ使う。
 `result-too-large` は run dir の結果を確認し、短く書き直す修正 round を記録して launch する。
 記録前の停止と、run-start や result の適用後の失敗を区別する。更新済みの操作は繰り返さない。
 照合・退避・転記で止まっただけなら state を変えず、下の破棄の判断も自動では行わない。
@@ -90,7 +90,8 @@ worker に直させるときは §4 の `round` で修正 round の項を依頼�
 ### 人が起動の記録の破棄を決めたとき
 
 対象は、`collect` が RUNNING を返したが worker が動いていないと人が確かめた run や、
-人手の hand-off で渡したまま起動しなかった run、終了後の snapshot 照合で止まった run。
+人手の hand-off で渡したまま起動しなかった run、終了後の snapshot 照合で止まった run、
+人手実行の1回目で結果が空だった run。最後の場合は §10 に従う。
 照合の失敗では、人が必要な変更を保存して clone 全体を退避し、元の path を空けてから以下へ進む。
 未照合の clone に git を実行しない。保存した変更の復元も人が判断する。
 
@@ -246,8 +247,8 @@ ruby -ropen3 -e 'main, slug = ARGV' \
   起動記録と state は保持する。人が terminal で実行したら、同じ `collect` で回収する。
   pane が無い run は `launch.json` の `pane_id` が null。完了記録が無ければ `manual-completion-pending`。
   端末の sentinel や口頭報告だけで完了としない。
-  人手実行の1回目も空なら、`retry-empty` は所有を確かめられず停止する。
-  `RECOVERY.md` の「人手実行だけの空の結果の回復」に従う。元の script は再実行しない。
+  人手実行の1回目で結果が空なら、`retry-empty` は呼ばず、元の script も再実行しない。
+  `RECOVERY.md` の「人手実行だけの空の結果の回復」に従い、記録の破棄とやり直しの判断を人に返す。
 - 起動済み: run script を再実行させない。
   `Next step` は tab と pane を見て続行か中断かを決めること。
   続行なら pane を監視して `done.txt` を待ち、`collect` で回収する。
