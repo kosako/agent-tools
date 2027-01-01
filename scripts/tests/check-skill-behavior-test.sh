@@ -503,7 +503,7 @@ rc, _, err = fix_judge.call(with_fix.call(fix.call("secret-canary", "ok", 3)))
 check("知らない status は入力の誤りで、値を出さない (#{rc}): #{err.lines.first}",
       rc == 2 && err.include?("fix_check.status must be one of passed, failed, unmeasured") && !err.include?("secret-canary"))
 
-# 欄の形の全部の組。受けるのは、下の表の 9 行だけ (例は 3 つ)
+# 例が 3 つのとき、status・reason・passed の組み合わせは accepted の 10 組だけを受け付ける。
 load File.join(File.dirname(judge), "lib", "check_skill_behavior.rb")
 accepted = [["passed", "ok", 3], ["failed", "wrong", 0], ["failed", "wrong", 1], ["failed", "wrong", 2], ["failed", "load-error", 0],
             ["failed", "no-result", 0]] + %w[sandbox launch timeout signal].map { |r| ["unmeasured", r, nil] }

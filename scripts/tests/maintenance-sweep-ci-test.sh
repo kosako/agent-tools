@@ -20,9 +20,12 @@
 #   書いている。tree に ci.json があり、ci.json の例が checked_until / run_id の JSON で、basis の表が 4 つの値を持ち、
 #   書き直しが時刻を戻さない句がある (block の振る舞いは maintenance-sweep-ci-window-test.sh)
 # - BUDGET.md が、`ci` の単位を単位の数に数えないこと・その後は読み直さないことを書いている
-# - evals に ci の単位の 11 件 (毎回足す / script が無い / Codex の session では pending / exit 2 で JSON あり / 壊れた出力 /
-#   初回の窓と進める / 縮めてかけ直す / report モードでは進めない / 30 日で切る / 窓の無い保存結果の再開 / Codex の検証役の
-#   uncertain) があり、prompt の前提にどの session かを書いている
+# - evals に ci の単位を扱う 13 件があり、各 prompt にどの session を前提とするかを書いている。want の順に、
+#   毎回足す / script が無い / Codex の session では pending / exit 2 で JSON あり / 壊れた出力 /
+#   初回に checked_until を進める / 期間を半分にして再試行 / report モードでは進めない / 30 日で切る /
+#   対象期間のない保存結果から再開 /
+#   保存結果に「run の記録」の行があっても events が無ければ進めない / 行の文言が変わっても events で決める /
+#   Codex の検証役が uncertain と判定
 # 句は空白を除いて比べ (行の折り返しの位置に依らない)、句の直後が区切り (。、( か末尾) であることも求める (否定は
 # 句の後ろに付くので、反転した文を部分一致で通さない)。括弧の注釈を挟む句は、注釈を除いてから比べる。項目は、最上位の項目を
 # 子の項目を外した本文で見る。節・項目・表の行・例の block の取り方と、区切りの判定・注釈の除き方は lib/markdown_units.rb が持つ (#685)。
