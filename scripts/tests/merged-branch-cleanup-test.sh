@@ -67,7 +67,15 @@ if [ "\$1 \$2" = "remote get-url" ]; then
 fi
 if [ "\$1" = for-each-ref ] && [ -f "\$FX/foreach.fail" ]; then exit 1; fi
 if [ "\$1" = for-each-ref ] && [ -f "\$FX/stale.local" ]; then cat "\$FX/stale.local"; exit 0; fi
+if [ "\$1" = ls-remote ] && [ -f "\$FX/ls-remote.fail" ]; then exit 1; fi
 if [ "\$1" = ls-remote ] && [ -f "\$FX/stale.remote" ]; then cat "\$FX/stale.remote"; exit 0; fi
+if [ "\$1 \$2" = "worktree list" ]; then
+  if [ -f "\$FX/worktree.fail" ]; then rm -f "\$FX/worktree.fail"; exit 1; fi
+  if [ -f "\$FX/worktree.second" ]; then mv "\$FX/worktree.second" "\$FX/worktree.fail"; fi
+fi
+if [ "\$1 \$2" = "update-ref --no-deref" ] && [ "\$3" != -d ] && [ -f "\$FX/restore.fail" ]; then
+  exit 1
+fi
 if [ "\$1 \$2 \$3" = "update-ref --no-deref -d" ] && [ -f "\$FX/during.delete" ]; then
   read -r w b < "\$FX/during.delete"; rm -f "\$FX/during.delete"
   "$real_git" worktree add -q "\$w" "\$b"
@@ -126,6 +134,15 @@ run() {
 expect() { # $1=rc $2=stdout の 1 行 $3=label
   [ "$rc" = "$1" ] || fail "$3: expected exit $1, got $rc: $(cat "$tmp/out") $(cat "$tmp/err")"
   grep -qxF -- "$2" "$tmp/out" || fail "$3: missing '$2' in: $(cat "$tmp/out")"
+}
+expect_git_error() { # $1=stderr の理由 $2=label
+  [ "$rc" = 2 ] || fail "$2: expected exit 2, got $rc: $(cat "$tmp/out") $(cat "$tmp/err")"
+  [ ! -s "$tmp/out" ] || fail "$2: unexpected stdout: $(cat "$tmp/out")"
+  grep -qF -- "$1" "$tmp/err" || fail "$2: missing '$1' in: $(cat "$tmp/err")"
+}
+expect_both_refs() { # $1=branch $2=oid $3=label
+  [ "$(g rev-parse --verify "refs/heads/$1")" = "$2" ] || fail "$3: wrong local tip"
+  [ "$(g ls-remote --refs origin "refs/heads/$1" | cut -f1)" = "$2" ] || fail "$3: wrong remote tip"
 }
 expect_limit_undecidable() { # $1=branch $2=label
   [ "$rc" = 2 ] || fail "$2: expected exit 2, got $rc: $(cat "$tmp/out") $(cat "$tmp/err")"
@@ -382,6 +399,35 @@ rm -f "$FX/foreach.fail"
 [ "$rc" = 2 ] || fail "unreadable refs should exit 2, got $rc: $(cat "$tmp/out")"
 has_local feat/n4 || fail "unreadable refs: local must stay"
 has_remote feat/n4 || fail "unreadable refs: remote must stay"
+
+# 削除前に判定できなければ、--remote でも両方の ref を残す (#1082)。
+oid=$(mkbranch feat/git-error); pushed feat/git-error; prs feat/git-error "$oid"
+: > "$FX/worktree.fail"
+run --remote feat/git-error
+expect_git_error "could not list worktrees" "worktree list before delete"
+expect_both_refs feat/git-error "$oid" "worktree list before delete"
+
+: > "$FX/ls-remote.fail"
+run --remote feat/git-error
+rm -f "$FX/ls-remote.fail"
+expect_git_error "could not read origin" "ls-remote failure"
+expect_both_refs feat/git-error "$oid" "ls-remote failure"
+
+# 削除後の再確認だけが失敗したら、使用中と同じ扱いで local を戻す。--remote は付けず、復元失敗時も remote を残す。
+: > "$FX/worktree.second"
+run feat/git-error
+expect 1 "refused: feat/git-error (checked-out)" "worktree list after delete"
+expect_both_refs feat/git-error "$oid" "worktree list after delete"
+
+: > "$FX/worktree.second"
+: > "$FX/restore.fail"
+run feat/git-error
+rm -f "$FX/restore.fail"
+expect_git_error "could not restore" "restore failure"
+grep -qF "refs/heads/feat/git-error" "$tmp/err" || fail "restore failure: missing ref"
+grep -qF "$oid" "$tmp/err" || fail "restore failure: missing original OID"
+has_local feat/git-error && fail "restore failure: local ref should be absent"
+[ "$(g ls-remote --refs origin refs/heads/feat/git-error | cut -f1)" = "$oid" ] || fail "restore failure: wrong remote tip"
 
 # gh の照会の間に checkout された: PR を確かめた後に見るので消さない
 oid=$(mkbranch feat/n5); pushed feat/n5; prs feat/n5 "$oid"
