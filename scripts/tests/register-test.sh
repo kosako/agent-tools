@@ -70,6 +70,18 @@ mkdir -p "$tmp/s2codex" "$tmp/s2claude" "$tmp/s2opencode"
 [ "$(jget "$tmp/s2" register catalog_present)" = "true" ] || fail "catalog_present should be true"
 [ "$(jget "$tmp/s2" register registered)" = "1" ] || fail "registered count should be 1"
 
+# --- case 2b: どの asset にも属さない file の medium で登録を止める (#1083) ---
+cp -R "$tmp/ok" "$tmp/unowned"
+# 誤って再登録したら build_id が変わるよう、正常な source も更新しておく。
+echo "# demo v2" | write_demo_source "$tmp/unowned/shared/workflows"
+printf 'hidden\342\200\213marker\n' > "$tmp/unowned/shared/README.md"
+status=0
+"$register" --root "$tmp/unowned" > "$tmp/r2b" 2>&1 || status=$?
+[ "$status" -eq 1 ] || fail "medium outside assets should exit 1, got $status: $(cat "$tmp/r2b")"
+grep -Fq 'fail: medium finding on shared/README.md, which is not part of any asset' "$tmp/r2b" \
+  || fail "missing reason for stopping registration: $(cat "$tmp/r2b")"
+cmp -s "$catalog" "$tmp/unowned/generated/catalog.json" || fail "medium outside assets must preserve the previous catalog"
+
 # --- case 3: medium finding + human_review なし → human_review_required, exit 3 ---
 mkdir -p "$tmp/medium/shared/workflows"
 printf '# demo with hidden\342\200\213marker\n' | write_demo_source "$tmp/medium/shared/workflows"

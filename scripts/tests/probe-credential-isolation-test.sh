@@ -2,7 +2,7 @@
 # probe-credential-isolation.sh と lib/credential_isolation_recipe.sh の self-test。
 # 実 credential / network には触らない (probe の実行そのものは実機・PR ログが正本)。
 # ここで検証するのは: 隔離 recipe の env 構造 / config 不在時の明示 fail /
-# dry-run の組み立て / 非 repo cwd での実行。
+# dry-run の組み立て / 非 repo cwd での実行 / 認証の argv と judge への受け渡し。
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -164,45 +164,55 @@ for op in gh-api-repo git-https-lsremote git-ssh-lsremote curl-api-repo \
     || fail "runner should define operation id $op"
 done
 
-# --- case 8: 実 negative/positive 呼び出しが --netrc を渡す (dry-run 表示だけでなく実行経路, #180) ---
-# config で iso_run / amb_run / iso_resolve_bin を差し替えて実 argv を記録し、network を使わずに
-# 両 curl 呼び出しが --netrc を持ち、negative/positive で argv が同一であることを検証する。
-# (dry-run 表示は別文字列なので、実行経路から --netrc が消えても回帰テストが通ってしまう穴を塞ぐ。)
+# --- case 8: 4 チャネルの negative / positive は dry-run と同じ認証コマンドを使う (#180, #1074) ---
+# fixture の各引数に空白は無い。複数の引数を 1 つにまとめた変更も検出するため、個数も記録する。
 # iso_run は reachability control (curl --max-time / nc -z) だけ成功、auth negative は失敗を
 # 返す → 生成 results.json が negative=false / positive=true / reachable=true になり、judge を
 # そのまま通ることも pin する (runner/judge の契約整合 end-to-end, #185)。
 argvlog="$tmp/argv.log"
 : > "$argvlog"
-cat > "$tmp/rec.local" <<EOF
-PROBE_GH_REPO=owner/private-repo
-PROBE_GIT_HTTPS=https://github.com/owner/private-repo.git
-PROBE_GIT_SSH=git@github.com:owner/private-repo.git
-PROBE_CURL_URL=https://api.github.com/repos/owner/private-repo
+cp "$tmp/full.local" "$tmp/rec.local"
+cat >> "$tmp/rec.local" <<EOF
 iso_resolve_bin() { echo "\$1"; }
 iso_make_scratch() { echo $(shq "$tmp/recscratch"); }
 iso_run() {
-  shift; printf 'NEG %s\n' "\$*" >> $(shq "$argvlog")
-  case "\$*" in *--max-time*|*" -z "*) return 0 ;; *) return 1 ;; esac
+  shift; printf 'NEG %s (argc=%s)\n' "\$*" "\$#" >> $(shq "$argvlog")
+  case "\$*" in
+    *--max-time*|*" -z "*) return 0 ;;
+    "gh api "*) [ "\${FAKE_LEAK:-}" = gh ] ;;
+    "git ls-remote https://"*) [ "\${FAKE_LEAK:-}" = git-https ] ;;
+    *) return 1 ;;
+  esac
 }
-amb_run() { printf 'POS %s\n' "\$*" >> $(shq "$argvlog"); return 0; }
+amb_run() { printf 'POS %s (argc=%s)\n' "\$*" "\$#" >> $(shq "$argvlog"); return 0; }
 EOF
 mkdir -p "$tmp/recscratch"
 "$probe" --config "$tmp/rec.local" > "$tmp/out-rec" 2> "$tmp/err-rec" \
   || fail "recording run should exit 0: $(cat "$tmp/out-rec" "$tmp/err-rec")"
-neg_curl=$(grep '^NEG curl ' "$argvlog" | grep -- '--netrc' || true)
-pos_curl=$(grep '^POS curl ' "$argvlog" | grep -- '--netrc' || true)
-[ -n "$neg_curl" ] || fail "negative curl invocation not recorded: $(cat "$argvlog")"
-[ -n "$pos_curl" ] || fail "positive curl invocation not recorded: $(cat "$argvlog")"
-# operation identity: NEG/POS の prefix を除いた argv が完全一致すること
-[ "${neg_curl#NEG }" = "${pos_curl#POS }" ] \
-  || fail "negative/positive curl argv must be identical: [$neg_curl] vs [$pos_curl]"
+assert_auth_pair() {
+  for mode in NEG POS; do
+    grep -Fxq "$mode $* (argc=$#)" "$argvlog" \
+      || fail "expected $mode argv for $*: $(cat "$argvlog")"
+  done
+}
+(
+  # case 6 で書いた 4 件の宛先を使い、実行したコマンドを両方とも照合する。
+  # shellcheck source=/dev/null
+  . "$tmp/full.local"
+  assert_auth_pair gh api "repos/$PROBE_GH_REPO" --silent
+  assert_auth_pair git ls-remote "$PROBE_GIT_HTTPS"
+  assert_auth_pair git ls-remote "$PROBE_GIT_SSH"
+  assert_auth_pair curl -sfS --netrc -o /dev/null "$PROBE_CURL_URL"
+)
+# 認証の 4 組と到達確認 4 回のほかに、別のコマンドや重複した呼び出しが無いこと。
+[ "$(wc -l < "$argvlog")" -eq 12 ] || fail "unexpected probe calls: $(cat "$argvlog")"
 # reachability control は隔離 session (iso_run) 経由で、認証なし (--netrc なし) で走る (#185)
 reach_curl_count=$(grep -c '^NEG curl -sS --max-time' "$argvlog" || true)
 [ "$reach_curl_count" -eq 3 ] \
   || fail "expected 3 unauthenticated curl reachability probes (gh/git-https/curl), got $reach_curl_count: $(cat "$argvlog")"
 grep '^NEG curl -sS --max-time' "$argvlog" | grep -q -- '--netrc' \
   && fail "reachability curl must not pass --netrc: $(cat "$argvlog")"
-grep -q '^NEG nc -z -w 20 github.com 22$' "$argvlog" \
+grep -Fxq 'NEG nc -z -w 20 github.com 22 (argc=6)' "$argvlog" \
   || fail "git-ssh reachability should TCP-check the host extracted from the scp-style URL: $(cat "$argvlog")"
 # 生成された results.json は judge をそのまま通る (契約整合の end-to-end pin, #185)
 status=0
@@ -211,6 +221,21 @@ status=0
   || fail "runner output should satisfy the judge contract, exit $status: $(cat "$tmp/out-judge"; cat "$tmp/out-rec")"
 grep -q "isolation verified (4 channels" "$tmp/out-judge" \
   || fail "judge should verify 4 channels from runner output: $(cat "$tmp/out-judge")"
+
+# --- case 8b: 必須チャネルの片方だけが隔離中に認証できたら、judge は破れを報告する (#1074) ---
+for ch in gh git-https; do
+  FAKE_LEAK="$ch" "$probe" --config "$tmp/rec.local" > "$tmp/leak.json" \
+    || fail "probe should report authentication on $ch"
+  ruby -rjson -e '
+    probes = JSON.parse(File.read(ARGV[0])).fetch("probes")
+    leaks = probes.select { |p| p["mode"] == "negative" && p["authenticated"] == true }
+    channels = leaks.map { |p| p.fetch("channel") }
+    abort "expected only #{ARGV[1]} to authenticate in isolation: #{channels.inspect}" unless channels == [ARGV[1]]
+  ' "$tmp/leak.json" "$ch"
+  status=0
+  "$judge" --judge "$tmp/leak.json" > "$tmp/out-judge" 2>&1 || status=$?
+  [ "$status" -eq 1 ] || fail "judge should exit 1 for $ch leak, got $status: $(cat "$tmp/out-judge")"
+done
 
 # --- case 9: PROBE_GIT_SSH が scp 形式でなければ明示 fail (exit 2・host 抽出を推測しない, #185) ---
 cat > "$tmp/sshform.local" <<'EOF'
