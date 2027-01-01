@@ -239,9 +239,11 @@ class RunAll
      "--report", test.report, "--", path]
   end
 
-  # 子の RUBYOPT (頭の注記)。起動のたびに今の ENV から作る。
+  # Ruby が標準入力の日本語の heredoc を読めるよう、親の locale が UTF-8 でないときだけ子で変える。
   def child_env
-    { "RUBYOPT" => [ENV["RUBYOPT"], "--disable-gems"].compact.join(" ").strip }
+    env = { "RUBYOPT" => [ENV["RUBYOPT"], "--disable-gems"].compact.join(" ").strip }
+    env["LC_ALL"] = "en_US.UTF-8" unless Encoding.find("locale") == Encoding::UTF_8
+    env
   end
 
   def finish(test, status)

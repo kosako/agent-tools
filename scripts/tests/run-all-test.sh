@@ -11,6 +11,7 @@
 # - T5: INT と TERM で、走っている test の子まで止まること (LANE の test を含む位置の全部でも)。
 # - T6: workflow が runner を呼び、job の名前と必要な check の一覧が合うこと。
 # - T7: test に RUBYOPT の --disable-gems を足して渡し、先に設定された RUBYOPT を残すこと (#910)。
+#   親の locale が UTF-8 でないときだけ、子の LC_ALL で UTF-8 を指定すること (#1086)。
 # - T8: 並べる数に数えない test の表 (LANE。最初から pool の横で走る、pool は LANE の test が走る間も終わった後も
 #   数を守る、ALONE は LANE の終わりを待つ、数える、止める、表の検査。#910)。数を守ることと、ALONE が待つことは、
 #   題材の印に加えて、runner 自身の行の順 (start: と --- L/) でも見る。
@@ -641,6 +642,23 @@ gems_case() {
 gems_case unset --disable-gems false
 gems_case '' --disable-gems false
 gems_case -w '-w --disable-gems' true
+
+# 同じ heredoc を C と UTF-8 の親から走らせる。UTF-8 は LC_CTYPE で指定し、LC_ALL の追加も検出する。
+mkdir "$tmp/locale"
+cat > "$tmp/locale/a-test.sh" <<'SH'
+#!/bin/sh
+ruby - <<'RUBY'
+puts "日本語 #{ENV.fetch('LC_ALL', 'unset')}"
+RUBY
+SH
+chmod +x "$tmp/locale/a-test.sh"
+(LC_ALL=C run 0 --dir "$tmp/locale")
+grep -qxF '日本語 en_US.UTF-8' "$tmp/out" || fail "locale: expected UTF-8 under C: $(cat "$tmp/out")"
+(
+  unset LC_ALL
+  LC_CTYPE=en_US.UTF-8 LANG=C run 0 --dir "$tmp/locale"
+)
+grep -qxF '日本語 unset' "$tmp/out" || fail "locale: expected no LC_ALL under UTF-8: $(cat "$tmp/out")"
 
 # --- T8: 並べる数に数えない test の表 (LANE) --------------------------------------------------------------
 ruby -r"$script_dir/lib/check_helper" - "$runner" "$tmp" "$script_dir" <<'RUBY'

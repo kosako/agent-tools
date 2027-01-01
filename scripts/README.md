@@ -21,6 +21,7 @@ self-tests は `tests/lib/run-all.rb` が 3 本ずつ並べて走らせます (#
 `probe-opencode-plugin-test.sh` は node を使い、無ければ落ちます。全部を走らせる command は
 `ruby scripts/tests/lib/run-all.rb --jobs 4` です。memory と時間の上限は `run-all.rb` が test ごとに付けるので、外側を
 `personal-safe-run` で包む必要はありません (下の「test ごとの上限」)。
+`run-all.rb` を使わずに test を 1 本だけ直接走らせるときは、UTF-8 の locale が必要です。
 test は自分の一時 dir の中だけを書き換えます。repo の作業ツリー、HOME、決まった path、決まった port は、並んで走るほかの
 test と共有です。実時間の上限に厳しく、並べると揺れる test は、`run-all.rb` の表 (`ALONE`) に理由と一緒に入れます。
 `ALONE` の test は、ほかの test (下の `LANE` を含む) が全部終わった後に走らせ、ほかの test とは重ねません。`ALONE` の
