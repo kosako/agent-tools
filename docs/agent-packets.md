@@ -559,6 +559,31 @@ orchestrator (Claude) が packet を Codex の worker に委譲するときの�
   走らせる worker は orchestrator session あたり 1 つ (並列の範囲は
   [herdr-operations](herdr-operations.md) の「1 + 1」)。
 
+### 1 つの Issue を複数の PR に分けるとき (#983)
+
+Issue 1 件につき packet は 1 つで、`branch` と `pr` はそれぞれ 1 つだけ記録する。
+merge 後に `done` にした packet は開き直せないので、worker に渡す PR 1 本ごとに Issue 1 件と packet 1 つを用意する。
+
+- 着手前に分けるなら、元の Issue を親として残し、PR ごとに子の Issue を作る。
+  子の番号で packet を作り、親の番号では worker を起動しない。
+- 元の Issue の packet で 1 本目を進めてから分けるなら、その packet で review、merge、`done` まで進め、残りを子の Issue に分ける。
+  1 本目は途中の PR なので、本文に親を閉じる `Closes` は書かない。既に書いていれば merge 前に削除する
+  ([work-markers](work-markers.md) の「2. Issue との紐付け」)。
+
+子の Issue には、親の番号、受け持つ範囲、受け入れ条件、先に PR を merge する必要がある Issue の番号を書く。
+worker は GitHub も親の packet も読めないので、作業に必要な情報は子の packet の `依頼` にすべて書く。
+子の Issue や packet を作っても、起動の許可にはならない (委譲 skill の §1)。
+
+同時に動かす worker は session あたり 1 つ ([herdr-operations](herdr-operations.md) の「数え方」)。
+前の PR の変更を使う子や同じ file を変える子は、前の PR が merge されてから `launch` する。
+子ごとに新しい branch 名を使う。`launch` が main worktree で `origin/main` を取り直し、その先端から branch を作るので、前の変更が入る。
+
+1 本目の clone を使い回すと、squash merge 前の commit に次の変更を積むことになり、main と履歴が食い違う。
+子は Issue 番号が違うため、clone も tab も別に作られる。前の packet が `done` になり、人が後始末を明示したときだけ、
+前の tab を閉じて clone を退避する (委譲 skill の §9)。後始末を待たずに次の子を起動してよい。
+
+子の Issue がすべて閉じたら、親の受け入れ条件を満たしたことを確認してから親を閉じる。
+
 ## 関連
 
 - #251 (umbrella: herdr 前提の運用形) / #253 (この規約) / #291 (pull) / #254 (委譲 skill) /
