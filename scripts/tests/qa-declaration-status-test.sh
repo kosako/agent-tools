@@ -29,13 +29,9 @@ cp "$sr_src" "$deploy/personal-safe-run"
 chmod +x "$deploy/personal-changed-scope-qa" "$deploy/personal-safe-run"
 hook="$deploy/personal-changed-scope-qa"
 
-GIT_CONFIG_SYSTEM=/dev/null
-export GIT_CONFIG_SYSTEM
-GIT_CONFIG_GLOBAL="$tmp/gitconfig"
-export GIT_CONFIG_GLOBAL
+isolate_git_fixture_env "$tmp"
 git config --file "$GIT_CONFIG_GLOBAL" user.name test
 git config --file "$GIT_CONFIG_GLOBAL" user.email test@example.com
-git config --file "$GIT_CONFIG_GLOBAL" init.defaultBranch main
 
 repo="$tmp/repo"
 git init -q "$repo"

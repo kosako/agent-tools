@@ -1143,20 +1143,22 @@ grep -q "^published:" "$repo/.agent-packets/7.md" && fail "failed publish must n
 echo 0 > "$gh_rc"
 
 # ---- publish: gh 不在 (PATH に無い) → exit 2 ------------------------------------------
-# ruby / git の実 directory だけで PATH を組む (symlink で別 dir に置くと Apple の ruby は
-# framework を解決できない)。その PATH に gh が居る環境では成立しないので skip する。
-nogh_path="$(dirname "$(command -v ruby)"):$(dirname "$(command -v git)"):/bin"
-if PATH="$nogh_path" command -v gh >/dev/null 2>&1; then
-  echo "skip: gh shares a directory with ruby/git; cannot build a gh-less PATH" >&2
-else
-  set +e
-  out=$(cd "$repo" && PATH="$nogh_path" "$pkt" publish 7 2>&1)
-  rc=$?
-  set -e
-  [ "$rc" -eq 2 ] || fail "missing gh should be exit 2 (rc=$rc): $out"
-  echo "$out" | grep -q "gh を起動できません" || fail "missing gh should say so: $out"
-  grep -q "^published:" "$repo/.agent-packets/7.md" && fail "missing gh must not mark published"
-fi
+# gh が ruby や git と同じ directory にあっても除けるように、必要な command だけを symlink にする。
+# macOS の ruby を symlink から起動するには uname も要る。
+nogh_path="$tmp/nogh"
+mkdir "$nogh_path"
+for cmd in ruby git uname; do
+  cmd_path=$(command -v "$cmd") || fail "missing $cmd"
+  ln -s "$cmd_path" "$nogh_path/$cmd"
+done
+PATH="$nogh_path" command -v gh >/dev/null 2>&1 && fail "gh should not be on the test PATH"
+set +e
+out=$(cd "$repo" && PATH="$nogh_path" "$pkt" publish 7 2>&1)
+rc=$?
+set -e
+[ "$rc" -eq 2 ] || fail "missing gh should be exit 2 (rc=$rc): $out"
+echo "$out" | grep -q "gh を起動できません" || fail "missing gh should say so: $out"
+grep -q "^published:" "$repo/.agent-packets/7.md" && fail "missing gh must not mark published"
 
 # ---- check: packet を書く前の更新先の検査 (#386) ------------------------------------------
 # 通れば exit 0 で packet の path を 1 行、拒めば exit 1 で理由 (stderr)、判定できなければ exit 2。

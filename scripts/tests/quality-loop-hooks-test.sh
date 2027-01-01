@@ -30,13 +30,9 @@ chmod +x "$deploy/personal-fast-edit-check" "$deploy/personal-changed-scope-qa" 
 edit_hook="$deploy/personal-fast-edit-check"
 qa_hook="$deploy/personal-changed-scope-qa"
 
-GIT_CONFIG_SYSTEM=/dev/null
-export GIT_CONFIG_SYSTEM
-GIT_CONFIG_GLOBAL="$tmp/gitconfig"
-export GIT_CONFIG_GLOBAL
+isolate_git_fixture_env "$tmp"
 git config --file "$GIT_CONFIG_GLOBAL" user.name test
 git config --file "$GIT_CONFIG_GLOBAL" user.email test@example.com
-git config --file "$GIT_CONFIG_GLOBAL" init.defaultBranch main
 
 repo="$tmp/repo"
 git init -q "$repo"

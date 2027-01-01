@@ -28,7 +28,8 @@ File.chmod(0o755, CHECK)
 CLEAN = ENV.keys.grep(/\AGIT_/).map { |key| [key, nil] }.to_h
 BASE = CLEAN.merge("GIT_CONFIG_SYSTEM" => "/dev/null", "GIT_CONFIG_GLOBAL" => GITCONFIG, "HOME" => HOME).freeze
 # submodule の中を開く側に倒した user の設定。
-LOOKING = "[user]\n name = test\n email = test@example.invalid\n[init]\n defaultBranch = main\n[diff]\n submodule = diff\n" \
+LOOKING = "[core]\n excludesFile = /dev/null\n[user]\n name = test\n email = test@example.invalid\n" \
+          "[init]\n defaultBranch = main\n[diff]\n submodule = diff\n" \
           " ignoreSubmodules = none\n[status]\n submoduleSummary = true\n[submodule]\n recurse = true\n active = .\n"
 MODULES = "[submodule \"n\"]\n\tpath = n\n\turl = ./n\n\tignore = none\n"
 

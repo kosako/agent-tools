@@ -53,7 +53,7 @@ def child_env(extra = {})
 end
 
 def git(dir, *args)
-  out, err, st = Open3.capture3("git", "-c", "core.hooksPath=/dev/null", *args, chdir: dir)
+  out, err, st = Open3.capture3("git", "-c", "core.hooksPath=/dev/null", "-c", "core.excludesFile=/dev/null", *args, chdir: dir)
   raise "git #{args.inspect} failed: #{err}" unless st.success?
 
   out
