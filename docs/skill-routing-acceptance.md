@@ -243,29 +243,37 @@ scripts/check-skill-routing.sh --cases scripts/lib/skill_routing_cases.json \
 
 ## 使い方 (description を変える PR での before / after)
 
-```sh
-# 0. 隔離と event 形式の確認 (tool ごとに最初の 1 回)
-scripts/probe-skill-routing.sh --tool claude-code --smoke
+repo の root で、各段を同じ shell で順に実行する。途中で失敗したら次の段に進まない。
+変更前の skills は毎回新しい一時 directory にコピーし、前回のコピーを baseline に使わないようにする。
 
-# 1. 変更前: build 済みの generated を baseline として観測する
+```sh
+# 0. 比較に使う model を決め、変更前に build する
+model=sonnet
 scripts/build.sh
-cp -R generated/claude-code/skills /tmp/skills-before
-scripts/probe-skill-routing.sh --tool claude-code --variant baseline --model <model> \
-  --source /tmp/skills-before --out before.json
+
+# tool ごとに初回だけ、隔離と event 形式を確認する
+scripts/probe-skill-routing.sh --tool claude-code --model "$model" --smoke
+
+# 1. 変更前のコピーを baseline として観測する
+baseline_dir=$(mktemp -d) &&
+cp -R generated/claude-code/skills "$baseline_dir/skills" &&
+scripts/probe-skill-routing.sh --tool claude-code --variant baseline --model "$model" \
+  --source "$baseline_dir/skills" --out before.json
 
 # 2. description を変更して build し直し、同じ model で候補を観測する
-scripts/build.sh
-scripts/probe-skill-routing.sh --tool claude-code --variant candidate --model <model> --out after.json
+scripts/build.sh &&
+scripts/probe-skill-routing.sh --tool claude-code --variant candidate --model "$model" --out after.json
 
 # 3. 判定 (回帰なしで exit 0。delta に token の増減が出る)
 scripts/check-skill-routing.sh --cases scripts/lib/skill_routing_cases.json \
   --results after.json --baseline before.json
 ```
 
-codex は `--tool codex` に `--codex-home <評価用の Codex の home>` を足して同じ手順 (#802。上の「隔離」)。Codex の token の
-before / after を比べるときは、両側に `--full-run` を付ける (既定の止める形では token を取らない)。両 tool で回帰なしを
-確認したものだけ merge する (#280 の
-受け入れ条件)。`--repeat N` で揺れを均せる (baseline と candidate で同じ N にする。repeat 1 では 1 回の外れが「一度も
+codex は `model` に Codex の model を指定し、コピー元を `generated/codex/skills` に変える。
+各 probe で `--tool codex` と `--codex-home <評価用の Codex の home>` を使う。home の条件は上の「隔離」を参照 (#802)。
+Codex の token の before / after を比べるときは、両側に `--full-run` を付ける。既定では途中で止めるため token を取れない。
+両 tool で回帰なしを確認したものだけ merge する (#280 の受け入れ条件)。
+`--repeat N` で揺れを均せる (baseline と candidate で同じ N にする。repeat 1 では 1 回の外れが「一度も
 当たらない」になり回帰になるので、gate にするなら 2 以上)。Codex の case `audit-mine-session-logs` は、`--full-run` では
 `--timeout` まで走ってから `observed-stop` になりやすい (下の「既知の挙動」)。
 
