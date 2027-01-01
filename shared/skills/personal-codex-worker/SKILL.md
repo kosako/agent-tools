@@ -83,6 +83,9 @@ blocked は保持し、新しい `launch` の `run-start` で `open` に戻す�
 worker は main を取り込めず、orchestrator が載せ替えると commit の gate が止める (#891)。
 それでも conflict したときは、#891 に記録した手を人に確かめてから使う。
 
+1 つの Issue を複数の PR に分けるときは、PR ごとに子の Issue と packet を用意する。1 本目の clone は使い回さない。
+手順は `docs/agent-packets.md` の「1 つの Issue を複数の PR に分けるとき (#983)」を参照する。
+
 ## 2. preflight
 
 `launch` は clone を用意してから `personal-codex-worker-preflight` を実行する。
