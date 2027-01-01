@@ -462,7 +462,9 @@ pane が無い手渡しの1回目が、nonce 一致・exit 0・結果なしで�
    pane が無いため pane.log の保存は省きます。
 6. 2回目も空なら `executor-result` で停止します。終了失敗や limit も再実行しません。
    snapshot の照合後、staged と unstaged を別の binary patch、untracked を tar に退避します。
-   patch は `--no-textconv --no-ext-diff --ignore-submodules=dirty --submodule=short`、tar の名前は NUL 区切りの list で渡します。
+   patch には `--no-textconv --no-ext-diff --no-color --ignore-submodules=dirty --submodule=short` を指定します。
+   色の escape が混じると `git apply` で復元できないため、`--no-color` で色を無効にします。
+   tar の名前は NUL 区切りの list で渡します。
    退避が通ったら `worker-update` の `stop` を使います。`next` を省くかは、5と同じです。失敗なら記録を保持して人に返します。
 
 原文、前の run directory、clone を残します。caller が代わりに commit しません。
@@ -550,7 +552,9 @@ author と committer は、mailmap を通さない元の名前とメールです
 message と author・committer は、`i18n.logOutputEncoding` の設定によらず UTF-8 で読みます (gate は UTF-8 として検査するため)。
 取得した記録が公開範囲の commit と 1 対 1 で対応しないときは、`publish-material` で止まります。
 gate の `--stdin` は、allow pragma (`public-safety: allow`) のある行も検査します。
-差分の取得には `--text --no-textconv --no-ext-diff` を指定します。
+累積差分と各 commit の差分には `--text --no-textconv --no-ext-diff --no-color` を指定します。
+色の escape は英字の `m` で終わり、gate が直後の token を英数字の続きとみなすためです。
+`--no-color` で行頭の token の見落としを防ぎ、色の設定が変わっても gate に渡す byte 列と digest を保ちます。
 材料の git が1つでも失敗すれば、部分的な内容だけで gate を通しません。
 git と gate の stderr は `gate-publish.err` に保存します。`--stdin` に渡した byte 列は `gate-publish.stdin` に保存します。
 既定では、gate の exit 0 に加え、`public-safety-gate: warning:` の行が無いことも必要です。

@@ -49,6 +49,17 @@ File.write(CONFIG_FILE, <<~CONFIG)
   [protocol "file"]
     allow = always
 CONFIG
+
+def with_git_color(key)
+  original = File.binread(CONFIG_FILE)
+  begin
+    File.binwrite(CONFIG_FILE, original + "[color]\n  #{key} = always\n")
+    yield
+  ensure
+    File.binwrite(CONFIG_FILE, original)
+  end
+end
+
 File.write(File.join(ENV["CODEX_HOME"], "config.toml"), "model = \"fixture-model\"\nmodel_reasoning_effort = \"high\"\n")
 %w[personal-codex-worker-run personal-codex-worker-preflight personal-packet].each do |name|
   FileUtils.cp(File.join(SOURCE, "shared", "scripts", name + ".rb"), File.join(DEPLOY, name))
