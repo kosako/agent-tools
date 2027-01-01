@@ -40,6 +40,9 @@ description: 設計を、前提の揃った質問をまとめた round 単位で
 ### 曖昧な語を正準語に
 あいまい/多義的な語には、precise な正準語を提案する。「『アカウント』は Customer のこと? User のこと? 別物だよ。」
 
+### 広い語には持ち主を付ける
+action・event・status・type のような広い語が、同じコンテキストの中で 2 つの意味になるときは、それを持つ概念の名前を付けた語を提案する。「『Action』だと 2 つの意味になる。こちらは『Message Action』と呼ぼう。」別のコンテキストにあるだけなら付けない。どちらの意味かは、コンテキストで分かる。
+
 ### 具体シナリオで境界を詰める
 関係を議論するときは、エッジケースのシナリオをこちらから作って境界の精度を上げる。
 
@@ -98,4 +101,4 @@ root に `CONTEXT-MAP.md` があれば複数コンテキスト(map が各コン�
 
 ## 出典
 
-[mattpocock/skills](https://github.com/mattpocock/skills)(MIT)の `grill-with-docs`(= `grilling` + `domain-modeling`)を土台に、日本語化・運用ルール整合・repo ローカル方針で翻訳したもの。書式 [CONTEXT-FORMAT.md](./CONTEXT-FORMAT.md) / [ADR-FORMAT.md](./ADR-FORMAT.md) も同 upstream を基にしている。インタビュー方式と用語集の書式は upstream の commit `8497ce4`(2026-12-12)に追随している。domain-modeling の CONTEXT.md → GLOSSARY.md の改名と、古い ADR を消す方針は追わない ([NOTICE.md](./NOTICE.md))。upstream の copyright / permission notice は [NOTICE.md](./NOTICE.md) に保持する。
+[mattpocock/skills](https://github.com/mattpocock/skills)(MIT)の `grill-with-docs`(= `grilling` + `domain-modeling`)を土台に、日本語化・運用ルール整合・repo ローカル方針で翻訳したもの。書式 [CONTEXT-FORMAT.md](./CONTEXT-FORMAT.md) / [ADR-FORMAT.md](./ADR-FORMAT.md) も同 upstream を基にしている。インタビュー方式と用語集の書式は upstream の commit `558baad`(2026-12-28)に追随している。domain-modeling の CONTEXT.md → GLOSSARY.md の改名と、古い ADR を消す方針は追わない ([NOTICE.md](./NOTICE.md))。upstream の copyright / permission notice は [NOTICE.md](./NOTICE.md) に保持する。
