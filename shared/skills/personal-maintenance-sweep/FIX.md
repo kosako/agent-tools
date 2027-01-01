@@ -196,8 +196,8 @@ worktree であること・`HEAD` が `base` で detached であること・clea
     merges=$(git rev-list --merges "$base".."$branch") || { printf '検査できない: commit の一覧を取れない\n' >&2; exit 2; }
     [ -z "$merges" ] || { printf '検査できない: 公開する範囲に merge commit がある\n%s\n' "$merges" >&2; exit 2; }
     gate_out=$( set -o pipefail
-      { git diff "$base" "$branch" --text --no-textconv --no-ext-diff && git log --format=%B "$base".."$branch" &&
-        git log -p --format= "$base".."$branch" --text --no-textconv --no-ext-diff &&
+      { git diff "$base" "$branch" --text --no-textconv --no-ext-diff --no-color && git log --format=%B "$base".."$branch" &&
+        git log -p --format= "$base".."$branch" --text --no-textconv --no-ext-diff --no-color &&
         printf '%s\n%s\n\n' "$branch" "$title" && cat "$body_file"; } | "$gate" --stdin 2>&1 )
     gate_rc=$?
     printf '%s\n' "$gate_out" >&2
@@ -207,7 +207,9 @@ worktree であること・`HEAD` が `base` で detached であること・clea
 
   gate は `RECORD.md` の Issue の gate と同じく、Claude Code の home に配備されたもの。`base`・`branch`・`title`・
   `body_file` は literal の変数で渡します。`--text --no-textconv --no-ext-diff` は、binary とみなす file の中身も差分に
-  出し、textconv や外部 diff の command を起動しないためです (#414)。`pipefail` は、材料の `git` が失敗したときに gate が残りだけを読んで
+  出し、textconv や外部 diff の command を起動しないためです (#414)。両方の差分に `--no-color` を付けます。
+  git が常に色を付ける設定だと、追加行の先頭に色の escape が入り、gate が行頭の token を見落とすためです (#1104)。
+  `pipefail` は、材料の `git` が失敗したときに gate が残りだけを読んで
   exit 0 になるのを防ぎます。gate が無い・exit 0 でない・警告 (exit 3) のときは push も PR もせず、gate の出力 (どの
   規則に当たったか) を報告します。merge commit で止まったときは、branch を `base` から直線に積み直して (merge commit を
   含まない形にして) から、この節の検証からやり直します。`base` が branch の祖先でないと止まったときは、中断の
