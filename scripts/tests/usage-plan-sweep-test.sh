@@ -80,73 +80,21 @@ EFFECT_SENTENCES = [
   "local の state と run dir (repo の外) に書く。",
 ].freeze
 
-def norm(text)
-  text.gsub(/\s+/, " ").strip
-end
-
 def section(rel, heading)
   body = MU.section(TEXTS.fetch(rel), heading)
   ERRORS << "#{rel} に「#{heading}」の節が無い" if body.nil?
   body.to_s
 end
 
-# 節 (または文書) を単位に分け、norm の形で返す。切り方は、頭の説明の「単位は」のとおり。
-def units_of(text)
-  MU.paragraphs(text).flat_map do |para|
-    units = []
-    open = []
-    para.each_line do |line|
-      next if line.strip.empty?
-
-      depth = line[/\A[ \t]*/].size
-      open.pop while open.any? && open.last[0] >= depth
-      if units.empty? || line.match?(/\A[ \t]*(?:[-*+]|\d+\.)[ \t]/)
-        units << line.dup
-        open << [depth, units.last]
-      else
-        (open.any? ? open.last[1] : units.last) << line
-      end
-    end
-    units.map { |unit| norm(unit) }
-  end
-end
-
-def sentences(unit)
-  unit.split(/(?<=。)/).map(&:strip)
-end
-
-# want と全文が同じ単位が、ちょうど 1 つあるか。無ければ、頭からいちばん長く一致する単位との違いを出す。
-def exact_unit(where, units, want)
-  count = units.count(want)
-  return if count == 1
-  return ERRORS << "#{where}と同じ全文の単位が #{count} 個ある (1 個のはず)" if count > 1
-
-  same = units.map { |unit| (0...[unit.size, want.size].min).find { |i| unit[i] != want[i] } || [unit.size, want.size].min }
-  at = same.max || 0
-  near = units[same.index(at) || 0].to_s
-  from = [at - 10, 0].max
-  ERRORS << "#{where}が期待と違う (#{at + 1} 文字目から。期待 #{want[from, 40].inspect}、いちばん近い単位 #{near[from, 40].inspect})"
-end
-
-# wants の文をすべて持つ単位が、ちょうど 1 つあるか。無ければ、いちばん多く持つ単位に無い文を出す。
-def unit_with(where, units, wants)
-  missing = units.map { |unit| wants - sentences(unit) }
-  count = missing.count(&:empty?)
-  return if count == 1
-  return ERRORS << "#{where}の文をすべて持つ単位が #{count} 個ある (1 個のはず)" if count > 1
-
-  (missing.min_by(&:size) || wants).each { |want| ERRORS << "#{where}に、次の文が無い: #{want}" }
-end
-
 # 1〜3: BUDGET.md の判定の順番。
-order = units_of(section(BUDGET, "## 判定の順番"))
-exact_unit("#{BUDGET} の「## 判定の順番」の頭の段落", order, ORDER_LEAD)
-exact_unit("#{BUDGET} の「## 判定の順番」の 4", order, RULE4)
-exact_unit("#{BUDGET} の「## 判定の順番」の、検証役が使えないときの段落", order, AUDIT_ONLY)
+order = MU.units_of(section(BUDGET, "## 判定の順番"))
+ERRORS << MU.exact_unit_error("#{BUDGET} の「## 判定の順番」の頭の段落", order, ORDER_LEAD)
+ERRORS << MU.exact_unit_error("#{BUDGET} の「## 判定の順番」の 4", order, RULE4)
+ERRORS << MU.exact_unit_error("#{BUDGET} の「## 判定の順番」の、検証役が使えないときの段落", order, AUDIT_ONLY)
 
 # 4・5: SKILL.md の項目の中の文。
-unit_with("#{SKILL} の判定の項目", units_of(section(SKILL, "### 2. 規模を決める (予算)")), STEP2_SENTENCES)
-unit_with("#{SKILL} の副作用の項目", units_of(section(SKILL, "## 副作用と組み合わせ")), EFFECT_SENTENCES)
+ERRORS << MU.unit_with_error("#{SKILL} の判定の項目", MU.units_of(section(SKILL, "### 2. 規模を決める (予算)")), STEP2_SENTENCES)
+ERRORS << MU.unit_with_error("#{SKILL} の副作用の項目", MU.units_of(section(SKILL, "## 副作用と組み合わせ")), EFFECT_SENTENCES)
 
 # 6: 読む所は 1 か所ずつで、書かない。
 TEXTS.each do |rel, text|
@@ -154,7 +102,7 @@ TEXTS.each do |rel, text|
   count = squashed.scan("personal-usage-plan").size
   ERRORS << "#{rel} に、`personal-usage-plan` が #{count} 回出る (1 回だけのはず)" if count != 1
   # 週の設定に触れる単位の中だけを見る (shell の `set` などの説明は当たらない)。
-  spans = units_of(text).select { |unit| MU.squash(unit).match?(/週の設定|personal-usage-plan/) }.flat_map { |unit| MU.code_spans(unit) }
+  spans = MU.units_of(text).select { |unit| MU.squash(unit).match?(/週の設定|personal-usage-plan/) }.flat_map { |unit| MU.code_spans(unit) }
   %w[set clear].each do |sub|
     next unless spans.include?(sub) || squashed.include?("personal-usage-plan#{sub}")
 
@@ -164,6 +112,7 @@ end
 exhaust = "## 使い切りのモード (#411)"
 ERRORS << "#{BUDGET} の「#{exhaust}」に、週の設定が出る" if MU.squash(section(BUDGET, exhaust)).match?(/週の設定|personal-usage-plan/)
 
+ERRORS.compact!
 unless ERRORS.empty?
   warn ERRORS.map { |e| "FAIL: #{e}" }.join("\n")
   exit 1

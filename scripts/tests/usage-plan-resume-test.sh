@@ -25,7 +25,7 @@
 # 実行モードの節の週の設定) が無いことだけ。
 # Markdown の描き方 (行末の空白 2 つによる改行、行のつなぎ方で決まる子の項目の入れ子、改行の位置) も見ないので、単位の中の
 # 語とその並びを変えずに、描き方だけを変える書き換えは通ってよい。
-# 比べ方は下の norm の 1 つだけ。項目は helper の items (子の項目と字下げした続きの行を含む) で、行の頭の `- ` も含めて
+# helper の norm で空白をまとめる。項目は helper の items (子の項目と字下げした続きの行を含む) で、行の頭の `- ` も含めて
 # 比べる。期待の全文は、この file の EXPECTED_ITEMS と EXPECTED_PLAINS に 1 か所だけ置く。文書を単位に分ける読み方は
 # lib/markdown_units.rb が持つ (#685)。文言の検知で、振る舞いの保証ではない。
 # 引数で repo root を差し替えられる (変異での確認用)。
@@ -113,10 +113,6 @@ EXPECTED_PLAINS = {
   ],
 }.freeze
 
-# 空白の並び (半角の空白、改行、行頭の字下げ、tab) を 1 つの半角の空白にまとめ、前と後ろの空白を除く。比べるのは語とその
-# 並びだけで、見る範囲と見ない範囲は file の頭の comment のとおり。
-norm = ->(s) { s.gsub(/\s+/, " ").strip }
-
 section = lambda do |heading|
   body = MU.section(text, heading)
   errors << "#{rel} に「#{heading}」の節が無い" if body.nil?
@@ -133,11 +129,11 @@ end
 EXPECTED_ITEMS.each do |heading, label, key, expected|
   body = section.call(heading)
   next if body.nil?
-  hits = MU.items(body).select { |item| norm.call(item).include?(key) }
+  hits = MU.items(body).map { |item| MU.norm(item) }.select { |item| item.include?(key) }
   if hits.size != 1
     errors << "#{rel} の「#{heading}」に、#{label} (#{key.inspect} を含む項目) が #{hits.size} 個ある (1 個のはず)"
-  elsif norm.call(hits[0]) != expected
-    errors << "#{rel} の「#{heading}」の#{label}の全文が、期待と違う: #{norm.call(hits[0]).inspect}"
+  else
+    errors << MU.exact_unit_error("#{rel} の「#{heading}」の#{label}", hits, expected)
   end
 end
 
@@ -145,12 +141,12 @@ end
 EXPECTED_PLAINS.each do |heading, want|
   body = section.call(heading)
   next if body.nil?
-  got = MU.plains(body).map { |chunk| norm.call(chunk) }.reject(&:empty?)
+  got = MU.plains(body).map { |chunk| MU.norm(chunk) }.reject(&:empty?)
   if got.size != want.size
     errors << "#{rel} の「#{heading}」の項目でない段落が #{got.size} 個ある (#{want.size} 個のはず)"
   else
     got.zip(want).each_with_index do |(have, expected), i|
-      errors << "#{rel} の「#{heading}」の #{i + 1} 個目の段落の全文が、期待と違う: #{have.inspect}" if have != expected
+      errors << MU.exact_unit_error("#{rel} の「#{heading}」の #{i + 1} 個目の段落", [have], expected)
     end
   end
 end
@@ -162,20 +158,20 @@ EXPECTED_PLAINS.each_key do |heading|
   body = section.call(heading)
   next if body.nil?
   placed = []
-  [MU.items(body), MU.plains(body).reject { |chunk| norm.call(chunk).empty? }].each do |units|
+  [MU.items(body), MU.plains(body).reject { |chunk| MU.norm(chunk).empty? }].each do |units|
     from = 0
     units.each do |unit|
       at = body.index(unit, from)
       if at.nil?
-        errors << "#{rel} の「#{heading}」で、項目か段落の位置が本文の中に見つからない: #{norm.call(unit).inspect}"
+        errors << "#{rel} の「#{heading}」で、項目か段落の位置が本文の中に見つからない: #{MU.norm(unit).inspect}"
         next
       end
       placed << [at, unit]
       from = at + unit.size
     end
   end
-  joined = placed.sort_by(&:first).map { |_, unit| norm.call(unit) }.join(" ")
-  if norm.call(body) != joined
+  joined = placed.sort_by(&:first).map { |_, unit| MU.norm(unit) }.join(" ")
+  if MU.norm(body) != joined
     errors << "#{rel} の「#{heading}」の本文に、どの項目にも段落にも入らない部分がある"
   end
 end
@@ -193,6 +189,7 @@ if gate_body
   end
 end
 
+errors.compact!
 unless errors.empty?
   warn errors.map { |e| "FAIL: #{e}" }.join("\n")
   exit 1

@@ -48,9 +48,6 @@ if body.nil?
 end
 where = "#{rel} の「#{heading}」"
 
-# 比べ方 (空白の並びを 1 つの半角の空白にまとめ、前と後ろの空白を除く)。約束する範囲は file の頭に書いた。
-norm = ->(s) { s.gsub(/\s+/, " ").strip }
-
 # 週の設定を読む項目の全文 (norm の後の形)。期待の全文は、test の中でこの 1 か所だけに持つ。文字列の区切りは今の file の
 # 折り返しの位置で、区切りの前の半角の空白が折り返しに当たる。
 EXPECTED = "Claude Code で分解型を提案するかを決める場面に来たときだけ、週の設定を配備済みの `personal-usage-plan show` " \
@@ -71,26 +68,16 @@ REFUSED = "断られたら同じ作業/話題では再提案しない。escalati
 TOP_LEVEL_ITEMS = 5
 
 [["EXPECTED", EXPECTED], ["DIRECTIONS", DIRECTIONS], ["REFUSED", REFUSED]].each do |name, want|
-  errors << "test の #{name} が norm の後の形でない (空白の並びか、前後の空白がある)" unless norm.call(want) == want
+  errors << "test の #{name} が norm の後の形でない (空白の並びか、前後の空白がある)" unless MU.norm(want) == want
 end
 
-# 項目の全文 (行頭の `- ` を除いた norm の形) が want と一致しなければ、ずれ始めた位置と前後を errors に積む。
-compare = lambda do |label, item, want|
-  actual = norm.call(item).delete_prefix("- ")
-  next if actual == want
-
-  at = (0...[actual.size, want.size].min).find { |i| actual[i] != want[i] } || [actual.size, want.size].min
-  from = [at - 10, 0].max
-  errors << "#{where}の#{label}の全文が期待と違う (#{at + 1} 文字目から。期待 #{want[from, 40].inspect}、実際 #{actual[from, 40].inspect})"
-end
-
-items = MU.items(body)
+items = MU.items(body).map { |item| MU.norm(item) }
 if items.size != TOP_LEVEL_ITEMS
   errors << "#{where}の top-level の項目が #{items.size} 個ある (#{TOP_LEVEL_ITEMS} 個のはず)"
 end
 
 # 節の本文は項目だけでできている。項目の外 (段落、fence、字下げせずに続けた行) があると、両辺が食い違う。
-unless norm.call(body) == items.map { |item| norm.call(item) }.join(" ")
+unless MU.norm(body) == items.join(" ")
   errors << "#{where}に、項目でない本文 (段落、fence、項目の後ろに字下げせずに続けた行) がある"
 end
 
@@ -99,7 +86,7 @@ readers = MU.containing(items, "personal-usage-plan")
 if readers.size != 1
   errors << "#{where}に、`personal-usage-plan` を含む項目が #{readers.size} 個ある (週の設定を読む項目の 1 個だけのはず)"
 else
-  compare.call("週の設定を読む項目", readers[0], EXPECTED)
+  errors << MU.exact_unit_error("#{where}の週の設定を読む項目", [readers.first.delete_prefix("- ")], EXPECTED)
 end
 
 # 足した項目と意味がつながる今の項目も、全文で比べる。項目は、norm の形の頭の文で探す。
@@ -107,11 +94,11 @@ end
   ["「方向は 2 つある」の項目", "方向は 2 つある。", DIRECTIONS],
   ["「断られたら」の項目", "断られたら", REFUSED]
 ].each do |label, start, want|
-  found = items.select { |item| norm.call(item).start_with?("- #{start}") }
+  found = items.select { |item| item.start_with?("- #{start}") }
   if found.size != 1
     errors << "#{where}に、#{start.inspect} で始まる項目が #{found.size} 個ある (1 個のはず)"
   else
-    compare.call(label, found[0], want)
+    errors << MU.exact_unit_error("#{where}の#{label}", [found.first.delete_prefix("- ")], want)
   end
 end
 
@@ -129,6 +116,7 @@ end
   end
 end
 
+errors.compact!
 unless errors.empty?
   warn errors.map { |e| "FAIL: #{e}" }.join("\n")
   exit 1
