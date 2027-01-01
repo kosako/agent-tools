@@ -511,6 +511,27 @@ config = File.binread(config_path)
   File.binwrite(config_path, config)
 end
 
+# 停止時の patch を HEAD から順に適用し、index と作業ツリーの内容をそれぞれ復元する (#1072)。
+{ "ui" => ["staged\n", "unstaged\n"], "diff" => ["staged\0bytes", "unstaged\0bytes"] }.each do |key, (staged, unstaged)|
+  restored = File.join(ROOT, "restore-#{key}")
+  run_cmd(REAL_GIT, "clone", "-q", "--no-hardlinks", CLONE, restored)
+  File.binwrite(File.join(CLONE, "base.txt"), staged)
+  git(CLONE, "add", "base.txt")
+  File.binwrite(File.join(CLONE, "base.txt"), unstaged)
+  finish(run, nonce, RESULT, 17)
+  File.write(ENV.fetch("FAKE_GIT_LOG"), "")
+  with_git_color(key) { failure("collect", "executor-exit", "executor-exit", {}, [], changed: true) }
+  diffs = git_trace.select { |a| a.first(3) == ["-C", CLONE, "diff"] && a.include?("--binary") }
+  { "staged" => staged, "unstaged" => unstaged }.each do |step, bytes|
+    patch = File.join(run, "wip-#{step}.patch")
+    git(restored, "apply", "--check", patch)
+    git(restored, "apply", patch)
+    assert(File.binread(File.join(restored, "base.txt")) == bytes, "color.#{key}: restore #{step} bytes")
+    assert(diffs.any? { |a| a.include?("--cached") == (step == "staged") && a.include?("--no-color") },
+           "#{step} diff disables color")
+  end
+end
+
 # Distinct staged, unstaged and untracked changes survive a stopped run.
 File.write(File.join(CLONE, "base.txt"), "staged\n")
 git(CLONE, "add", "base.txt")

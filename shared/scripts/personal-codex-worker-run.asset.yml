@@ -16,9 +16,10 @@ risk:
 # #990 で brief の docs の文体検査の比較元を launch が解決し、#1001 で停止の経路の転記にも 64 KiB の上限を当てる。
 # #1034 で停止を記録した run の再回収と、同じ run の同時の回収を断り、停止の記録の前に失敗した回収の退避を番号つきの directory に残す。
 # #1051 で clone の AGENTS.md が Codex の読み込み上限を超えることを、起動の返却で知らせる。
+# #1072 で公開前に検査する差分と退避する patch に --no-color を指定する。
 review:
   human_review: approved
-  approved_build_id: sha256:9a35b3edc5f9ba21edc6db736c5dfec8752202d0866718007be51d7cfecb62db
+  approved_build_id: sha256:e411987546fc54331451a9e69f11dcac8d0b0cff5efccaf131ab487bfa4abc03
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-codex-worker-run.rb

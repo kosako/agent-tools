@@ -862,7 +862,8 @@ module CodexWorkerRun
 
     def backup_changes
       keep_previous_backup
-      patch = %w[--binary --no-textconv --no-ext-diff] + NO_SUBMODULE_DIFF
+      # 色の escape が混じると git apply で復元できない (#1072)。
+      patch = %w[--binary --no-textconv --no-ext-diff --no-color] + NO_SUBMODULE_DIFF
       { "status" => ["wip-status.txt", %w[status --porcelain=v1 --untracked-files=all] + NO_SUBMODULE_STATUS],
         "staged" => ["wip-staged.patch", %w[diff --cached] + patch],
         "unstaged" => ["wip-unstaged.patch", %w[diff] + patch] }.each do |step, (file, args)|
@@ -1215,10 +1216,12 @@ module CodexWorkerRun
         publish_git("diff-tree", "--no-commit-id", "--name-only", "-r", "-z",
                     "--diff-filter=ACR", "--find-renames", "--find-copies", "--find-copies-harder", oid)
       end.join
-      material = publish_git("diff", @base, @head, "--text", "--no-textconv", "--no-ext-diff")
+      # gate の BEFORE は直前が ASCII の英数字なら token を除外する。色の escape は m で終わるため、
+      # diff と log -p の両方で色を無効にし、追加行の先頭にある token の見落としを防ぐ (#1072)。
+      material = publish_git("diff", @base, @head, "--text", "--no-textconv", "--no-ext-diff", "--no-color")
       # message と identity は i18n.logOutputEncoding によらず UTF-8 で読む (gate は UTF-8 として検査する。#1009)。
       material << publish_git("log", "--encoding=UTF-8", "--format=%B", @range)
-      material << publish_git("log", "-p", "--format=", @range, "--text", "--no-textconv", "--no-ext-diff")
+      material << publish_git("log", "-p", "--format=", @range, "--text", "--no-textconv", "--no-ext-diff", "--no-color")
       material << identity_material(commits)
       material << @branch.b << "\n" << @publish_text.b
 

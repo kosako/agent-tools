@@ -239,6 +239,43 @@ def no_fetch
   assert(check_events.empty?, "no gates or gh after earlier failure")
 end
 
+# 行頭に置くと色の escape が token の直前に来る。後で消した token は log -p だけに残る (#1072)。
+branch
+commit("add\n\n#{TRAILER}", "ghp_" + "a" * 36 + "\n")
+%w[ui diff].each do |key|
+  with_git_color(key) { failure("public-safety", "publish-gate") }
+end
+commit
+%w[ui diff].each do |key|
+  with_git_color(key) { failure("public-safety", "publish-gate") }
+end
+
+# 同じ branch で色の設定だけを変える。diff と log -p の片方だけに色が付いても検出する。
+branch
+commit
+material_path = File.join(RUN, "gate-publish.stdin")
+assert(invoke_check["status"] == "READY", "default color: safe branch")
+plain = File.binread(material_path)
+assert(!plain.include?("\x1b"), "no ESC in publication material")
+%w[ui diff].each do |key|
+  with_git_color(key) do
+    assert(invoke_check["status"] == "READY", "color.#{key}: safe branch")
+    assert(File.binread(material_path) == plain, "color.#{key}: identical publication bytes")
+  end
+end
+calls = git_events
+assert(calls.any? { |a| a.first(3) == ["-C", MAIN, "diff"] && a.include?("--text") && a.include?("--no-color") },
+       "publish diff disables color")
+assert(calls.any? { |a| a.first(3) == ["-C", MAIN, "log"] && a.include?("-p") && a.include?("--no-color") },
+       "publish log -p disables color")
+warning = { "FAKE_GATE_WARNING" => "1" }
+failure("public-safety", "gate-warning", warning)
+digest = warning_digest
+with_git_color("diff") do
+  accepted = invoke_check(0, warning, args: ["--accept-warnings", digest])
+  assert(accepted["status"] == "READY" && accepted["accepted_warnings"] == true, "color change keeps warning digest valid")
+end
+
 name = branch
 head = commit
 result = invoke_check
