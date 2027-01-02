@@ -113,6 +113,7 @@ usage: setup.sh [--apply] [--allow-unmerged] [--root DIR] [--codex-home DIR] [--
 - 引数は各 sub-script へ forward する(`--root` / `--quiet` は全段、`--codex-home` /
   `--claude-home` は connect / sync、`--opencode-home` は sync だけ。connect は instruction を
   配らない opencode を扱わないので渡さない)。
+  3 つの home 引数のどれかに空文字を指定すると、引数を読んだ時点で usage を stderr に出し、exit 2 で止まる。
 - self-test: `tests/setup-test.sh`
 
 - `check-manifests.sh`: sidecar asset manifests の static validation。

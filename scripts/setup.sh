@@ -34,9 +34,9 @@ while [ $# -gt 0 ]; do
     --allow-unmerged) allow_unmerged=1 ;;
     --root) [ $# -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 2; }; root=$2; shift ;;
     --quiet) quiet=1 ;;
-    --codex-home) [ $# -ge 2 ] || { usage >&2; exit 2; }; codex_home=$2; shift ;;
-    --claude-home) [ $# -ge 2 ] || { usage >&2; exit 2; }; claude_home=$2; shift ;;
-    --opencode-home) [ $# -ge 2 ] || { usage >&2; exit 2; }; opencode_home=$2; shift ;;
+    --codex-home) [ $# -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 2; }; codex_home=$2; shift ;;
+    --claude-home) [ $# -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 2; }; claude_home=$2; shift ;;
+    --opencode-home) [ $# -ge 2 ] && [ -n "$2" ] || { usage >&2; exit 2; }; opencode_home=$2; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
   esac
