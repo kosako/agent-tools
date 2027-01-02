@@ -155,13 +155,18 @@ code・docs・設定から読んだ作り (どう起動されるか) で、効�
 | 対話の Codex | Codex の login (`CODEX_HOME` の `auth.json`) か、user の設定で選んだ provider の認証。shell は user の環境を引き継ぐ | user の設定 (`config.toml` の `sandbox_mode` と `approval_policy`、起動の flag) で決まる。dotfiles は管理しない | 同じく user の設定で決まる | `config.toml` の MCP と、account の connector (apps) | dotfiles が `~/.codex/hooks.json` に登録する。`/hooks` で trust するまで動かない | dotfiles の docs の読み取り。実測なし |
 | 委譲した worker (`personal-codex-worker-run`) | Codex の login か、user の設定で選んだ provider の認証 (amazon-bedrock なら AWS の profile と region を引き継ぐ。#543)。shell は herdr の pane の shell の環境を引き継ぎ、credential を外さない | `workspace-write`。worker の clone と、`--add-dir` で開けた clone の git dir、一時 dir に書ける作り。読み取りは隔離しない | `workspace-write` の既定 (network なし) の作り。worker の規約も network を禁じる | `--ignore-user-config` で `config.toml` の MCP を読まない。`--disable` で apps・computer use・browser use を外す | `hooks.json` が読まれるかは `未確認`。git の hook は、main と同じ配線であることを preflight が求める | launch の argv の code の読み取り。MCP と apps を外せることの実測は codex 0.154.0、書き込みの範囲の実測は codex 0.156.0 ([codex-worker-run](codex-worker-run.md))。どちらも 0.171.0 では `未確認` |
 | review・監査の executor (`personal-codex-launch`) | worker と同じ (provider の認証も同じく引き継ぐ) | `read-only`。書けない作り。読み取りは隔離しない | read-only の sandbox の既定 (network なし) の作り | worker と同じ flag | `未確認` | code の読み取り。実測なし |
-| Claude の reviewer (Claude Code の session 自身が review する) | 対話の Claude Code と同じ | 同じ | 同じ | 同じ | 同じ。subagent の tool call にも hook は発火する (公式の仕様の確認、上の節) | 対話の Claude Code の行と同じ |
-| `claude -p` の reviewer (Codex の session から起動する) | Claude の login。起動した session の環境を引き継ぐ | git の読み取りと file の読み取りだけを許す tool の allowlist で起動する。allowlist の外が拒まれることを確かめてから走らせる手順。既にある permission と MCP の tool も確かめる | allowlist に network の tool を入れない手順 | allowlist の外 | `settings.json` の登録が読まれるかは `未確認` | `personal-review-request` の手順の読み取り。実測なし |
+| Claude の reviewer (Claude Code の session 自身が review する) | 対話の Claude Code と同じ | 権限は対話と同じ。下記の作業ツリーと session の条件を満たすときだけレビューする | 同じ | 同じ | 同じ。subagent の tool call にも hook は発火する (公式の仕様の確認、上の節) | 対話の Claude Code の行と `personal-review-request` の手順。実測なし |
+| `claude -p` の reviewer (Codex の session から起動する) | Claude の login。起動した session の環境を引き継ぐ | 下記の条件を満たす作業 directory で起動し、読み方を brief に書く。git と file の読み取りだけを許す。既存の permission と MCP の tool を含め、allowlist 外の操作が拒まれることを確認してから実行する | allowlist に network の tool を入れない手順 | allowlist の外 | `settings.json` の登録が読まれるかは `未確認` | `personal-review-request` の手順の読み取り。実測なし |
 | 隔離した reader (`personal-github-safe-reader`) | 呼んだ session と同じ。credential を外して起動する形は無い | 呼んだ session と同じ | 同じ | 同じ | 同じ | skill の読み取り。reader の前提 (secret と write token の無い session) を満たす起動の形は、今は無い |
 | credential 隔離の probe (`scripts/probe-credential-isolation.sh`) | 検査の command (`gh`・`git` など) を 2 つの環境で走らせる。negative と reachability control は、`env -i` の allowlist、空の HOME、repo の外の cwd の中で走る。positive control は、普段の環境 (credential あり) の repo の外の cwd で走る | 決まった検査の command だけ (file system の制限ではない) | 制限しない。認証なしで届くことも確かめる (reachability control) | 射程の外。MCP・connector・keychain の直読みは塞がない | 対象の外 | 実機の記録は [credential-isolation-acceptance](credential-isolation-acceptance.md)。probe は agent も reader も起動しない |
 
 注:
 
+- Claude がレビューするときは、remote の default branch に入った commit の clean な作業ツリーを使います。
+  session の開始時も途中も対象 PR の head を checkout していないことが条件です。不明なら停止します。
+  規則は default branch の版に従い、対象の差分と file は検証済み OID を指定して Git から読みます。
+  head でテストするときは使い捨ての directory で command だけを実行し、そこで session を始めたり file 読み取り tool を使ったりしません。
+  `claude -p` にはこの規則も伝え、読み取りの許可は広げません (`personal-review-request` の手順 3)。
 - credential を外して走るのは、最後の行の probe の negative と reachability control の検査の command だけです。同じ
   probe の positive control は、普段の認証のまま走ります。agent と reader を credential なしで起動する形は、今は
   ありません。ほかの形は、どれも user の credential の file を読めます。worker と executor は network の無い既定の
