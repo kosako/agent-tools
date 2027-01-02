@@ -33,7 +33,7 @@ write_exec(File.join(BIN, "gh"), <<~'FAKE')
   end
 FAKE
 # Select late git failures without breaking packet reads or the earlier trailer scan.
-# 偽の git (fixture の write_fake_git) の exec の前に足す sh の分岐。引数は git -C <dir> <verb> ... の形で、$3 が verb。
+# fixture の write_fake_git の exec の前に足す sh の分岐。git -C <dir> の後に -c が無いときは $3 が verb。
 write_fake_git(<<~'FAKE')
   # 取り込みの直前に clone の branch を進める形 (#718。状態を読んだ後に branch が動く)。
   if [ -n "${FAKE_CHECK_MOVE_CLONE+set}" ] && [ "${3-}" = fetch ]; then
@@ -146,7 +146,11 @@ def warning_digest
 end
 # Local patterns make each public material independently detectable, without real secrets.
 FileUtils.mkdir_p(File.join(ENV.fetch("HOME"), ".config/agent-tools"))
-File.write(File.join(ENV.fetch("HOME"), ".config/agent-tools/public-safety-patterns.local"), "publish-denied-value\n公開禁止の値\n")
+PATH_PATTERNS = ["検査対象.txt", "quoted\"name.txt", "tab\tname.txt"].freeze
+File.open(File.join(ENV.fetch("HOME"), ".config/agent-tools/public-safety-patterns.local"), "w") do |file|
+  file.puts "publish-denied-value", "公開禁止の値"
+  PATH_PATTERNS.each { |name| file.puts "^#{Regexp.escape(name)}$" }
+end
 BODY = File.join(ROOT, "body ' $(touch BODY-INJECTED).md")
 File.write(BODY, "PRIVATE-BODY\nCloses #7\n")
 TRAILER = "Co-Authored-By: Codex <codex@example.invalid>"
@@ -213,7 +217,7 @@ def invoke_check(expected = 0, env = {}, title: "検査を追加する (#7)", bo
   File.write(ENV.fetch("FAKE_CHECK_LOG"), "")
   result = launch(expected, env, [], explicit: ["check", "--repo", MAIN, "--issue", "7", "--title", title, "--body-file", body, *args]) do |out, err|
     assert(err.empty?, "check stderr stays empty")
-    %w[PRIVATE-BODY publish-denied-value].each do |value|
+    (%w[PRIVATE-BODY publish-denied-value 公開禁止の値] + PATH_PATTERNS).each do |value|
       assert(!out.include?(value) && !err.include?(value), "private material does not leak")
     end
   end
@@ -239,6 +243,58 @@ def no_fetch
   assert(check_events.empty?, "no gates or gh after earlier failure")
 end
 
+# 各 commit の名前を独立した行として照合する (#1145)。
+material_path = File.join(RUN, "gate-publish.stdin")
+PATH_PATTERNS.each_with_index do |path, index|
+  branch
+  commit_path(path)
+  failure("public-safety", "publish-gate")
+  diagnostic = File.read(File.join(RUN, "gate-publish.err"))
+  assert(diagnostic.include?("[local-pattern:#{index + 3}]"), "path matches its local pattern")
+  assert(!diagnostic.include?(path) && !diagnostic.include?(Regexp.escape(path)), "path pattern stays private")
+end
+branch
+commit_path("publish-denied-value.txt")
+failure("public-safety", "publish-gate")
+
+branch
+commit_path(PATH_PATTERNS.first)
+git(CLONE, "rm", "--", PATH_PATTERNS.first)
+git(CLONE, "commit", "-qm", "remove\n\n#{TRAILER}")
+failure("public-safety", "publish-gate")
+branch
+git(CLONE, "mv", "base.txt", PATH_PATTERNS.first)
+git(CLONE, "commit", "-qm", "rename\n\n#{TRAILER}")
+failure("public-safety", "publish-gate")
+
+# 非 UTF-8 の名前は作業ツリーに展開せず、途中の commit にだけ入れる。
+branch
+invalid = "invalid-\xff.txt".b
+blob = git(CLONE, "rev-parse", "HEAD:base.txt")
+entries = "100644 blob #{blob}\tbase.txt\0".b + "100644 blob #{blob}\t".b + invalid + "\0"
+tree = run_cmd(REAL_GIT, "-C", CLONE, "mktree", "-z", stdin_data: entries).strip
+added = git(CLONE, "commit-tree", tree, "-p", BASE, "-m", "add\n\n#{TRAILER}")
+removed = git(CLONE, "commit-tree", "HEAD^{tree}", "-p", added, "-m", "remove\n\n#{TRAILER}")
+git(CLONE, "update-ref", "HEAD", removed, BASE)
+assert(invoke_check["status"] == "READY", "non-UTF-8 path is accepted")
+assert(File.binread(material_path).lines.include?(invalid + "\n"), "original path bytes reach the gate")
+commit_path("publish-denied-value.txt")
+failure("public-safety", "publish-gate")
+assert(File.read(File.join(RUN, "gate-publish.err")).include?("[local-pattern:1]"), "other lines are scanned")
+
+branch
+commit_path("説明.txt")
+git(MAIN, "config", "core.quotepath", "true")
+assert(invoke_check["status"] == "READY", "safe Japanese path")
+plain = File.binread(material_path)
+warning = { "FAKE_GATE_WARNING" => "1" }
+failure("public-safety", "gate-warning", warning)
+digest = warning_digest
+git(MAIN, "config", "core.quotepath", "false")
+failure("public-safety", "gate-warning", warning)
+assert(warning_digest == digest && File.binread(material_path) == plain, "core.quotepath preserves digest and bytes")
+git(MAIN, "config", "--unset", "core.quotepath")
+
 # 行頭に置くと色の escape が token の直前に来る。後で消した token は log -p だけに残る (#1072)。
 branch
 commit("add\n\n#{TRAILER}", "ghp_" + "a" * 36 + "\n")
@@ -253,7 +309,6 @@ end
 # 同じ branch で色の設定だけを変える。diff と log -p の片方だけに色が付いても検出する。
 branch
 commit
-material_path = File.join(RUN, "gate-publish.stdin")
 assert(invoke_check["status"] == "READY", "default color: safe branch")
 plain = File.binread(material_path)
 assert(!plain.include?("\x1b"), "no ESC in publication material")
@@ -264,11 +319,10 @@ assert(!plain.include?("\x1b"), "no ESC in publication material")
   end
 end
 calls = git_events
-assert(calls.any? { |a| a.first(3) == ["-C", MAIN, "diff"] && a.include?("--text") && a.include?("--no-color") },
+assert(calls.any? { |a| a.first(5) == ["-C", MAIN, "-c", "core.quotepath=false", "diff"] && a.include?("--text") && a.include?("--no-color") },
        "publish diff disables color")
-assert(calls.any? { |a| a.first(3) == ["-C", MAIN, "log"] && a.include?("-p") && a.include?("--no-color") },
+assert(calls.any? { |a| a.first(5) == ["-C", MAIN, "-c", "core.quotepath=false", "log"] && a.include?("-p") && a.include?("--no-color") },
        "publish log -p disables color")
-warning = { "FAKE_GATE_WARNING" => "1" }
 failure("public-safety", "gate-warning", warning)
 digest = warning_digest
 with_git_color("diff") do
