@@ -141,6 +141,7 @@ module World
 
       root, *rest = args.drop(1)
       rest = rest.drop(1) if rest.first == "--no-optional-locks"
+      rest = rest.drop(2) if rest.first(2) == %w[-c core.quotepath=false]
       case rest
       when %w[symbolic-ref -q HEAD] then ok("refs/heads/feat/7-test\n")
       when %w[rev-parse --show-toplevel] then ok(root + "\n")
