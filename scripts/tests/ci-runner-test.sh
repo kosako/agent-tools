@@ -244,6 +244,14 @@ cat > "$tmp/fake/docker" <<EOF
 #!$real_ruby
 require "json"
 require "fileutils"
+
+# run、ps、stop が同じファイルを消すので、先に消えていても続ける。
+def remove_running_file(running)
+  File.delete(running)
+rescue Errno::ENOENT
+  nil
+end
+
 dir = $(shq "$tmp/docker")
 event = ->(text) { File.open(File.join(dir, "events.log"), "a") { |f| f.puts("#{Time.now.to_f} #{text}") } }
 File.open(File.join(dir, "argv.log"), "a") { |f| f.puts(JSON.generate(ARGV)) }
@@ -277,7 +285,7 @@ when "run"
     event.call("CLIENT-DROP") # client だけが終わる分岐に入った印 (終わる直前に書く)
     exit 125
   end
-  File.delete(running) if File.exist?(running)
+  remove_running_file(running)
   final = File.exist?(stop) ? 143 : code
   event.call("EXIT #{final}") # 終わりの時刻と、返す exit code
   Dir.glob(File.join($(shq "$tmp/gh/runners"), "*")).each { |f| File.delete(f) } if File.exist?(File.join(dir, "auto-remove"))
@@ -296,7 +304,7 @@ when "ps"
     case tokens.first
     when "fail" then exit 1
     when "running" then puts "c0ffee"
-    when "gone" then File.delete(running) if File.exist?(running)
+    when "gone" then remove_running_file(running)
     when "hang" then sleep 30 # 返らない問い合わせ (30 秒たてば「動いていない」と答える)
     end
     exit 0
@@ -326,11 +334,7 @@ when "stop", "kill"
   end
   # 本物の docker stop は、container が止まってから返る。client (run) が居なくても、動いている印を外す
   File.write(File.join(dir, "stop-#{args.last}"), "")
-  begin
-    File.delete(File.join(dir, "running-#{args.last}"))
-  rescue Errno::ENOENT
-    nil
-  end
+  remove_running_file(File.join(dir, "running-#{args.last}"))
 else
   abort "fake docker: unexpected"
 end
