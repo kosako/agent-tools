@@ -11,6 +11,9 @@ check="$script_dir/../check-injection.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+# --- case: PATTERNS の各規則と分岐を、1 回の CLI 出力で照合する (#1132) ---
+mkdir -p "$tmp/patterns/shared/prompts"
+ruby "$script_dir/lib/injection-patterns-test.rb" "$check" "$tmp/patterns"
 
 # --- case 1: clean asset は pass する ---
 mkdir -p "$tmp/clean/shared/workflows"
