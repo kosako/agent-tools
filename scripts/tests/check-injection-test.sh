@@ -320,11 +320,59 @@ for f in personal-bidi personal-tag personal-shy; do
   grep -q "shared/prompts/$f.md:1: \[medium\] hidden: contains invisible or formatting characters" "$tmp/out-cf" \
     || fail "missing formatting-character finding for $f: $(cat "$tmp/out-cf")"
 done
-# 絵文字の variation selector (U+FE0F) は書式文字ではないので finding にしない
+# 絵文字の表示を指定する U+FE0F は finding にしない
 mkdir -p "$tmp/vs/shared/prompts"
 printf 'ok \342\234\224\357\270\217 done\n' > "$tmp/vs/shared/prompts/personal-vs.md"
 "$check" --root "$tmp/vs" > "$tmp/out-vs" 2>&1 \
-  || fail "a variation selector must not be a finding: $(cat "$tmp/out-vs")"
+  || fail "U+FE0F must not be a finding: $(cat "$tmp/out-vs")"
+
+# --- case: 不可視の文字と制御文字は 1 文字につき hidden の medium が 1 件 (#1146) ---
+# Ruby の Unicode 表に依存せず、両端を含む全コードポイントを 1 行ずつ同じ本文で検査する。
+mkdir -p "$tmp/characters/shared/prompts"
+ruby -r"$script_dir/../lib/check_injection" - "$tmp/characters" <<'RUBY'
+root = ARGV.fetch(0)
+hidden = [
+  0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, *(0x180B..0x180F), 0x2065, 0x3164,
+  *(0xFE00..0xFE0E), 0xFFA0, *(0xFFF0..0xFFF8), *(0xE0000..0xE0FFF),
+  *(0x01..0x08), 0x0B, 0x0C, *(0x0E..0x1F), *(0x7F..0x9F)
+]
+# 隣接する範囲のうち、書式文字 (Cf) は引き続き検出対象。
+outside = [
+  0x034E, 0x0350, 0x115E, 0x1161, 0x17B3, 0x17B6, 0x180A, 0x1810, 0x3163, 0x3165,
+  0xFDFF, 0xFE0F, 0xFF9F, 0xFFA1, 0xFFEF, 0xDFFFF, 0xE1000, 0x20, 0x7E, 0xA0
+]
+cases = hidden.map { |cp| [[cp], 1] }
+cases << [[0x200D, 0x034F, 0xE0100], 3]
+cases << [outside, 0]
+cases << [[0x304C, 0x3000, 0x304B, 0x3099], 0] # 濁点つきの仮名、全角空白、結合濁点
+cases << [[0x09, 0x0D, 0x2028, 0x2029], 0]
+path = File.join(root, "shared/prompts/personal-characters.md")
+File.write(path, cases.map { |row, _| row.pack("U*") }.join("\n"))
+
+_, findings = CheckInjection::Runner.new(root).run
+by_line = findings.group_by(&:line)
+cases.each_with_index do |(row, count), i|
+  actual = by_line.fetch(i + 1, []).map { |f| [f.category, f.risk] }
+  expected = [["hidden", "medium"]] * count
+  next if actual == expected
+
+  label = row.map { |cp| format("U+%04X", cp) }.join(" ")
+  abort "#{label}: expected #{expected.inspect}, got #{actual.inspect}"
+end
+RUBY
+
+# --- case: 漢字の異体字を指定した asset の登録には承認が要る (#1146) ---
+dir="$tmp/variant/shared/workflows"
+mkdir -p "$dir"
+write_skill_source "$dir/personal-variant.md"
+ruby -e 'puts [0x845B, 0xE0100].pack("U*")' >> "$dir/personal-variant.md"
+write_asset_manifest "$dir/personal-variant.asset.yml" personal-variant workflow public \
+  shared/workflows/personal-variant.md markdown codex
+status=0
+"$script_dir/../register.sh" --root "$tmp/variant" > "$tmp/out-variant" 2>&1 || status=$?
+[ "$status" -eq 3 ] || fail "variant without approval should exit 3: $(cat "$tmp/out-variant")"
+[ "$(jget "$tmp/variant/generated/catalog.json" assets 0 registration)" = '"human_review_required"' ] \
+  || fail "variant should require human review"
 
 # --- case: keyword を含む HTML コメントは長さによらず medium (#427 の 6) ---
 # 前後 400 文字の上限を外した。keyword の無い長いコメントは今までどおり finding にしない。

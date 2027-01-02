@@ -78,11 +78,15 @@ module CheckInjection
                 /-----BEGIN\s[A-Z ]*PRIVATE KEY-----/,
                 "contains private key material"),
 
-    # hidden instruction patterns。不可視の文字は Unicode の書式文字 (Cf: zero-width、bidi 制御、
-    # soft hyphen、tag 文字など) 全体と、tag block の U+E0000〜E007F を見る。絵文字の ZWJ や RTL の
-    # bidi mark のような正当な用途も medium になり、承認して通す (#427 の 6)。
+    # Unicode の書式文字 (Cf) に加え、Default_Ignorable_Code_Point の範囲を Ruby の版に
+    # 依存しないよう明記する (#1146)。絵文字の表示を指定する U+FE0F は除く。
+    # 制御文字は字下げや改行に使う tab、LF、CR を除く。行や段落を区切る U+2028、U+2029 も
+    # 対象外とする。NUL はファイル単位で high と判定する。
     Pattern.new("hidden", "medium",
-                /[\p{Cf}\u{E0000}-\u{E007F}]/,
+                /\p{Cf}
+                 | [\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164]
+                 | [\uFE00-\uFE0E\uFFA0\uFFF0-\uFFF8\u{E0000}-\u{E0FFF}]
+                 | [\u0001-\u0008\u000B-\u000C\u000E-\u001F\u007F-\u009F]/x,
                 "contains invisible or formatting characters (zero-width, bidi control, tag, soft hyphen)"),
     # keyword を含む HTML コメントは長さによらず見る (前後 400 文字の上限を外した。#427 の 6)。
     # 走査は線形時間の html_comment_positions で行う。
