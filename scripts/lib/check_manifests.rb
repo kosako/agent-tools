@@ -533,6 +533,7 @@ module CheckManifests
       return unless is_skill
 
       dir = File.join(@root, source.path)
+      skill_md = File.join(dir, "SKILL.md")
 
       # 実行コード (配る前の安全検査能力が無い; #43 external scanner 待ち) を fail-closed で
       # 止める。top-level の scripts/ 名だけを見ると bin/payload.rb やネストした evals/scripts/
@@ -546,6 +547,9 @@ module CheckManifests
         next if File.symlink?(entry)
 
         entry_rel = entry.sub("#{@root}/", "")
+        if base.valid_encoding? && base.casecmp?("SKILL.md") && entry != skill_md
+          error(path, "only the top-level SKILL.md may be a skill entrypoint (#{display_path(entry_rel)}, see #1144)")
+        end
         if File.directory?(entry) && ArtifactTargets::SKILL_FORBIDDEN_DIRS.include?(base)
           error(path, "directory skill must not contain #{base}/ (#{entry_rel}) " \
                       "(executable code is not supported yet; blocked on external scanner, see #43)")
@@ -559,7 +563,6 @@ module CheckManifests
       # skill の SKILL.md を生成しない (copy_directory_asset が verbatim コピー) ため、無いと
       # entrypoint 欠落の inert skill が配布される。frontmatter は validate_source が成功した
       # 後に target 別の共通入口で検証する。
-      skill_md = File.join(dir, "SKILL.md")
       unless File.file?(skill_md)
         error(path, "directory skill must contain a SKILL.md entrypoint")
       end
@@ -901,8 +904,8 @@ module CheckManifests
     end
 
     # directory skill の top-level の target metadata dir (Codex の agents/openai.yaml 等) も
-    # frontmatter と同じく shared source に置かせない (#217)。host が metadata として読むのは
-    # skill root 直下だけなので top-level を見る。大文字小文字を区別しない file system に配ると
+    # frontmatter と同じく shared source に置かせない (#217)。下の階層には skill の入口がないため (#1144)、
+    # host が metadata を読む場所もない。大文字小文字を区別しない file system に配ると
     # 同じ dir として読まれるため、名前は大文字小文字を無視して比べる。
     def check_skill_target_metadata_dirs(path, dir)
       Dir.children(dir).sort.each do |entry|

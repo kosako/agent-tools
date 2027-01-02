@@ -427,6 +427,52 @@ fi
 grep -q "must contain a SKILL.md entrypoint" "$tmp/out-noentry" \
   || fail "expected SKILL.md entrypoint fail-closed reason: $(cat "$tmp/out-noentry")"
 
+# --- #1144: directory skill の入口は直下の SKILL.md 一つに限る ---
+entry_rel=shared/skills/personal-entry
+entry_out="$tmp/out-entry"
+expect_entrypoint_errors() {
+  entry_label=$2
+  entry_status=0
+  "$check" --root "$1" > "$entry_out" 2>&1 || entry_status=$?
+  [ "$entry_status" -eq 1 ] || fail "$entry_label: expected exit 1 for invalid entrypoints: $(cat "$entry_out")"
+  shift 2
+  for entry_path in "$@"; do
+    grep -F "$entry_path" "$entry_out" | grep -qF '#1144' \
+      || fail "$entry_label: missing #1144 for $entry_path: $(cat "$entry_out")"
+  done
+}
+for entry_tool in codex claude-code; do
+  entry_root="$tmp/entry-$entry_tool"
+  entry_dir="$entry_root/$entry_rel"
+  mkdir -p "$entry_dir"
+  write_asset_manifest "$entry_dir/asset.yml" personal-entry skill personal "$entry_rel" directory "$entry_tool"
+  printf -- '---\nname: personal-entry\ndescription: demo\n---\n' > "$entry_dir/SKILL.md"
+  "$check" --root "$entry_root" > "$entry_out" 2>&1 \
+    || fail "E1: $entry_tool should accept the root entrypoint: $(cat "$entry_out")"
+
+  mkdir -p "$entry_dir/references/agents"
+  touch "$entry_dir/references/SKILL-notes.md" "$entry_dir/references/MY-SKILL.md"
+  "$check" --root "$entry_root" > "$entry_out" 2>&1 \
+    || fail "E7/E10: $entry_tool should accept supporting files and directories: $(cat "$entry_out")"
+
+  # E2〜E6、E8、E9: 該当する相対 path ごとに診断を出す。
+  mkdir -p "$entry_dir/references/deep" "$entry_dir/assets/SKILL.md" "$entry_dir/evals" "$entry_dir/notes"
+  touch "$entry_dir/references/SKILL.md" "$entry_dir/references/deep/SKILL.md" \
+    "$entry_dir/notes/Skill.MD" "$entry_dir/evals/SKILL.md"
+  expect_entrypoint_errors "$entry_root" "$entry_tool" \
+    "$entry_rel/references/SKILL.md" "$entry_rel/references/deep/SKILL.md" \
+    "$entry_rel/notes/Skill.MD" "$entry_rel/evals/SKILL.md" "$entry_rel/assets/SKILL.md"
+
+  chmod +x "$entry_dir/references/deep/SKILL.md"
+  expect_entrypoint_errors "$entry_root" "E12: $entry_tool" "$entry_rel/references/deep/SKILL.md"
+  grep -qF "must not contain an executable file ($entry_rel/references/deep/SKILL.md)" "$entry_out" \
+    || fail "E12: $entry_tool missing executable file error: $(cat "$entry_out")"
+done
+
+# E11: file system によらず、作成した名前の綴りを検査する。
+printf '# demo skill\n' > "$tmp/noentry/shared/skills/personal-noentry-skill/skill.md"
+expect_entrypoint_errors "$tmp/noentry" E11 shared/skills/personal-noentry-skill/skill.md
+
 # --- case 4j: SKILL.md frontmatter name が manifest name と不一致なら fail-closed (M-01) ---
 # build は directory skill の SKILL.md を無改変で配るので、レビューされた identity (manifest
 # name) と実配備 identity (frontmatter name) の乖離を gate で止める。

@@ -81,6 +81,9 @@ directory 形式の配置ルールと、両 source 形式に共通する frontma
 - **directory skill は `SKILL.md` を entrypoint として必須**にする (#187 M-01)。build は
   directory skill の `SKILL.md` を無改変でコピーする (単一ファイル skill も source を無改変で配り、
   frontmatter を生成しない。#376) ため、無いと entrypoint 欠落の inert skill が配布される。
+- directory skill の入口は、直下に正確な綴りで置いた `SKILL.md` 一つに限る (#1144)。
+  配布先の tool にかかわらず、`evals/` を含む全階層で file と directory を検査する。
+  大文字小文字を区別せずに名前全体を比べ、ほかに `SKILL.md` と一致するものがあれば拒否する。
 - **skill の既存 frontmatter `name` は manifest name と一致必須** (#187 M-01, #234)。
   directory の `SKILL.md` と、既存 frontmatter を持つ単一 source に共通で適用する。
   frontmatter が在る (先頭が `---` 行) のに閉じ marker 欠落 / YAML parse 不能 (alias 等) /
@@ -207,8 +210,8 @@ artifact_kind の mapping であって runtime capability の宣言ではなく�
   allowlist の診断と二重には出さない。Codex のみの skill では allowlist の診断になる。
 - directory skill の top-level の `agents/` (大文字小文字を区別しない。Codex の
   `agents/openai.yaml` 等) は target によらず拒否する
-  (`<source>/agents/: unsupported skill target metadata directory ...`)。host が metadata として
-  読むのは skill root 直下だけなので、`references/` / `evals/` の下の `agents/` は対象外。
+  (`<source>/agents/: unsupported skill target metadata directory ...`)。下の階層には skill の入口がなく (#1144)、
+  host が metadata を読む場所もないため、`references/` や `evals/` の下にある `agents/` は対象外。
 - frontmatter の無い source (Claude-only で許す形) には検査する key が無く、この allowlist では
   拒否しない。
 - build / register は同じ gate で停止し、`human_review: approved` でも拒否は解除しない。
