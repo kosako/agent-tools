@@ -9,12 +9,12 @@ risk:
   privacy: low
 # plugin kind は OpenCode の process の中で動く実行コード配布のため、risk によらず承認が要る (#295)。
 # 本 plugin は #295 PR 1 で author≠reviewer レビューのうえ承認し、PR 2 (品質ループ) と PR 3a (目印)、
-# #343 (init の目印の行)、#467 (timeout の止め方) で再レビューする。承認は内容と配布形態に紐づく
+# #343 (init の目印の行)、#467 (timeout の止め方)、#1135 (source の検査) で再レビューする。承認は内容と配布形態に紐づく
 # (#148, #184)。source 変更時は再レビューして approved_build_id を、kind 変更時は approved_artifact_kind を
 # 更新する。
 review:
   human_review: approved
-  approved_build_id: sha256:bdbc86417ee6bbba7475b9fcc305ea32ba2daa31ccfc9ef42cc265961031b1f9
+  approved_build_id: sha256:9e31d0439859fe6076e19e4811c0e840c17c99b3e13b6704100fad244e4f2cd4
   approved_artifact_kind: plugin
 source:
   path: shared/plugins/personal-agent-tools.js
