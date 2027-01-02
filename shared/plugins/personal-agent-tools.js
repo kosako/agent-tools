@@ -98,12 +98,14 @@ const UNKNOWN_BUILD_ID = "unknown"
 
 // 配置された file の 1 行目の管理 marker (scripts/lib/plugin_marker.rb の PluginMarker.render が build で
 // 前置する形)。解析は PluginMarker.owned と同じ規則 (先頭行だけ・単一の空白区切りの key=value・key の
-// 重複なし・必須 key と完全一致・制御文字と不正な UTF-8 の行は拒否・name と target が自分) で、build_id は
-// さらに生成の形 (sha256: + 64 桁の小文字 hex) に限る。どれかに外れれば unknown。
+// 重複なし・必須 key と完全一致・制御文字と不正な UTF-8 の行は拒否・name と target が自分) に従う。
+// source は MarkerValue.source? と同じく、/ で区切った各 segment に ASCII 英数字と . _ - だけを許し、
+// 空と . と .. は拒否する。build_id はさらに生成の形 (sha256: + 64 桁の小文字 hex) に限る。外れれば unknown。
 const MARKER_PREFIX = "/* agent-tools:managed "
 const MARKER_SUFFIX = " */"
 const MARKER_KEYS = ["artifact_kind", "build_id", "name", "repo", "source", "target", "v"]
 const MARKER_FIXED = Object.freeze({ v: "1", repo: "agent-tools", artifact_kind: "plugin", name: ID, target: "opencode" })
+const SOURCE_SEGMENT = /^[A-Za-z0-9._-]+$/
 const BUILD_ID_FORM = /^sha256:[0-9a-f]{64}$/
 // Ruby の [[:cntrl:]] (Unicode の Cc) と同じ範囲。
 const CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f]/
@@ -127,7 +129,9 @@ function markerBuildId(content) {
   for (const [key, value] of Object.entries(MARKER_FIXED)) {
     if (pairs.get(key) !== value) return null
   }
-  if (pairs.get("source").startsWith("/")) return null
+  for (const segment of pairs.get("source").split("/")) {
+    if (!SOURCE_SEGMENT.test(segment) || segment === "." || segment === "..") return null
+  }
   const buildId = pairs.get("build_id")
   return BUILD_ID_FORM.test(buildId) ? buildId : null
 }

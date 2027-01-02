@@ -1807,6 +1807,7 @@ console.log("ok Q4 log failures are swallowed")
     return line(markerLine.replace(from, to))
   }
   const [beforeSource, afterSource] = markerLine.split("source=shared/")
+  const withSource = (source) => replaced(`source=shared/plugins/${SERVICE}.js`, `source=${source}`)
   const variants = [
     ["copy (control)", generated, expectedBuildId],
     ["another valid build_id", replaced(`build_id=${expectedBuildId}`, `build_id=${otherBuildId}`), otherBuildId],
@@ -1825,6 +1826,15 @@ console.log("ok Q4 log failures are swallowed")
     ["other repo", replaced("repo=agent-tools", "repo=other"), UNKNOWN_BUILD_ID],
     ["other artifact_kind", replaced("artifact_kind=plugin", "artifact_kind=skill"), UNKNOWN_BUILD_ID],
     ["absolute source", replaced("source=shared/", "source=/shared/"), UNKNOWN_BUILD_ID],
+    ["two dots within a source segment", withSource("shared/a..b/x.js"), expectedBuildId],
+    ["parent source segment", withSource("shared/../plugins/x.js"), UNKNOWN_BUILD_ID],
+    ["leading dot segment", withSource("./x.js"), UNKNOWN_BUILD_ID],
+    ["interior dot segment", withSource("shared/./x.js"), UNKNOWN_BUILD_ID],
+    ["empty source segment", withSource("shared//x.js"), UNKNOWN_BUILD_ID],
+    ["trailing slash in source", withSource("shared/x.js/"), UNKNOWN_BUILD_ID],
+    ["asterisk in source", withSource("shared/x*.js"), UNKNOWN_BUILD_ID],
+    ["at sign in source", withSource("shared/x@1.js"), UNKNOWN_BUILD_ID],
+    ["non-ASCII source", withSource("shared/あ.js"), UNKNOWN_BUILD_ID],
     ["extra key", replaced(" */", " extra=1 */"), UNKNOWN_BUILD_ID],
     ["missing key", replaced(" repo=agent-tools", ""), UNKNOWN_BUILD_ID],
     ["duplicate key", replaced(" repo=agent-tools", " repo=agent-tools repo=agent-tools"), UNKNOWN_BUILD_ID],
