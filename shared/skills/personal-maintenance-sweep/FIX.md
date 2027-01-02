@@ -170,7 +170,7 @@ worktree であること・`HEAD` が `base` で detached であること・clea
   無いこと。変えた file ごとに、その file (または file の directory) を scope にして worktree を cwd に走らせ、
   同じ scope で base の worktree (`$basedir`) でも走らせる。出力を行番号を除いた「file: 参照」の組で比べ、branch に
   だけある組が無いこと。候補検出なので、変えた参照の意味と anchor は別に読んで確かめます。
-- 公開する内容の gate では、累積差分そのもの (`git diff "$base" "$branch"`)、`base` 以降の各 commit の差分
+- 公開する内容の gate では、各 commit で追加した path、累積差分 (`git diff "$base" "$branch"`)、`base` 以降の各 commit の差分
   (`git log -p`。途中の commit で足して後の commit で消した内容も、その commit ごと push で公開されるため。#413)、
   `base` 以降の全 commit の message
   (`git log --format=%B "$base".."$branch"`。push で一緒に公開されるが、累積差分には入らない)、branch 名 (push で
@@ -196,8 +196,10 @@ worktree であること・`HEAD` が `base` で detached であること・clea
     merges=$(git rev-list --merges "$base".."$branch") || { printf '検査できない: commit の一覧を取れない\n' >&2; exit 2; }
     [ -z "$merges" ] || { printf '検査できない: 公開する範囲に merge commit がある\n%s\n' "$merges" >&2; exit 2; }
     gate_out=$( set -o pipefail
-      { git diff "$base" "$branch" --text --no-textconv --no-ext-diff --no-color && git log --format=%B "$base".."$branch" &&
-        git log -p --format= "$base".."$branch" --text --no-textconv --no-ext-diff --no-color &&
+      { git log --format= --name-only -z --no-renames --diff-filter=A "$base".."$branch" | LC_ALL=C tr '\0' '\n' &&
+        git -c core.quotepath=false diff "$base" "$branch" --text --no-textconv --no-ext-diff --no-color &&
+        git log --format=%B "$base".."$branch" &&
+        git -c core.quotepath=false log -p --format= "$base".."$branch" --text --no-textconv --no-ext-diff --no-color &&
         printf '%s\n%s\n\n' "$branch" "$title" && cat "$body_file"; } | "$gate" --stdin 2>&1 )
     gate_rc=$?
     printf '%s\n' "$gate_out" >&2
@@ -209,6 +211,8 @@ worktree であること・`HEAD` が `base` で detached であること・clea
   `body_file` は literal の変数で渡します。`--text --no-textconv --no-ext-diff` は、binary とみなす file の中身も差分に
   出し、textconv や外部 diff の command を起動しないためです (#414)。両方の差分に `--no-color` を付けます。
   git が常に色を付ける設定だと、追加行の先頭に色の escape が入り、gate が行頭の token を見落とすためです (#1104)。
+  rename 先を含む各 commit の追加 path を元の字で local pattern と照合するため、`-z` で取得し、NUL だけを改行に変えます。
+  両方の差分で `core.quotepath=false` を指定し、利用者の設定によらず path の表記を固定します (#1145)。
   `pipefail` は、材料の `git` が失敗したときに gate が残りだけを読んで
   exit 0 になるのを防ぎます。gate が無い・exit 0 でない・警告 (exit 3) のときは push も PR もせず、gate の出力 (どの
   規則に当たったか) を報告します。merge commit で止まったときは、branch を `base` から直線に積み直して (merge commit を

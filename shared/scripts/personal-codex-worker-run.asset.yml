@@ -17,9 +17,10 @@ risk:
 # #1034 で停止を記録した run の再回収と、同じ run の同時の回収を断り、停止の記録の前に失敗した回収の退避を番号つきの directory に残す。
 # #1051 で clone の AGENTS.md が Codex の読み込み上限を超えることを、起動の返却で知らせる。
 # #1072 で公開前に検査する差分と退避する patch に --no-color を指定する。
+# #1145 で公開前に各 commit の path を元の字で照合し、差分の path 表記を固定する。
 review:
   human_review: approved
-  approved_build_id: sha256:e411987546fc54331451a9e69f11dcac8d0b0cff5efccaf131ab487bfa4abc03
+  approved_build_id: sha256:081f5eec7a74a51f8f3dfcc6d585d40a44f8e8179bea6a881ae038d3db3994a0
   approved_artifact_kind: script
 source:
   path: shared/scripts/personal-codex-worker-run.rb

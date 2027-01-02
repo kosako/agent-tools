@@ -11,6 +11,7 @@
 #   したら exit 0 にならない (fail-closed)。gate は偽の HOME に置いた repo の gate で、止める値は偽の HOME の
 #   local pattern file に置く。
 # - 色の設定によらず両方の差分を --no-color で渡し、入力が同じで行頭の token を検出することを見る。理由の文や別の段落は照合しない (#1104)。
+# - 各 commit の追加 path を元の字で照合し、一覧の取得に失敗したら止まることを block の実行で見る (#1145)。
 # - gate の前に範囲が直線の履歴であることを確かめる。merge commit があれば止まる (#522)。その列挙の前に
 #   `git merge-base --is-ancestor` で base が branch の祖先であることを確かめ、祖先でないときと検査が失敗したときの
 #   両方で、理由を分けて止まる (#991)。再開の節が、戻した base と branch の祖先関係をどこで確かめるかを書いている。
@@ -87,15 +88,16 @@ else
     at = rest.index(MU.squash('"$gate" --stdin'))
     input = at ? rest[0...at] : ""
     errors << "公開前の gate に pipe で入力を渡していない" unless input.end_with?("|")
-    # T07: 差分を作る command ごとに、次の && までを比べる (#1104)。
+    # T07: 差分を作る command ごとに、次の && までを比べる (#1104、#1145)。
+    diff = 'git -c core.quotepath=false diff "$base" "$branch"'
     [
-      'git diff "$base" "$branch" --text --no-textconv --no-ext-diff --no-color',
-      'git log -p --format= "$base".."$branch" --text --no-textconv --no-ext-diff --no-color',
+      "#{diff} --text --no-textconv --no-ext-diff --no-color",
+      'git -c core.quotepath=false log -p --format= "$base".."$branch" --text --no-textconv --no-ext-diff --no-color',
     ].each do |command|
-      errors << "公開前の gate に色なしの差分を渡していない: #{command}" unless input.include?(MU.squash("#{command} &&"))
+      errors << "公開前の gate に渡す差分の指定が違う: #{command}" unless input.include?(MU.squash("#{command} &&"))
     end
     {
-      'git diff "$base" "$branch"' => "累積差分",
+      diff => "累積差分",
       'git log --format=%B "$base".."$branch"' => "base 以降の全 commit の message",
       '"$title"' => "PR の題名",
       '"$body_file"' => "PR の本文",
@@ -105,7 +107,8 @@ else
     errors << "gate の block が cwd の HEAD を基準にしている (main の checkout から走らせると累積差分が空になる。#419)" if MU.sh_join(block) =~ /\bHEAD\b/
     # 範囲が直線の履歴であることを gate の前に確かめる (#522)。
     merge_check = 'git rev-list --merges "$base".."$branch"'
-    unless input.include?(MU.squash(merge_check)) && input.index(MU.squash(merge_check)) < input.index(MU.squash("git diff"))
+    if !input.include?(MU.squash(merge_check)) || !input.include?(MU.squash(diff)) ||
+       input.index(MU.squash(merge_check)) >= input.index(MU.squash(diff))
       errors << "公開前の gate の前に、範囲の merge commit を確かめていない (#{merge_check})"
     end
     # rev-list --merges は base が branch の祖先でなくても空で成功するので、merge commit の列挙の前に祖先関係を確かめる (#991)。
@@ -191,7 +194,19 @@ exec ruby "$0.rb" "$@" < "$HOME/gate.stdin"
 SH
 chmod +x "$gate_bin"
 marker=sweep-fix-gate-marker
-printf '%s\n' "$marker" > "$home/.config/agent-tools/public-safety-patterns.local"
+printf '%s\n' "$marker" '^検査対象$' '^quoted"name$' > "$home/.config/agent-tools/public-safety-patterns.local"
+# 一覧を取る git だけを失敗させる。
+mkdir "$tmp/fail-bin"
+real_git=$(command -v git)
+export real_git
+cat > "$tmp/fail-bin/git" <<'SH'
+#!/bin/sh
+for arg in "$@"; do
+  [ "$arg" != --name-only ] || exit 42
+done
+exec "$real_git" "$@"
+SH
+chmod +x "$tmp/fail-bin/git"
 # local pattern は色が付いても一致するので、直前の英数字を区別する既定の token を組み立てる。
 line_token=$(ruby -e 'print "ghp_" + "a" * 36')
 
@@ -278,6 +293,26 @@ for shell in sh zsh; do
     *) shell_argv=sh ;;
   esac
   ran=$((ran + 1))
+
+  for filename in '検査対象' 'quoted"name'; do
+    git -C "$repo" checkout -q -B sweep/fix-1 "$base"
+    printf 'clean\n' > "$repo/$filename"
+    git -C "$repo" add -- "$filename"
+    git -C "$repo" commit -q -m 'docs: add file'
+    run_block "$base" "$title_clean" "$tmp/body-clean.md"
+    blocked || fail "[$shell] 追加した path の照合で止まらない (rc=$rc)"
+  done
+  git -C "$repo" rm -q -- "$filename"
+  git -C "$repo" commit -q -m 'docs: remove file'
+  run_block "$base" "$title_clean" "$tmp/body-clean.md"
+  blocked || fail "[$shell] 途中の commit の path で止まらない (rc=$rc)"
+
+  make_fix 'clean line' 'clean message'
+  (
+    PATH="$tmp/fail-bin:$PATH"
+    run_block "$base" "$title_clean" "$tmp/body-clean.md"
+    [ "$rc" -eq 42 ] || fail "[$shell] path 一覧の取得失敗を返さない (rc=$rc)"
+  )
 
   # T01・T02: 最後の commit が行頭に足した token を、どちらの色設定でも検出する。
   make_fix "$line_token" 'clean message'

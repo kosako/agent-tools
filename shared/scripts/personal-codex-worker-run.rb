@@ -1216,12 +1216,16 @@ module CodexWorkerRun
         publish_git("diff-tree", "--no-commit-id", "--name-only", "-r", "-z",
                     "--diff-filter=ACR", "--find-renames", "--find-copies", "--find-copies-harder", oid)
       end.join
+      # local pattern には git が引用する前の名前を渡す。--paths 用の NUL 区切りは保つ (#1145)。
+      material = paths.tr("\0", "\n")
       # gate の BEFORE は直前が ASCII の英数字なら token を除外する。色の escape は m で終わるため、
       # diff と log -p の両方で色を無効にし、追加行の先頭にある token の見落としを防ぐ (#1072)。
-      material = publish_git("diff", @base, @head, "--text", "--no-textconv", "--no-ext-diff", "--no-color")
+      material << publish_git("-c", "core.quotepath=false", "diff", @base, @head,
+                              "--text", "--no-textconv", "--no-ext-diff", "--no-color")
       # message と identity は i18n.logOutputEncoding によらず UTF-8 で読む (gate は UTF-8 として検査する。#1009)。
       material << publish_git("log", "--encoding=UTF-8", "--format=%B", @range)
-      material << publish_git("log", "-p", "--format=", @range, "--text", "--no-textconv", "--no-ext-diff", "--no-color")
+      material << publish_git("-c", "core.quotepath=false", "log", "-p", "--format=", @range,
+                              "--text", "--no-textconv", "--no-ext-diff", "--no-color")
       material << identity_material(commits)
       material << @branch.b << "\n" << @publish_text.b
 

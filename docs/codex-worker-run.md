@@ -511,14 +511,16 @@ merge commit は、その差分の検査を省かないため、公開前に止�
 
 文体検査には `personal-ja-style-check --stdin --json --title-line` を使います (1 行目の題名を題名として見る。#947)。
 docs と skill の本文の文体検査は、clone の root で `personal-ja-style-check --base <base_oid> --json` を使います (#925)。
-public-safety gate には、各 commit が追加・copy・rename した path を NUL 区切りで先に渡します。
-各 commit を見るので、後の commit で消した path も対象です。名前の検査は `--paths` で行います。
-続けて、累積差分、各 commit の差分、全 message、各 commit の author と committer、branch 名、題名と本文を `--stdin` に渡します。
+public-safety gate の `--paths` には、各 commit が追加・copy・rename した path を NUL 区切りで渡し、local 専用の名前を検査します。
+後の commit で消した path も対象です。同じ一覧を `--stdin` の先頭にも入れ、元の字で local pattern と照合します (#1145)。
+`-z` で取得した一覧の NUL だけを改行に変えます。名前に含まれる改行でも行が分かれます。
+その後に累積差分、各 commit の差分、全 message、各 commit の author と committer、branch 名、題名と本文が続きます。
 author と committer は、mailmap を通さない元の名前とメールです (#1009)。
 message と author・committer は、`i18n.logOutputEncoding` の設定によらず UTF-8 で読みます (gate は UTF-8 として検査するため)。
 取得した記録が公開範囲の commit と 1 対 1 で対応しないときは、`publish-material` で止まります。
 gate の `--stdin` は、allow pragma (`public-safety: allow`) のある行も検査します。
-累積差分と各 commit の差分には `--text --no-textconv --no-ext-diff --no-color` を指定します。
+累積差分と各 commit の差分では、`-c core.quotepath=false` で利用者の設定によらず path の表記を固定します。
+両方の差分に `--text --no-textconv --no-ext-diff --no-color` を指定します。
 色の escape は英字の `m` で終わり、gate が直後の token を英数字の続きとみなすためです。
 `--no-color` で行頭の token の見落としを防ぎ、色の設定が変わっても gate に渡す byte 列と digest を保ちます。
 材料の git が1つでも失敗すれば、部分的な内容だけで gate を通しません。
@@ -533,7 +535,8 @@ warning が無いときは、digest を渡していても照合しません (受
 `gate-warning` で止まったら、指揮役は `gate-publish.err` と `gate-publish.stdin` を人に見せます (`stdin:<行>` は `gate-publish.stdin` の行)。
 人が意図した内容だと確かめたときだけ、その回の digest を `--accept-warnings` に渡して `check` をやり直します。
 指揮役は人の確認なしに、この option を付けません。新しい digest が出たら、人に見せ直す前に置き換えて再実行しません。
-承認が結び付くのは `--stdin` に渡した材料だけで、head の OID、公開先、`--paths` の入力は、それぞれの検査が見ます。
+承認の対象は、改行区切りの path 一覧を含む `--stdin` の材料だけです。
+head の OID、公開先、`--paths` に渡す NUL 区切りの一覧は、それぞれ別に検査します。
 `READY` の後、PR を作るまでの間に題名と本文を書き換えても、この照合では見つけません (`personal-post-check` と `check` をやり直します)。
 一度目の `check` が main に branch を取り込んでいても、同じ tip なら再度の取り込みは通ります。
 warning を受け入れても、公開先と個人 project の目印の検査は行います。
