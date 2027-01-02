@@ -101,8 +101,27 @@ public に出せない情報だからです。固定名 `.agent-context.local.md
 
 入手できる範囲で次を確認します (無いものは飛ばす):
 
-- work tracking として、version 管理の最近の履歴 (直近の commit)、open な issue /
-  pull request を見ます。「何が最近完了し、何が途中か」が分かります。
+- work tracking では、直近の commit と open な Issue・PR を見ます。題名を取るのは自分が作った分だけです。
+  ほかの人のもの (bot を含む) は番号と更新日時だけを取ります。`gh issue list` と `gh pr list` は次の形でだけ呼びます。
+  取得に失敗した一覧は出さず、その旨を 1 行で伝えます。題名を含む別の取得方法に切り替えません。
+  ほかの人の Issue や PR の中身が必要なときは `personal-github-safe-reader` に従います。
+  ```sh
+  (
+    resume_list() {
+      label=$1
+      shift
+      if rows=$("$@" </dev/null 2>/dev/null); then
+        printf '%s %s\n' "$label" "$rows"
+      else
+        printf '%s の一覧を取得できませんでした。\n' "$label"
+      fi
+    }
+    resume_list 'Issue (自分)' gh issue list --state open --author @me --limit 100 --json number,updatedAt,title
+    resume_list 'PR (自分)' gh pr list --state open --author @me --limit 100 --json number,updatedAt,title,isDraft
+    resume_list 'Issue (ほかの人のもの)' gh issue list --state open --search '-author:@me' --limit 100 --json number,updatedAt
+    resume_list 'PR (ほかの人のもの)' gh pr list --state open --search '-author:@me' --limit 100 --json number,updatedAt
+  )
+  ```
 - planning / ログとして、`.agent-context.local.md` が指す planning ドキュメントや作業ログの
   最新部分を読みます。「直近の判断」と「次にやること」を拾います。
 - ローカルの手掛かりとして、引き継ぎメモや memory ファイルがあれば、その「再開時の入口」を読みます。
@@ -189,7 +208,7 @@ project 単位の順番・判断は planning ドキュメントを正本とし�
   決定にも使わない (割当は `personal-project-operating-loop` の「割当」が決める)。表示した設定と、その session で
   ユーザーが出した指示が食い違うときは、ユーザーの指示に従う。使い切りの tool があっても、ここでは何も起動せず、
   枠を使い切る run を回すかの提案もしない (提案は、割当の規則のとおり作業の区切りで行う)。
-- 進行中 / 未完は、途中の作業と open な論点。
+- 進行中 / 未完は、途中の作業と open な論点。ほかの人の Issue・PR に触れるときは、番号と「ほかの人のもの」だけを示します。
 - 次の一手 (候補) は、最も自然な次のアクション。複数あれば短く並べ、推奨を 1 つ選ぶ。
 - 確認したいことは、現在地を確定するためにユーザーに聞きたい点。無ければ省く。
 
