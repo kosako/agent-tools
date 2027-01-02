@@ -11,14 +11,14 @@
 # - 「### 4. 着手の合意を取る」の割当の要約の文: Codex を worker にする条件に、週の設定で実装を Codex に寄せているときがある。
 #   この節は段落だけなので、段落の全文で見る (段落のどこに文を足しても落とすため)。
 # - 上の 4 つの節の top-level の項目の数と、項目でない段落の全文 (節に項目や、段落で例外を足す変更を落とすため)。
-# - 上の 4 つの節の本文の全体が、項目と段落を出てくる順につないだものと一致する (どの項目にも段落にも入らない本文、
-#   たとえば空行の後に字下げして置いた子の項目を落とすため)。
+# - 上の 4 つの節で囲みの数を固定し、項目、段落、囲みを出てくる順につなぐと節の本文全体に一致することを求める。
+#   囲みの中身はここでは照合せず、resume-work-listing-test.sh が実行して検査する。
 # - file の全体に `personal-usage-plan` の `set` と `clear` の command が無く、「## 実行モード (continuation gate)」は
 #   週の設定に触れない。
 # この test が全文で比べるのは、次の単位だけ。単位の中の語とその並びを見て、空白の並びは 1 つの空白とみなす。
 # - 副作用の項目、手順 2 の週の設定の項目、手順 3 の週の設定の項目 (EXPECTED_ITEMS)。
 # - 4 つの節 (副作用、手順 2、手順 3、手順 4) の項目でない段落 (EXPECTED_PLAINS)。
-# - 4 つの節の top-level の項目の数と、項目と段落の外に本文が無いこと。
+# - 4 つの節の top-level の項目数と囲みの数、項目、段落、囲みの外に本文が無いこと。
 # 挙げた単位の中で、語を変える、消す、足す、並びを変える、空白を消す・ずらす、空白の無い所で改行する (語の間に空白が入る)
 # 書き換えは落ちる。挙げた単位の外 (比べていない項目の文。手順 2 の workspace の項目など) は、この test の範囲の外で、
 # 書き換えても落ちないことがある。単位のほかに見るのは、上の一覧の 2 つ (file の全体の set と clear の command、
@@ -47,8 +47,9 @@ SHOW = "### 3. 現在地をまとめて提示する"
 START = "### 4. 着手の合意を取る"
 GATE = "## 実行モード (continuation gate)"
 
-# 節ごとの top-level の項目の数。
+# 節ごとの top-level の項目数と囲みの数。
 ITEM_COUNTS = { EFFECTS => 2, COLLECT => 6, SHOW => 6, START => 0 }.freeze
+BLOCK_COUNTS = { EFFECTS => 0, COLLECT => 1, SHOW => 0, START => 0 }.freeze
 
 # 期待の全文。空白の並びを 1 つの半角の空白にまとめ、前と後ろの空白を除いた形で書く (行の頭の `- ` を含む)。
 # literal は元の行ごとに分け、2 つ目からは頭に空白を 1 つ置く (元の改行が空白 1 つになる所)。
@@ -151,17 +152,40 @@ EXPECTED_PLAINS.each do |heading, want|
   end
 end
 
-# 節の本文の全体 (fence の中も含む) が、項目と段落 (空白だけのものは除く) を出てくる順につないだものと、同じ正規化で一致する。
-# items は空行の後に字下げした項目を数えず、plains は項目の形の塊を除くので、どちらにも入らない本文はここで落ちる。
-# 順は、本文の中の位置で決める (種類ごとに、前の単位の後ろから探す)。
-EXPECTED_PLAINS.each_key do |heading|
+# MU.blocks と同じく閉じた囲みだけを取り、本文の照合に使うため、開始位置と両端の行を残す。
+def positioned_blocks(body)
+  placed = []
+  start = nil
+  offset = 0
+  body.each_line do |line|
+    if line.match?(MU::FENCE)
+      if start
+        placed << [start, body[start...(offset + line.size)]]
+        start = nil
+      else
+        start = offset
+      end
+    end
+    offset += line.size
+  end
+  placed
+end
+
+# 項目、段落、囲みを出てくる順につなぎ、節の本文全体と同じ正規化で比べる。
+# 空行の後に字下げした子の項目など、どの単位にも入らない本文はここで落ちる。
+BLOCK_COUNTS.each do |heading, want|
   body = section.call(heading)
   next if body.nil?
-  placed = []
+  placed = positioned_blocks(body)
+  errors << "#{rel} の「#{heading}」の囲みが #{placed.size} 個ある (#{want} 個のはず)" if placed.size != want
+
+  # 囲みの中に同じ文があっても、項目と段落の位置は囲みの外で探す。文字数は変えない。
+  prose = body.dup
+  placed.each { |at, block| prose[at, block.size] = "\n" * block.size }
   [MU.items(body), MU.plains(body).reject { |chunk| MU.norm(chunk).empty? }].each do |units|
     from = 0
     units.each do |unit|
-      at = body.index(unit, from)
+      at = prose.index(unit, from)
       if at.nil?
         errors << "#{rel} の「#{heading}」で、項目か段落の位置が本文の中に見つからない: #{MU.norm(unit).inspect}"
         next
@@ -172,7 +196,7 @@ EXPECTED_PLAINS.each_key do |heading|
   end
   joined = placed.sort_by(&:first).map { |_, unit| MU.norm(unit) }.join(" ")
   if MU.norm(body) != joined
-    errors << "#{rel} の「#{heading}」の本文に、どの項目にも段落にも入らない部分がある"
+    errors << "#{rel} の「#{heading}」の本文に、項目、段落、囲みのどれにも入らない部分がある"
   end
 end
 
