@@ -589,10 +589,14 @@ check("pr view: self title and body", own["body_trust"] == "self" && own["title"
   check("#{noun} view: no title or body", !other.key?("title") && !other.key?("body"))
 end
 
-[%w[comments issues/8/comments pr_comments], %w[review-comments pulls/8/comments pr_review_comments]].each do |verb, endpoint, source|
-  env = read_envelope.call(["pr", verb, "8"], endpoint, source)
-  check("pr #{verb}: self only", env["comments"].map { |c| c["body"] } == ["MY-COMMENT"])
-  check("pr #{verb}: excluded count", env["excluded_comments_count"] == 1)
+[
+  %w[issue comments issues/8/comments issue_comments],
+  %w[pr comments issues/8/comments pr_comments],
+  %w[pr review-comments pulls/8/comments pr_review_comments],
+].each do |noun, verb, endpoint, source|
+  env = read_envelope.call([noun, verb, "8"], endpoint, source)
+  check("#{noun} #{verb}: self only", env["comments"].map { |c| c["body"] } == ["MY-COMMENT"])
+  check("#{noun} #{verb}: excluded count", env["excluded_comments_count"] == 1)
 end
 env = read_envelope.call(%w[pr reviews 8], "pulls/8/reviews", "pr_reviews")
 check("pr reviews: self only", env["reviews"].map { |r| [r["body"], r["state"]] } == [["MY-REVIEW", "COMMENTED"]])
