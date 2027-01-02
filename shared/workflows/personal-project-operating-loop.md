@@ -135,12 +135,15 @@ round、停止からの再開)、status の確認、継続の作業では割当�
 - 起動の基準 (main の model、effort、advisor) は、dotfiles の起動の関数が flag で固定する。
   値の正本は dotfiles で、この workflow には値を書かない (#671 の判断 1 と 4)。advisor は Fable を既定にする。
   advisor は呼ぶたびに会話の全文を読み直すので、長い session ほど費用が増える。subagent も advisor を引き継ぐ。
-- Codex の model と effort の値は、dotfiles を正本にする。model / effort は user の Codex の設定を使い、役割別の
-  profile file (Codex home の `agent-tools-review.config.toml` / `agent-tools-worker.config.toml`) があれば
-  その値が優先する (review も worker も、profile の top-level の model / effort を base の設定より優先する)。これとは別に、
-  選ばれたプロバイダの設定 (`model_provider` と aws の `profile` / `region`) も同じ重ね方で引き継ぎ、それ以外の key は
-  読まない (provider の手順の正本は `personal-codex-review` の `LAUNCH.md` と worker の preflight。#543)。profile の
-  中身は dotfiles が持ち、この workflow には値を書かない (machine ごとに変えられるため)。
+- Codex の model と effort の値は、dotfiles を正本にする。review と worker の起動時は、user の `config.toml` を基準に、
+  役割別の profile file (Codex home の `agent-tools-review.config.toml` / `agent-tools-worker.config.toml`) にある
+  top-level の model / effort を優先する。選ばれたプロバイダの設定 (`model_provider` と aws の `profile` / `region`) も
+  同じ優先順で引き継ぐ。profile file のほかの key は引き継がない。
+  provider の手順の正本は `personal-codex-review` の `LAUNCH.md` と worker の preflight (#543)。
+  telemetry の `[otel]` は user の `config.toml` だけから読む。引き継ぐのは exporter と `environment` だけで、
+  exporter の送り先は loopback に限る。許可した形式に合わなければ起動を止める。詳しい条件は
+  `docs/boundary-with-dotfiles.md` の profile file の項目と `personal-codex-review` の `LAUNCH.md` を参照する (#652)。
+  profile の中身は dotfiles が持ち、この workflow には値を書かない (machine ごとに変えられるため)。
 - model の名前は 2026-12 時点のもの。新しい model が出たら、#313 と #671 の材料をもとにこの表を見直す。
 
 **Claude の subagent の model と effort** (#671 の判断 2):
