@@ -1,13 +1,15 @@
 #!/bin/sh
 # shared/scripts/personal-upstream-pin-check.rb (参照元の pin の検査, #623) の self-test。
 # 一時 directory の git repo と偽の gh で、一覧の形の検査・blob の hash の比べ方・確かめられない参照元の扱いを固定し、
-# 最後に実 repo の .github/upstream-pins.json の形と、各 NOTICE に pin が書かれていることを見る。network access なし。
+# 実 repo では .github/upstream-pins.json の形、NOTICE の現在の pin、無改変のコピー 3 本の blob を検査する。
+# NOTICE の説明文や、加工したファイルの中身は照合しない。network access なし。
 set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH= cd -- "$script_dir/../.." && pwd)
 
-exec ruby - "$repo_root" <<'RUBY'
+exec ruby -r"$script_dir/lib/markdown_units" - "$repo_root" <<'RUBY'
+require "digest/sha1"
 require "fileutils"
 require "json"
 require "open3"
@@ -515,13 +517,80 @@ out, err, st = run_cli(plain, env: ENV_GH.merge("GIT_CEILING_DIRECTORIES" => tmp
 check("outside a git repo: exit 2 with stderr only", st.exitstatus == 2 && out.empty? && err.lines.size == 1)
 
 # ---- 実 repo の一覧 ----
+def current_pin?(text, pin)
+  items = MarkdownUnits.items(text).grep(/\A- 参照 commit:/)
+  items.size == 1 && items.first[/\b[0-9a-f]{40}\b/i] == pin
+end
+
+def takt_pins?(text, pin)
+  # 同じ NOTICE に、取り込み元の sha256 を記録した別の表もある。
+  tables = MarkdownUnits.paragraphs(text).select { |p| p.lstrip.start_with?("|") }.map do |table|
+    table.lines.map do |line|
+      line.strip.delete_prefix("|").delete_suffix("|").split("|", -1).map(&:strip)
+    end
+  end
+  matches = tables.select { |table| table.first.include?("pin commit") }
+  return false unless matches.size == 1
+
+  header, separator, *rows = matches.first
+  return false if header.count("pin commit") != 1 || rows.empty?
+  return false unless separator.size == header.size && separator.all? { |cell| cell.match?(/\A:?-+:?\z/) }
+
+  column = header.index("pin commit")
+  rows.all? { |row| [pin, "`#{pin}`"].include?(row[column]) }
+end
+
+def blob_matches?(bytes, sha)
+  Digest::SHA1.hexdigest("blob #{bytes.bytesize}\0".b + bytes.b) == sha
+end
+
+pin = SHA.("a")
+old = SHA.("b")
+item = "- 参照 commit: `#{pin}` (旧版 `#{old}`)\n"
+history = "- 前の参照 commit: `#{old}`\n"
+check("notice: only the current pin counts", current_pin?(item + history, pin))
+check("notice: reject a stale pin", !current_pin?(item + history, old))
+check("notice: reject a stale first hash", !current_pin?("- 参照 commit: `#{old}` (`#{pin}`)", pin))
+check("notice: reject duplicate items", !current_pin?(item * 2, pin))
+check("notice: require the current item", !current_pin?(history, old))
+table = "| pin commit | file |\n|---|---|\n| `#{pin}` | a |\n"
+check("notice: find the pin column by name", takt_pins?(table, pin))
+check("notice: reject one stale row", !takt_pins?(table + "| `#{old}` | b |\n", pin))
+check("notice: require a data row", !takt_pins?(table.lines.take(2).join, pin))
+hello = "ce013625030ba8dba906f756967f9e9ca394464a" # git hash-object of "hello\n"
+check("blob: exact bytes", blob_matches?("hello\n", hello))
+check("blob: reject a one-byte change", !blob_matches?("Hello\n", hello))
+
 real = File.join(repo_root, ".github/upstream-pins.json")
 ups = U.parse_config(File.read(real))
 check("real config parses", !ups.empty?)
 ups.each do |u|
   notice = File.join(repo_root, u["notice"])
   check("real config: #{u['name']} notice exists", File.file?(notice))
-  check("real config: #{u['name']} pin is written in the notice", File.file?(notice) && File.read(notice).include?(u["pin"]))
+  next unless File.file?(notice)
+
+  text = File.read(notice)
+  case u["name"]
+  when "grill-me", "grill-with-docs", "security-audit-skill"
+    check("real config: #{u['name']} current reference commit", current_pin?(text, u["pin"]))
+  when "takt-policies"
+    check("real config: takt-policies pin commit in every row", takt_pins?(text, u["pin"]))
+  else
+    check("real config: unknown NOTICE format for #{u['name']}", false)
+  end
+end
+
+takt = ups.find { |u| u["name"] == "takt-policies" }
+check("real config: takt-policies exists", takt)
+if takt
+  policies = File.join(repo_root, "shared/skills/personal-production-rail/references/policies")
+  %w[coding.md existing-system-respect.md design-planning.md].each do |name|
+    key = "builtins/ja/facets/policies/#{name}"
+    path = File.join(policies, name)
+    check("real config: files includes #{key}", takt["files"].key?(key))
+    check("real config: #{name} matches the pinned blob",
+          File.file?(path) && blob_matches?(File.binread(path), takt["files"][key]))
+  end
 end
 
 if $failures.empty?

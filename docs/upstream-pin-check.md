@@ -66,9 +66,19 @@ blob の hash は、参照元の tree から取ります (例: `gh api repos/<ow
 
 ## pin を上げるとき
 
-参照元の更新を取り込む (または、確かめて取り込まないと決める) ときは、写しと NOTICE と一緒に、一覧の `pin` と
-`files` の blob の hash を新しい commit のものにします。scripts/tests/upstream-pin-check-test.sh は、一覧の形と、各
-`notice` の file に `pin` が書かれていることを CI で確かめます。
+参照元の更新を取り込む (または、確認して取り込まないと決める) ときは、コピーと NOTICE に合わせて一覧も更新します。
+新しい commit を `pin` に、その時点の blob の hash を `files` に記録します。
+
+CI では `scripts/tests/upstream-pin-check-test.sh` が一覧の形式と次の対応を検査します。
+
+- `grill-me`、`grill-with-docs`、`security-audit-skill` では、NOTICE に `- 参照 commit:` で始まる項目が
+  1 つだけあり、そこに最初に書かれた hash が `pin` と一致すること。過去の参照 commit は対象外です。
+- `takt-policies` では、NOTICE の表で `pin commit` 列の全行が `pin` と一致すること。
+- takt から無改変で取り込んだ `coding.md`、`existing-system-respect.md`、`design-planning.md` が
+  `files` にあり、各ファイルのバイト列から計算した Git blob の hash が一覧の値と一致すること。
+  加工した `review.md` と `ai-antipattern.md` はこの比較から除きます。
+
+参照元を追加するときは、名前に対応する NOTICE の読み方もテストに追加します。未対応の名前があると検査は失敗します。
 
 ## 運用
 
