@@ -34,6 +34,15 @@ for author in base Claude Codex 'OpenCode (anthropic/claude)'; do
 Co-Authored-By: $author <test@example.com>"
   fi
 done
+# topic の Codex はどちらの集計にも含めず、マージ自体は trailer なしの 1 件に数える。
+git -C "$repo" checkout -q -b topic "$base"
+printf 'topic\n' > "$repo/topic"
+git -C "$repo" add topic
+commit_git_fixture "$repo" "topic
+
+Co-Authored-By: Codex <test@example.com>"
+git -C "$repo" checkout -q main
+git -C "$repo" -c user.name=test -c user.email=test@example.com merge -q --no-ff -m merge topic
 tree=$(git -C "$repo" rev-parse 'HEAD^{tree}')
 
 ruby -r"$script_dir/lib/markdown_units" - "$sweep_dir/RECORD.md" "$repo_root" "$tmp" "$base" "$tree" <<'RUBY'
@@ -47,13 +56,13 @@ record, root, tmp, base, tree = ARGV
 blocks = MarkdownUnits.blocks(File.read(record, encoding: "UTF-8"), dedent: true).select { |info, _| info == "sh" }.map(&:last)
 commands = {
   list: "gh api user", body: '"$safe_gh" issue view', range: "git rev-parse --verify",
-  recent: "git log --first-parent --since", count: "load ARGV.fetch", gate: "gh issue create"
+  recent: /git log .*--since=/, count: "load ARGV.fetch", gate: "gh issue create"
 }
 # 照合のときだけ行継続と空白をまとめる。原文の引数の例だけを、引用した変数に置き換える。
 examples = { body: ["'<候補の Issue 番号>'", '"$candidate"'],
              range: ["'<前回の監査の対象の commit の OID>'", '"$previous"'] }
 commands.each do |name, command|
-  matches = blocks.select { |b| MarkdownUnits.norm(MarkdownUnits.sh_join(b)).include?(command) }
+  matches = blocks.select { |b| MarkdownUnits.norm(MarkdownUnits.sh_join(b)).index(command) }
   abort "FAIL: RECORD.md の #{command} の block が #{matches.size} 個" unless matches.size == 1
   source = matches.first
   if examples.key?(name)
@@ -105,6 +114,14 @@ runner = <<~'SH'
   [ "$(command -v gh)" = "$GH_STUB" ] || exit 125
   if [ "$FAIL_TITLE" = yes ]; then
     printf() { return 1; }
+  fi
+  if [ "$TRACE_GREP" = yes ]; then
+    grep() {
+      command grep "$@"
+      grep_rc=$?
+      echo "grep=$grep_rc"
+      return "$grep_rc"
+    }
   fi
   . "$1"
 SH
@@ -165,8 +182,8 @@ self_view = JSON.generate(author_trust: "self", body: body)
   # 両側の件数を変え、reviewer をそのまま数える変更を検出する。
   range = run.call("R1 range", :range, vars: { "previous" => base })
   recent = run.call("R1 recent", :recent)
-  run.call("R1 range count", :count, input: range, output: "claude=2 codex=1\n")
-  run.call("R1 recent count", :count, input: recent, output: "claude=2 codex=1 none=1\n")
+  run.call("R1 range count", :count, input: range, output: "claude=2 codex=1 none=1\n")
+  run.call("R1 recent count", :count, input: recent, output: "claude=2 codex=1 none=2\n")
   run.call("R2 ref", :range, vars: { "previous" => "HEAD" }, rc: 2, output: "")
   run.call("R2 tree", :range, vars: { "previous" => tree }, rc: 2, output: "")
   run.call("R2 message", :count, input: range + "0" * 40 + "\n", rc: :failure, output: "")
@@ -194,6 +211,15 @@ self_view = JSON.generate(author_trust: "self", body: body)
   SH
   warning = run.call("G2 warning", :gate, vars: args)
   abort "FAIL: [#{shell.first}] G2 警告が出ていない" unless warning.match?(/^public-safety-gate: warning:/)
+
+  # gate が開いたままの出力ファイルを削除すると、root でも grep とその後の cat が読み出せない。
+  File.write(gate, <<~'FAKE')
+    #!/usr/bin/env ruby
+    STDIN.read
+    File.unlink(ENV.fetch("gate_err"))
+  FAKE
+  run.call("G2 grep error", :gate, vars: args.merge("TRACE_GREP" => "yes"), rc: :failure, output: "grep=2\n")
+
   File.chmod(0o644, gate)
   run.call("G4 permission", :gate, vars: args)
   File.unlink(gate)
