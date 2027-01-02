@@ -40,12 +40,9 @@ ruby -EUTF-8 -r"$script_dir/lib/markdown_units" -rjson -ropen3 - "$skill_md" "$t
 skill, tmp, *shells = ARGV
 body = MarkdownUnits.section(File.read(skill, encoding: "UTF-8"), "### 2. 直近の状況を集める")
 abort "FAIL: 手順 2 がない" unless body
-tracking = MarkdownUnits.items(body).find { |item| item.start_with?("- work tracking") }
-abort "FAIL: work tracking の項目がない" unless tracking
-# MarkdownUnits.blocks が読む fence に合わせ、sh の中身はそのまま渡す。
-blocks = MarkdownUnits.blocks(tracking.gsub(/^([ \t]*)~~~/, '\1```'), dedent: true)
-commands = blocks.select { |info, _| info == "sh" }.map(&:last)
-abort "FAIL: work tracking の sh ブロックが 1 つ必要" unless commands.size == 1
+blocks = MarkdownUnits.blocks(body, dedent: true)
+commands = blocks.select { |info, code| info == "sh" && code.include?("gh issue list") }.map(&:last)
+abort "FAIL: 手順 2 に gh issue list を含む sh ブロックが 1 つ必要" unless commands.size == 1
 
 items = {}
 expected = {}

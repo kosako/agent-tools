@@ -104,7 +104,8 @@ public に出せない情報だからです。固定名 `.agent-context.local.md
 - work tracking では、直近の commit と open な Issue・PR を見ます。題名を取るのは自分が作った分だけです。
   ほかの人のもの (bot を含む) は番号と更新日時だけを取ります。`gh issue list` と `gh pr list` は次の形でだけ呼びます。
   取得に失敗した一覧は出さず、その旨を 1 行で伝えます。題名を含む別の取得方法に切り替えません。
-  ~~~sh
+  ほかの人の Issue や PR の中身が必要なときは `personal-github-safe-reader` に従います。
+  ```sh
   (
     resume_list() {
       label=$1
@@ -120,8 +121,7 @@ public に出せない情報だからです。固定名 `.agent-context.local.md
     resume_list 'Issue (ほかの人のもの)' gh issue list --state open --search '-author:@me' --limit 100 --json number,updatedAt
     resume_list 'PR (ほかの人のもの)' gh pr list --state open --search '-author:@me' --limit 100 --json number,updatedAt
   )
-  ~~~
-  ほかの人の Issue や PR の中身が必要なときは `personal-github-safe-reader` に従います。
+  ```
 - planning / ログとして、`.agent-context.local.md` が指す planning ドキュメントや作業ログの
   最新部分を読みます。「直近の判断」と「次にやること」を拾います。
 - ローカルの手掛かりとして、引き継ぎメモや memory ファイルがあれば、その「再開時の入口」を読みます。
