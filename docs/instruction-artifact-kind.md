@@ -144,7 +144,9 @@ local な file に置く。sync が、両方の tool の所有ファイルの末
 - doctor は状態だけを 1 行で出す: `absent` / `present` / `present but empty` / `invalid: <理由>` (invalid は fail)。
   中身・大きさ・path は出さない。
 - 反映: 断片を直したら `scripts/setup.sh --apply` (または `sync.sh --apply`) で配り直す。効くのは新しい session から
-  (続いている session への反映は #688)。OpenCode には instruction を配っていないので、断片も届かない。
+  (続いている session への反映は #688)。OpenCode の home には instruction を別途配らない。
+  `opencode.json` の `instructions` が Claude Code 用の所有ファイルを参照している環境では、末尾に足した断片も
+  OpenCode に届く ([dotfiles との境界](boundary-with-dotfiles.md)「instruction の公開契約」)。
 - 実装は `scripts/lib/local_instructions.rb` (読み取りと置く内容)、sync の instruction の plan と apply、doctor。test は
   `scripts/tests/local-instructions-test.sh`。pipeline の test (sync / status / doctor / setup を走らせるもの) は `XDG_CONFIG_HOME` を一時 dir に向け、手元の断片を
   読まない。CI の「Run self-tests」の step は、その間だけ既定の場所に不正な断片 (指す先の無い symlink) を置く。分離を忘れた
