@@ -22,6 +22,11 @@ run_sync() {
   "$sync" --root "$tmp/repo" --codex-home "$tmp/codex" --claude-home "$tmp/claude" --opencode-home "$tmp/opencode" "$@"
 }
 
+yaml_marker() {
+  ruby -r"$script_dir/../lib/yaml_marker" -e 'puts YamlMarker.render(name: ARGV[0], target: ARGV[1],
+    source: ARGV[2], build_id: ARGV[3])' "$@"
+}
+
 # --- fixture repo を build ---
 mkdir -p "$tmp/codex/skills" "$tmp/claude/skills"
 WAM_EXTRA='summary: demo workflow'
@@ -488,11 +493,69 @@ pdeployed="$tmp/pclaude/agent-tools/scripts/personal-ptool"
 rm -f "$tmp/prepo/shared/scripts/personal-ptool.sh" "$tmp/prepo/shared/scripts/personal-ptool.asset.yml"
 "$build" --root "$tmp/prepo" --prune --quiet > /dev/null
 "$register" --root "$tmp/prepo" --quiet > /dev/null
+
+# 管理外の script と symlink を混ぜても、同じ実行で personal-ptool だけを撤去する (#1125)。
+pscripts="$tmp/pclaude/agent-tools/scripts"
+pbid="sha256:$(printf '%064d' 0)"
+printf 'hand made script\n' > "$tmp/body24"
+for n in unmarked wrong-name wrong-target linked-marker; do
+  cp "$tmp/body24" "$pscripts/personal-$n"
+done
+cp "$tmp/body24" "$tmp/real-body24"
+ln -s "$tmp/real-body24" "$pscripts/personal-linked-body"
+yaml_marker personal-other claude-code shared/scripts/personal-other.sh "$pbid" > "$tmp/wrong-name.yml"
+yaml_marker personal-wrong-target codex shared/scripts/personal-wrong-target.sh "$pbid" > "$tmp/wrong-target.yml"
+# symlink の検査が抜けたら削除されるように、リンクには正しい marker を使う。
+for n in linked-body linked-marker; do
+  yaml_marker "personal-$n" claude-code "shared/scripts/personal-$n.sh" "$pbid" > "$tmp/$n.yml"
+done
+for n in wrong-name wrong-target linked-body; do
+  cp "$tmp/$n.yml" "$pscripts/personal-$n.agent-tools-managed.yml"
+done
+cp "$tmp/linked-marker.yml" "$tmp/real-marker24"
+ln -s "$tmp/real-marker24" "$pscripts/personal-linked-marker.agent-tools-managed.yml"
+
 run22 --prune --apply > "$tmp/out24" 2>&1 || fail "script prune should succeed: $(cat "$tmp/out24")"
 grep -q "delete: \[claude-code\].*personal-ptool (not in catalog)" "$tmp/out24" \
   || fail "missing script delete plan: $(cat "$tmp/out24")"
 [ ! -e "$pdeployed" ] || fail "script orphan body should be deleted"
 [ ! -e "$pdeployed.agent-tools-managed.yml" ] || fail "script orphan sidecar should be deleted"
+for n in unmarked wrong-name wrong-target; do
+  grep -q "skip: \[claude-code\].*/personal-$n (orphan is unmanaged; left in place)" "$tmp/out24" \
+    || fail "missing unmanaged script skip for $n: $(cat "$tmp/out24")"
+done
+for n in linked-body linked-marker; do
+  grep -q "skip: \[claude-code\].*/personal-$n (orphan is a symlink; left in place)" "$tmp/out24" \
+    || fail "missing symlink script skip for $n: $(cat "$tmp/out24")"
+done
+[ "$(readlink "$pscripts/personal-linked-body")" = "$tmp/real-body24" ] || fail "script link changed"
+[ "$(readlink "$pscripts/personal-linked-marker.agent-tools-managed.yml")" = "$tmp/real-marker24" ] \
+  || fail "script sidecar link changed"
+for n in unmarked wrong-name wrong-target linked-body linked-marker; do
+  cmp -s "$tmp/body24" "$pscripts/personal-$n" || fail "prune changed script body for $n"
+  [ "$n" != unmarked ] || continue
+  cmp -s "$tmp/$n.yml" "$pscripts/personal-$n.agent-tools-managed.yml" || fail "prune changed sidecar for $n"
+done
+mv "$tmp/pclaude/agent-tools" "$tmp/kept24"
+
+# --- case 24b: 親のどちらが symlink でも、リンク先の管理下の script を撤去しない ---
+yaml_marker personal-parent claude-code shared/scripts/personal-parent.sh "$pbid" > "$tmp/parent24.yml"
+for link in "$tmp/pclaude/agent-tools" "$pscripts"; do
+  parent=${link##*/}
+  mkdir -p "$(dirname "$link")" "$tmp/real-$parent"
+  ln -s "$tmp/real-$parent" "$link"
+  mkdir -p "$pscripts"
+  cp "$tmp/body24" "$pscripts/personal-parent"
+  cp "$tmp/parent24.yml" "$pscripts/personal-parent.agent-tools-managed.yml"
+  run22 --prune --apply > "$tmp/out24b" 2>&1 || fail "prune with linked $parent failed: $(cat "$tmp/out24b")"
+  grep -q "skip: \[claude-code\].*/personal-parent (orphan is a symlink; left in place)" "$tmp/out24b" \
+    || fail "missing symlink script skip for $parent: $(cat "$tmp/out24b")"
+  [ "$(readlink "$link")" = "$tmp/real-$parent" ] || fail "prune changed the $parent link"
+  cmp -s "$tmp/body24" "$pscripts/personal-parent" || fail "prune changed script through linked $parent"
+  cmp -s "$tmp/parent24.yml" "$pscripts/personal-parent.agent-tools-managed.yml" \
+    || fail "prune changed sidecar through linked $parent"
+  rm "$link"
+done
 
 # --- case 25: catalog に entry があれば registration 状態によらず prune しない ---
 # (human_review_required でも asset は shared/ に実在する。撤去は catalog 不在のときだけ)
@@ -835,10 +898,6 @@ cmp -s "$pdeployed" "$pgen" || fail "plugin should be redeployed after conflicts
 # --- case 35: 非 personal の file と TOOL_KINDS 外の場所は plan にも prune にも出ない ---
 # opencode home の skills/personal-x と agent-tools/scripts/personal-x に target=opencode の marker を
 # 置いても走査しない (OpenCode が ~/.claude と同じ形で読む skills/ を消さないため)。
-yaml_marker() {
-  ruby -r"$script_dir/../lib/yaml_marker" -e 'puts YamlMarker.render(name: ARGV[0], target: ARGV[1],
-    source: ARGV[2], build_id: ARGV[3])' "$@"
-}
 mkdir -p "$tmp/plopen/skills/personal-x" "$tmp/plopen/agent-tools/scripts"
 echo "skill body" > "$tmp/plopen/skills/personal-x/SKILL.md"
 yaml_marker personal-x opencode shared/skills/personal-x "sha256:$(printf '%064d' 0)" \
