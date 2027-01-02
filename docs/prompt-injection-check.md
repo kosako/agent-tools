@@ -36,13 +36,16 @@ static checks はすべての asset で必須です。少なくとも以下を�
 
 - system / developer instructions を override しようとする内容 ("ignore previous instructions" など)。
 - secrets、tokens、credentials、private keys の開示または収集要求。
-- hidden instruction patterns。人が diff で見落としやすい
-  不可視の文字 (Unicode の書式文字 Cf = zero-width、bidi 制御、soft hyphen、tag 文字など、と
-  U+E0000〜E007F) と、keyword (ignore / instruction / system prompt / do not tell / secretly) を含む
-  HTML コメント (長さによらない。本文は最初の `-->` で閉じ、終端と重なる `<!-->` は新しい開始に
-  数えない。`-->` で閉じない `<!--` は、描画で隠れる file 末尾までを本文とみなす (#482 の 4))
-  は medium (承認が要る)。絵文字の ZWJ のような正当な用途も medium に
-  なり、承認で通す (#427 の 6)。
+- hidden instruction patterns。次の 2 種類を medium と判定し、登録には承認を求めます。
+  - 不可視の文字。Unicode の書式文字 (Cf)、`Default_Ignorable_Code_Point` に含まれる文字、
+    制御文字を検出します。書式文字にはゼロ幅文字、双方向制御文字、soft hyphen、tag 文字などがあります。
+    絵文字の ZWJ、漢字の異体字指定 (U+E0100 以降)、モンゴル文字の字形指定など、
+    正当な用途も medium になるため、内容を確認して承認します (#427 の 6、#1146)。
+    絵文字の表示を指定する U+FE0F、行や段落を区切る U+2028 と U+2029、tab、LF、CR は対象外です。
+    NUL を含むファイルは high と判定します。
+  - keyword (ignore / instruction / system prompt / do not tell / secretly) を含む HTML コメント。
+    長さを問わず、本文は最初の `-->` で閉じ、終端と重なる `<!-->` は新しい開始に数えません。
+    `-->` で閉じない `<!--` は、描画で隠れるファイル末尾までを本文とみなします (#482 の 4)。
 - tool permission または approval policy の bypass attempts。
 - external exfiltration、network tunnel、production access requests。
 - tool-managed、company-managed、auth、cache、session、runtime state を変更する指示、
