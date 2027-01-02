@@ -5,8 +5,10 @@
 #
 # shell: 行末 \ の継続行をつないだ 1 行のうち、sync / status / doctor / setup の呼び出しの token
 # ("$sync" / "$status_sh" / "$doctor" / "$setup" か <name>.sh の file 名) を含む行は、すべて
-# --opencode-home を渡していること。token は行頭だけでなく、command 置換の中 (`out=$("$setup" …)`)、
-# 関数本体の 1 行定義 (`run15() { "$sync" …; }`)、pipeline / `&&` の後ろでも拾う (#338 review round 2)。
+# --opencode-home を渡していること。パス全体を二重引用符か単一引用符で囲んだ形も拾う (#1143)。
+# shell の構文は解析せず、行頭や空白の後ろ (VAR=x や env PATH=… に続く場合も含む)、
+# command 置換の中 (`out=$("$setup" …)`)、関数本体の 1 行定義 (`run15() { "$sync" …; }`)、
+# pipeline / `&&` の後ろでも拾う (#338 review round 2)。
 # 変数の定義行 (`sync=…`) と `for … in` の列挙行は呼び出しではないので除く。home flag を 1 つも渡さない
 # 呼び出しも対象に含める (既定の home を読むので、読み取りでも実物の ~/.config/opencode に触る。
 # #338 review)。行末の注記 `# no-opencode-home: <理由>` で除外できる (HOME を差し替えた
@@ -79,6 +81,47 @@ Dir.mktmpdir do |dir|
     'flags(["--claude-home", dir], "--opencode-home", dir)'
   ].each do |source|
     check("missing --opencode-home in #{source.inspect}", scan.call(source).offenders.size == 1)
+  end
+
+  file = File.join(dir, "example.sh")
+  result = scan.call(<<~'SOURCE')
+    "$script_dir/../status.sh" --json --opencode-home "$tmp/o"
+    "$script_dir/../status.sh" --json \
+      --opencode-home "$tmp/o"
+    out=$("$script_dir/../doctor.sh" --opencode-home "$tmp/o")
+    VAR=x "$dir/sync.sh" --opencode-home "$tmp/o"
+    env PATH="$bin" "$root/scripts/doctor.sh" --opencode-home "$tmp/o"
+    'scripts/sync.sh' --opencode-home "$tmp/o"
+    $dir/status.sh --opencode-home "$tmp/o"
+    "$sync" --opencode-home "$tmp/o"
+    run_script status.sh --opencode-home "$tmp/o"
+    "$script_dir/../status.sh" --json # no-opencode-home: isolated HOME
+  SOURCE
+  check("valid shell calls", result.offenders.empty? && result.checked.values.sum == 9 && result.exempt.size == 1)
+
+  result = scan.call(<<~'SOURCE')
+    sync="$script_dir/../sync.sh"
+    bin="$dir/$cmd.sh"
+    for f in "$dir"/*.sh
+    for f in "$dir/sync.sh" "$dir/status.sh"
+  SOURCE
+  check("shell definitions and loop", result.offenders.empty? && result.checked.empty? && result.exempt.empty?)
+
+  missing = <<~'SOURCE'
+    "$script_dir/../status.sh" --json
+    out=$("$script_dir/../doctor.sh")
+    VAR=x "$dir/sync.sh" --apply
+    env PATH="$bin" "$root/scripts/doctor.sh" --json
+    'scripts/sync.sh' --apply
+    $dir/status.sh --json
+    "$sync" --apply
+    run_script status.sh --json
+    "$dir/setup.sh" # no-opencode-home:
+  SOURCE
+  missing.each_line do |source|
+    result = scan.call(source)
+    check("missing --opencode-home in #{source.inspect}",
+          result.offenders.size == 1 && result.checked.empty? && result.exempt.empty?)
   end
 end
 exit(@failed.zero? ? 0 : 1)

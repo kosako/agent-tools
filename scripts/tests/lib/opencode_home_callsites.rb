@@ -21,6 +21,19 @@ class OpenCodeHomeCallsites
 
   private
 
+  # 変数、file 名 (helper の引数も含む)、引用符で囲んだパスを拾う。
+  # 開く引用符の直前に区切りを求め、sync="$dir/sync.sh" のような代入を除く。
+  SHELL_SCRIPT = /(?:sync|status|doctor|setup)\.sh/
+  SHELL_CALL = /
+    (?:\A|[\s(;{&|])
+    (?:
+      "?\$\{?(?:sync|status_sh|doctor|setup)\}?"?
+      | \S*? #{SHELL_SCRIPT}
+      | (?<quote>["']) (?:[^"']*\/)? #{SHELL_SCRIPT} \k<quote>
+    )
+    (?=[\s)]|\z)
+  /x
+
   # 継続行をつなぎ、行番号は元の file のもの (つないだ最初の行) で報告する。
   def check_shell(path)
     lines = File.readlines(path)
@@ -34,10 +47,7 @@ class OpenCodeHomeCallsites
       end
       i += 1
       next if joined =~ /\A\s*#/ || joined =~ /\A\s*for\s/
-      # 呼び出しの token: "$sync" 等の変数 (行頭、$(、{、;、&&、||、| の後ろ)、<dir>/sync.sh 等の
-      # file 名、helper 経由 (run_script status.sh …)。変数の定義行は token の後ろが `="` なので当たらない。
-      next unless joined =~ /(?:\A|[\s(;{&|])"?\$\{?(sync|status_sh|doctor|setup)\}?"?(?=[\s)]|\z)/ ||
-                  joined =~ /(?:\A|[\s(;{&|])(?:\w+\s+)?\S*?(sync|status|doctor|setup)\.sh(?=[\s)]|\z)/
+      next unless SHELL_CALL.match?(joined)
 
       if joined.include?("--opencode-home")
         checked[File.basename(path)] += 1
