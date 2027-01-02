@@ -16,9 +16,12 @@ pipeline の各 script は macOS 標準の Ruby だけで動きます(追加依�
 `scripts/probe-skill-behavior.sh` (`claude` / `codex` CLI と network に依存)、
 `scripts/probe-opencode-plugin.sh` (`opencode` CLI と起動時の npm install の network に依存)、
 `scripts/probe-classifier-invariants.sh` (macOS の `sandbox-exec` と `git` に依存。network は使わない) と、
-`personal-safe-gh` など一部の配布 script (`gh` / `codex` CLI や、`personal-usage-reader` の設定した実行ファイルに依存)。clone / pull には git を使います。
-directory skill を持つ git の checkout では、check-manifests・build・register (と、それらを呼ぶ setup) も `git` を使います。
-git の無視する entry の検査 (#998) のためで、`git` を起動できないと止まり、doctor も fail になります。
+`personal-safe-gh` など一部の配布 script (`gh` / `codex` CLI や、`personal-usage-reader` の設定した実行ファイルに依存)。
+
+clone / pull には git を使います。`setup.sh --apply` で配る元を手元の `origin/main` と照合するには、
+`--no-lazy-fetch` に対応した `git` が必要です ([前提条件](docs/install-and-usage.md#前提条件))。
+directory skill を持つ git の checkout では、check-manifests・build・register (と、それらを呼ぶ setup) も
+`git` を使って無視される entry を検査します (#998)。`git` を起動できないと止まり、doctor も fail になります。
 
 ```sh
 # 推奨 clone 先は ~/src/agent/agent-tools(理由は下記)。任意のパスでも動きます。
