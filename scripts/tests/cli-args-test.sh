@@ -22,7 +22,7 @@ fail() {
 # sync.sh、connect.sh、status.sh、doctor.sh、build.sh、register.sh、check-manifests.sh、check-injection.sh。
 # expand-vendored-policy.sh は Cli.parse を使うが、usage が複数行なので対象外。
 # setup.sh は shell で引数を解析し、引数エラー時に usage を stderr に出すため、このループから除く。
-# setup.sh の --opencode-home の値欠落は後段で検査する。
+# setup.sh の 3 つの home 引数は、空文字と値の欠落を後段で検査する。
 COMMANDS="sync connect status doctor build register check-manifests check-injection"
 
 for cmd in $COMMANDS; do
@@ -119,5 +119,33 @@ status=0
 [ "$status" -eq 2 ] || fail "connect: --opencode-home should be rejected with exit 2, got $status"
 grep -q "unknown option: --opencode-home" "$tmp/err" \
   || fail "connect: --opencode-home should be reported as unknown option: $(cat "$tmp/err")"
+
+# setup.sh は空の home を省略と区別し、配る元の照合や build の前に拒む (#1131)。
+setup="$script_dir/../setup.sh"
+home="$tmp/home"
+root="$tmp/root"
+check_invalid_home() {
+  label=$1
+  shift
+  mkdir "$home" "$root"
+  status=0
+  (cd "$tmp" && HOME="$home" XDG_CONFIG_HOME="$home/.config" \
+    "$setup" --root "$root" "$@" > "$tmp/out" 2> "$tmp/err") || status=$? # no-opencode-home: 一時 HOME で引数エラーを検査する
+  [ "$status" -eq 2 ] || fail "setup: $label should exit 2, got $status"
+  case "$(cat "$tmp/err")" in
+    "usage:"*) ;;
+    *) fail "setup: $label should start stderr with usage" ;;
+  esac
+  [ ! -s "$tmp/out" ] || fail "setup: $label should leave stdout empty"
+  rmdir "$home" "$root" || fail "setup: $label should leave HOME and root empty"
+}
+
+check_invalid_home "empty codex" --codex-home "" --claude-home "$home/claude" --opencode-home "$home/opencode"
+check_invalid_home "empty claude" --codex-home "$home/codex" --claude-home "" --opencode-home "$home/opencode"
+check_invalid_home "empty opencode" --codex-home "$home/codex" --claude-home "$home/claude" --opencode-home ""
+for flag in --codex-home --claude-home --opencode-home; do
+  check_invalid_home "empty then valid $flag" "$flag" "" "$flag" "$home/valid"
+  check_invalid_home "missing $flag" "$flag"
+done
 
 echo "ok: cli-args characterization test passed"
